@@ -10,7 +10,9 @@ import {
   verifyTickets,
 } from "./sandbox/reset.js";
 import { loadScenario, scenarioTree } from "./sandbox/scenario.js";
+import { runTicket } from "./run/run.js";
 import type { Tree } from "./tree/graph.js";
+import { exec } from "./util/exec.js";
 import { renderMermaid, renderText } from "./tree/render.js";
 
 const program = new Command()
@@ -39,6 +41,54 @@ program
     }
     console.log(opts.mermaid ? renderMermaid(tree) : renderText(tree));
   });
+
+program
+  .command("run")
+  .description("Run one ticket by hand: work it in a container and open a pull request")
+  .argument("<ticket>", "the ticket, as owner/name#number")
+  .option("--no-pr", "leave the branch on this machine instead of pushing and opening a PR")
+  .option("--base <branch>", "work from this branch instead of the project's base branch")
+  .option("--model <model>", "use this model instead of the project's setting")
+  .option(
+    "--script <command>",
+    "run this shell command instead of a coding agent (for testing Ash)",
+  )
+  .option("--quiet", "don't show the agent's output as it works")
+  .action(
+    async (
+      ref: string,
+      opts: {
+        pr: boolean;
+        base?: string;
+        model?: string;
+        script?: string;
+        quiet?: boolean;
+      },
+    ) => {
+      const { repo, number } = parseIssueRef(ref);
+      const gh = new GitHub(await resolveToken());
+      const agentOverride = {
+        ...(opts.model ? { model: opts.model } : {}),
+        ...(opts.script ? { provider: "script" as const, script: opts.script } : {}),
+      };
+      const record = await runTicket(
+        gh,
+        exec,
+        { owner: repo.owner, repo: repo.name, number },
+        {
+          publish: opts.pr,
+          ...(opts.base ? { base: opts.base } : {}),
+          agentOverride,
+          echo: !opts.quiet,
+          log: (line) => {
+            console.log(`ash: ${line}`);
+          },
+        },
+      );
+      console.log(`ash: ${record.outcome}. Run folder: ${record.folder}`);
+      if (record.outcome === "failed" || record.outcome === "no-changes") process.exitCode = 1;
+    },
+  );
 
 const sandbox = program.command("sandbox").description("Work with a rehearsal sandbox");
 

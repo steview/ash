@@ -1,0 +1,86 @@
+import { spawn } from "node:child_process";
+import { createWriteStream } from "node:fs";
+
+export interface ExecOptions {
+  cwd?: string;
+  env?: NodeJS.ProcessEnv;
+  /** Text written to the command's standard input. */
+  input?: string;
+  /** Append everything the command prints to this file. */
+  logFile?: string;
+  /** Also echo output to this process's output as it arrives. */
+  echo?: boolean;
+  /** Kill the command after this many milliseconds. */
+  timeoutMs?: number;
+}
+
+export interface ExecResult {
+  code: number;
+  stdout: string;
+  stderr: string;
+  timedOut: boolean;
+}
+
+/** Runs a command and collects its output. Never throws for a non-zero exit. */
+export type Exec = (
+  cmd: string,
+  args: readonly string[],
+  opts?: ExecOptions,
+) => Promise<ExecResult>;
+
+export const exec: Exec = (cmd, args, opts = {}) =>
+  new Promise((resolve, reject) => {
+    const child = spawn(cmd, args, {
+      cwd: opts.cwd,
+      env: opts.env ?? process.env,
+      stdio: ["pipe", "pipe", "pipe"],
+    });
+    const log = opts.logFile ? createWriteStream(opts.logFile, { flags: "a" }) : undefined;
+    let stdout = "";
+    let stderr = "";
+    let timedOut = false;
+    const timer =
+      opts.timeoutMs === undefined
+        ? undefined
+        : setTimeout(() => {
+            timedOut = true;
+            child.kill("SIGTERM");
+          }, opts.timeoutMs);
+
+    child.stdout.on("data", (chunk: Buffer) => {
+      stdout += chunk.toString();
+      log?.write(chunk);
+      if (opts.echo) process.stdout.write(chunk);
+    });
+    child.stderr.on("data", (chunk: Buffer) => {
+      stderr += chunk.toString();
+      log?.write(chunk);
+      if (opts.echo) process.stderr.write(chunk);
+    });
+    child.on("error", (err) => {
+      if (timer) clearTimeout(timer);
+      log?.end();
+      reject(err);
+    });
+    child.on("close", (code) => {
+      if (timer) clearTimeout(timer);
+      log?.end();
+      resolve({ code: code ?? 1, stdout, stderr, timedOut });
+    });
+    child.stdin.end(opts.input ?? "");
+  });
+
+/** Runs a command and throws with its output if it fails. Returns trimmed stdout. */
+export async function run(
+  execFn: Exec,
+  cmd: string,
+  args: readonly string[],
+  opts?: ExecOptions,
+): Promise<string> {
+  const r = await execFn(cmd, args, opts);
+  if (r.code !== 0) {
+    const detail = (r.stderr || r.stdout).trim().split("\n").slice(-20).join("\n");
+    throw new Error(`${cmd} ${args.join(" ")} failed (exit ${String(r.code)}):\n${detail}`);
+  }
+  return r.stdout.trim();
+}
