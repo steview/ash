@@ -1,0 +1,90 @@
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
+
+export class GitHubError extends Error {
+  override name = "GitHubError";
+  constructor(
+    readonly status: number,
+    readonly method: string,
+    readonly path: string,
+    detail: string,
+  ) {
+    super(`GitHub ${method} ${path} failed with ${String(status)}: ${detail}`);
+  }
+}
+
+/** A small GitHub REST client. Only the calls Ash needs, with no hidden retries. */
+export class GitHub {
+  constructor(
+    private readonly token: string,
+    private readonly baseUrl = "https://api.github.com",
+  ) {}
+
+  async request<T>(method: string, path: string, body?: unknown): Promise<T> {
+    const res = await fetch(`${this.baseUrl}${path}`, {
+      method,
+      headers: {
+        accept: "application/vnd.github+json",
+        authorization: `Bearer ${this.token}`,
+        "x-github-api-version": "2022-11-28",
+        "user-agent": "ash",
+        ...(body === undefined ? {} : { "content-type": "application/json" }),
+      },
+      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+    });
+    const text = await res.text();
+    if (!res.ok) throw new GitHubError(res.status, method, path, text.slice(0, 500));
+    return (text ? JSON.parse(text) : undefined) as T;
+  }
+
+  get<T>(path: string): Promise<T> {
+    return this.request<T>("GET", path);
+  }
+
+  /** Reads every page of a list endpoint, 100 at a time. */
+  async list<T>(path: string): Promise<T[]> {
+    const all: T[] = [];
+    const sep = path.includes("?") ? "&" : "?";
+    for (let page = 1; ; page += 1) {
+      const batch = await this.get<T[]>(`${path}${sep}per_page=100&page=${String(page)}`);
+      all.push(...batch);
+      if (batch.length < 100) return all;
+    }
+  }
+}
+
+/** Finds a token: GITHUB_TOKEN, then GH_TOKEN, then the GitHub CLI's login. */
+export async function resolveToken(env: NodeJS.ProcessEnv = process.env): Promise<string> {
+  const fromEnv = env.GITHUB_TOKEN ?? env.GH_TOKEN;
+  if (fromEnv) return fromEnv;
+  try {
+    const { stdout } = await promisify(execFile)("gh", ["auth", "token"]);
+    const token = stdout.trim();
+    if (token) return token;
+  } catch {
+    // fall through to the error below
+  }
+  throw new Error("No GitHub token: set GITHUB_TOKEN, or sign in with `gh auth login`.");
+}
+
+export interface RepoRef {
+  readonly owner: string;
+  readonly name: string;
+}
+
+export function parseRepo(text: string): RepoRef {
+  const m = /^([\w.-]+)\/([\w.-]+)$/.exec(text);
+  if (!m?.[1] || !m[2]) throw new Error(`expected owner/name, got "${text}"`);
+  return { owner: m[1], name: m[2] };
+}
+
+/** Parses "owner/name#12" into a repository and issue number. */
+export function parseIssueRef(text: string): { repo: RepoRef; number: number } {
+  const m = /^([\w.-]+\/[\w.-]+)#(\d+)$/.exec(text);
+  if (!m?.[1] || !m[2]) throw new Error(`expected owner/name#number, got "${text}"`);
+  return { repo: parseRepo(m[1]), number: Number(m[2]) };
+}
+
+export function repoPath(repo: RepoRef): string {
+  return `/repos/${repo.owner}/${repo.name}`;
+}
