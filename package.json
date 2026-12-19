@@ -10,7 +10,8 @@
     "ash": "./dist/cli.js"
   },
   "files": [
-    "dist"
+    "dist",
+    "prompts"
   ],
   "engines": {
     "node": ">=22.12"
@@ -39,5 +40,10 @@
     "typescript": "~6.0.3",
     "typescript-eslint": "^8.76.0",
     "vitest": "^5.1.2"
+  },
+  "pnpm": {
+    "onlyBuiltDependencies": [
+      "esbuild"
+    ]
   }
 }

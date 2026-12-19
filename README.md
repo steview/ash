@@ -14,9 +14,26 @@ pnpm ash tree owner/repo#12             # an epic's dependency tree, from GitHub
 pnpm ash tree owner/repo#12 --update    # ...and redraw it in the epic's description
 pnpm ash tree --file sandbox/pantry/scenario.yml --mermaid
 pnpm ash sandbox reset sandbox/pantry/scenario.yml --yes
+pnpm ash run owner/repo#30              # work one ticket in a container and open a PR
+pnpm ash run owner/repo#30 --no-pr      # same, but leave the branch on this machine
 ```
 
 Ash finds a GitHub token in `GITHUB_TOKEN`, then `GH_TOKEN`, then `gh auth token`.
+
+### Running a ticket
+
+`ash run` works one ticket from start to pull request:
+
+1. Fetches a mirror of the repository into `~/.ash/mirrors`, clones it into the run folder (`~/.ash/runs/<owner>-<repo>-<number>`) and creates the branch `ash/<number>-<title>`.
+2. Builds the project's stack image from `.ash/Containerfile`, then a worker image on top with the coding agent and a non-root user. Both are cached by content.
+3. Starts the services in `.ash/services.yml` (Postgres, for example) on a private network.
+4. Runs the agent in the worker with the ticket and the prompt in `prompts/work-ticket.md`. The agent has no GitHub access.
+5. Runs the project's check (`.ash/check` by default) in a fresh worker.
+6. Pushes the branch and opens a pull request that closes the ticket, as a draft if the check failed.
+
+A project's `.ash/` folder holds `Containerfile`, `check`, and optionally `services.yml` and `config.yml`, which only lists what differs from the defaults. See [steview/ash-sandbox](https://github.com/steview/ash-sandbox/tree/main/.ash) for an example.
+
+Claude Code signs in with `CLAUDE_CODE_OAUTH_TOKEN` (from `claude setup-token`, for your own subscription) or `ANTHROPIC_API_KEY`. Credentials are passed to the container by name, never on a command line. On networks whose proxy inspects TLS, set `ASH_EXTRA_CA_CERT` to the proxy's certificate file.
 
 ### Dependency trees
 

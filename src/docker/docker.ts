@@ -1,0 +1,154 @@
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { run, type Exec, type ExecOptions, type ExecResult } from "../util/exec.js";
+
+export interface Mount {
+  readonly source: string;
+  readonly target: string;
+  readonly readOnly?: boolean;
+  /** A named volume rather than a host folder. */
+  readonly volume?: boolean;
+}
+
+export interface ContainerSpec {
+  readonly name: string;
+  readonly image: string;
+  readonly network?: string;
+  /** Name other containers on the network use to reach this one. */
+  readonly alias?: string;
+  readonly env?: Readonly<Record<string, string>>;
+  /**
+   * Secret environment, passed by name so values never appear on a command
+   * line. The caller must also put them in the docker command's own environment.
+   */
+  readonly secretEnv?: readonly string[];
+  readonly mounts?: readonly Mount[];
+  readonly user?: string;
+  readonly workdir?: string;
+  readonly command?: readonly string[];
+}
+
+/**
+ * The Docker sandbox, through the `docker` command line. It works the same with
+ * Docker Desktop, OrbStack, Colima and Podman's Docker-compatible CLI.
+ */
+export class Docker {
+  constructor(
+    private readonly execFn: Exec,
+    private readonly bin = "docker",
+  ) {}
+
+  private docker(args: readonly string[], opts?: ExecOptions): Promise<string> {
+    return run(this.execFn, this.bin, args, opts);
+  }
+
+  async imageExists(tag: string): Promise<boolean> {
+    const r = await this.execFn(this.bin, ["image", "inspect", tag]);
+    return r.code === 0;
+  }
+
+  /** Builds an image from a Containerfile on disk, with the given folder as context. */
+  async buildFile(tag: string, file: string, context: string, opts?: ExecOptions): Promise<void> {
+    await this.docker(["build", "--tag", tag, "--file", file, context], opts);
+  }
+
+  /** Builds an image from Containerfile text, with only the given files as context. */
+  async buildText(
+    tag: string,
+    containerfile: string,
+    buildArgs: Readonly<Record<string, string>> = {},
+    opts?: ExecOptions,
+    files: Readonly<Record<string, string>> = {},
+  ): Promise<void> {
+    const dir = await mkdtemp(join(tmpdir(), "ash-build-"));
+    try {
+      await writeFile(join(dir, "Containerfile"), containerfile);
+      for (const [name, content] of Object.entries(files))
+        await writeFile(join(dir, name), content);
+      const args = Object.entries(buildArgs).flatMap(([k, v]) => ["--build-arg", `${k}=${v}`]);
+      await this.docker(
+        ["build", "--tag", tag, ...args, "--file", join(dir, "Containerfile"), dir],
+        opts,
+      );
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  }
+
+  /** Creates a named volume if needed and makes it writable by the given user. */
+  async prepareVolume(volume: string, image: string, owner: string): Promise<void> {
+    await this.docker([
+      "run",
+      "--rm",
+      "--user",
+      "root",
+      "--mount",
+      `type=volume,source=${volume},target=/volume`,
+      "--entrypoint",
+      "chown",
+      image,
+      owner,
+      "/volume",
+    ]);
+  }
+
+  async createNetwork(name: string): Promise<void> {
+    await this.docker(["network", "create", "--label", "ash=run", name]);
+  }
+
+  async removeNetwork(name: string): Promise<void> {
+    await this.execFn(this.bin, ["network", "rm", name]);
+  }
+
+  /** Starts a container in the background. */
+  async start(spec: ContainerSpec): Promise<void> {
+    await this.docker(["run", "--detach", "--label", "ash=run", ...containerArgs(spec)]);
+  }
+
+  /** Runs a container to completion and returns how it ended. */
+  run(spec: ContainerSpec, opts?: ExecOptions): Promise<ExecResult> {
+    return this.execFn(
+      this.bin,
+      ["run", "--rm", "--label", "ash=run", ...containerArgs(spec)],
+      opts,
+    );
+  }
+
+  async remove(name: string): Promise<void> {
+    await this.execFn(this.bin, ["rm", "--force", "--volumes", name]);
+  }
+
+  /** Runs a command in a running container until it succeeds, or throws after the timeout. */
+  async waitUntil(name: string, command: string, timeoutMs = 60_000): Promise<void> {
+    const deadline = Date.now() + timeoutMs;
+    for (;;) {
+      const r = await this.execFn(this.bin, ["exec", name, "sh", "-c", command]);
+      if (r.code === 0) return;
+      if (Date.now() > deadline) {
+        throw new Error(`${name} was not ready after ${String(timeoutMs / 1000)}s: ${command}`);
+      }
+      await new Promise((res) => setTimeout(res, 1000));
+    }
+  }
+}
+
+/** The `docker run` arguments for a container, in a stable order. */
+export function containerArgs(spec: ContainerSpec): string[] {
+  const args = ["--name", spec.name];
+  if (spec.network) args.push("--network", spec.network);
+  if (spec.alias) args.push("--network-alias", spec.alias);
+  if (spec.user) args.push("--user", spec.user);
+  if (spec.workdir) args.push("--workdir", spec.workdir);
+  for (const [k, v] of Object.entries(spec.env ?? {})) args.push("--env", `${k}=${v}`);
+  for (const k of spec.secretEnv ?? []) args.push("--env", k);
+  for (const m of spec.mounts ?? []) {
+    const type = m.volume ? "volume" : "bind";
+    args.push(
+      "--mount",
+      `type=${type},source=${m.source},target=${m.target}${m.readOnly ? ",readonly" : ""}`,
+    );
+  }
+  args.push(spec.image, ...(spec.command ?? []));
+  return args;
+}
