@@ -1,21 +1,17 @@
 import { repoPath, type GitHub, type RepoRef } from "../github/client.js";
-import { blockedBy, LABELS, refreshEpicTree, subIssues, type Issue } from "../github/issues.js";
+import {
+  blockedBy,
+  ensureLabels,
+  LABELS,
+  refreshEpicTree,
+  subIssues,
+  type Issue,
+} from "../github/issues.js";
 import type { Tree } from "../tree/graph.js";
 import { creationOrder, type Scenario } from "./scenario.js";
 
 /** A repository must carry this GitHub topic before Ash will reset it. */
 export const SANDBOX_TOPIC = "ash-sandbox";
-
-const SANDBOX_LABELS = [
-  { name: LABELS.sandbox, color: "bfbfbf", description: "Created by an Ash sandbox reset" },
-  {
-    name: LABELS.epic,
-    color: "5319e7",
-    description: "An epic: work is done through its sub-issues",
-  },
-  { name: LABELS.running, color: "1d76db", description: "Ash is working on this" },
-  { name: LABELS.review, color: "8a63d2", description: "Ash has opened a pull request for this" },
-];
 
 interface PullRequest {
   number: number;
@@ -154,15 +150,6 @@ async function resolveTag(gh: GitHub, repo: RepoRef, tag: string): Promise<strin
     `${repoPath(repo)}/git/tags/${ref.object.sha}`,
   );
   return annotated.object.sha;
-}
-
-async function ensureLabels(gh: GitHub, repo: RepoRef): Promise<void> {
-  const existing = new Set(
-    (await gh.list<{ name: string }>(`${repoPath(repo)}/labels`)).map((l) => l.name),
-  );
-  for (const label of SANDBOX_LABELS) {
-    if (!existing.has(label.name)) await gh.request("POST", `${repoPath(repo)}/labels`, label);
-  }
 }
 
 export interface Problem {

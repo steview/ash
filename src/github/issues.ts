@@ -1,6 +1,6 @@
 import { deriveStatus, type Ticket, type Tree } from "../tree/graph.js";
 import { renderEpicSection, withEpicSection } from "../tree/render.js";
-import { repoPath, type GitHub, type RepoRef } from "./client.js";
+import { GitHubError, repoPath, type GitHub, type RepoRef } from "./client.js";
 
 export interface Issue {
   id: number;
@@ -13,13 +13,90 @@ export interface Issue {
   pull_request?: unknown;
 }
 
-/** Labels Ash puts on tickets. */
+/** Labels Ash puts on tickets, and the two a person uses. */
 export const LABELS = {
   epic: "ash:epic",
+  go: "ash:go",
+  noPlan: "ash:no-plan",
+  planning: "ash:planning",
+  planReview: "ash:plan-review",
   running: "ash:working",
-  review: "ash:review",
+  needsHuman: "ash:needs-human",
+  review: "ash:pr-open",
   sandbox: "ash:sandbox",
 } as const;
+
+export const LABEL_DEFINITIONS: readonly { name: string; color: string; description: string }[] = [
+  {
+    name: LABELS.go,
+    color: "0e8a16",
+    description: "Start, approve the plan, or carry on after an answer",
+  },
+  { name: LABELS.noPlan, color: "c2e0c6", description: "Small, fully specified: skip plan review" },
+  {
+    name: LABELS.planning,
+    color: "fbca04",
+    description: "Ash is investigating and drafting a plan",
+  },
+  {
+    name: LABELS.planReview,
+    color: "d93f0b",
+    description: "Ash posted a plan and is waiting for a person",
+  },
+  { name: LABELS.running, color: "1d76db", description: "Ash is working on this" },
+  { name: LABELS.needsHuman, color: "b60205", description: "Ash stopped and needs a person" },
+  { name: LABELS.review, color: "8a63d2", description: "Ash has opened a pull request for this" },
+  {
+    name: LABELS.epic,
+    color: "5319e7",
+    description: "An epic: work is done through its sub-issues",
+  },
+  { name: LABELS.sandbox, color: "bfbfbf", description: "Created by an Ash sandbox reset" },
+];
+
+export interface Comment {
+  id: number;
+  body: string | null;
+  created_at: string;
+  html_url: string;
+  user: { login: string } | null;
+}
+
+export function listComments(gh: GitHub, repo: RepoRef, n: number): Promise<Comment[]> {
+  return gh.list<Comment>(`${repoPath(repo)}/issues/${String(n)}/comments`);
+}
+
+export function addComment(gh: GitHub, repo: RepoRef, n: number, body: string): Promise<Comment> {
+  return gh.request<Comment>("POST", `${repoPath(repo)}/issues/${String(n)}/comments`, { body });
+}
+
+/** Adds and removes labels on an issue. Removing a label it doesn't have is not an error. */
+export async function setLabels(
+  gh: GitHub,
+  repo: RepoRef,
+  n: number,
+  change: { add?: readonly string[]; remove?: readonly string[] },
+): Promise<void> {
+  const base = `${repoPath(repo)}/issues/${String(n)}/labels`;
+  for (const name of change.remove ?? []) {
+    try {
+      await gh.request("DELETE", `${base}/${encodeURIComponent(name)}`);
+    } catch (err) {
+      if (!(err instanceof GitHubError && err.status === 404)) throw err;
+    }
+  }
+  if (change.add?.length) await gh.request("POST", base, { labels: change.add });
+}
+
+/** Creates any of Ash's labels the repository doesn't have yet. */
+export async function ensureLabels(gh: GitHub, repo: RepoRef): Promise<void> {
+  const existing = new Set(
+    (await gh.list<{ name: string }>(`${repoPath(repo)}/labels`)).map((l) => l.name),
+  );
+  for (const label of LABEL_DEFINITIONS) {
+    if (!existing.has(label.name)) await gh.request("POST", `${repoPath(repo)}/labels`, label);
+  }
+}
 
 const hasLabel = (issue: Issue, name: string): boolean => issue.labels.some((l) => l.name === name);
 
