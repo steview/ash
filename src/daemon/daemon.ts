@@ -64,10 +64,12 @@ export class Daemon {
   }
 
   /** Call once at start: runs a previous process left running are marked abandoned. */
-  recover(): void {
-    for (const ticket of this.opts.store.abandonRunning(this.now())) {
+  recover(): string[] {
+    const abandoned = this.opts.store.abandonRunning(this.now());
+    for (const ticket of abandoned) {
       this.log(`${ticket}: was running when Ash last stopped; marked abandoned`);
     }
+    return abandoned;
   }
 
   /** Stop claiming and starting work. Runs in progress carry on. */

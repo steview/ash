@@ -1,6 +1,27 @@
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
-import { DatabaseSync } from "node:sqlite";
+import { createRequire } from "node:module";
+import type { DatabaseSync as Db } from "node:sqlite";
+
+/**
+ * node:sqlite prints an "experimental" warning when it loads. Ash uses only
+ * its stable core, so that one warning is hidden; every other warning still shows.
+ */
+function loadSqlite(): typeof import("node:sqlite") {
+  const emit = process.emitWarning.bind(process);
+  process.emitWarning = (warning: string | Error, ...rest: unknown[]) => {
+    const text = typeof warning === "string" ? warning : warning.message;
+    if (text.includes("SQLite is an experimental feature")) return;
+    (emit as (w: string | Error, ...r: unknown[]) => void)(warning, ...rest);
+  };
+  try {
+    return createRequire(import.meta.url)("node:sqlite") as typeof import("node:sqlite");
+  } finally {
+    process.emitWarning = emit;
+  }
+}
+
+const { DatabaseSync } = loadSqlite();
 
 /** A run as the control plane records it: from real clocks and real exit states. */
 export interface LedgerRow {
@@ -51,7 +72,7 @@ const toLedger = (r: Row): LedgerRow => ({
  * not a label.
  */
 export class Store {
-  private readonly db: DatabaseSync;
+  private readonly db: Db;
 
   constructor(path: string) {
     if (path !== ":memory:") mkdirSync(dirname(path), { recursive: true });

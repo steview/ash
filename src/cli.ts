@@ -13,7 +13,8 @@ import { loadScenario, scenarioTree } from "./sandbox/scenario.js";
 import { runTicket } from "./run/run.js";
 import type { Tree } from "./tree/graph.js";
 import { exec, type Exec } from "./util/exec.js";
-import { Daemon } from "./daemon/daemon.js";
+import { Daemon, parseTicketKey } from "./daemon/daemon.js";
+import { names } from "./naming.js";
 import { Store } from "./daemon/store.js";
 import { renderLedger } from "./daemon/ledger.js";
 import { homedir } from "node:os";
@@ -102,6 +103,27 @@ program
     },
   );
 
+/** Removes the containers and network an abandoned run left behind. */
+async function removeRunContainers(execFn: Exec, key: string): Promise<void> {
+  const prefix = names.network(parseTicketKey(key));
+  const ids = (
+    await execFn("docker", [
+      "ps",
+      "--all",
+      "--quiet",
+      "--filter",
+      "label=ash=run",
+      "--filter",
+      `name=^${prefix}-`,
+    ])
+  ).stdout
+    .split("\n")
+    .filter(Boolean);
+  if (ids.length) await execFn("docker", ["rm", "--force", "--volumes", ...ids]);
+  await execFn("docker", ["network", "rm", prefix]);
+  if (ids.length) console.log(`Removed ${String(ids.length)} container(s) left by ${key}`);
+}
+
 const storePath = (): string => join(process.env.ASH_HOME ?? join(homedir(), ".ash"), "ash.db");
 
 program
@@ -159,18 +181,24 @@ program
             },
           }),
       });
-      daemon.recover();
+      for (const ticket of daemon.recover()) {
+        await removeRunContainers(exec, ticket);
+      }
       log(
         `Watching ${repos.map((r) => `${r.owner}/${r.name}`).join(", ")}: up to ${String(maxRuns)} at once, polling every ${opts.interval}s. Ctrl-C to stop.`,
       );
       const state = { stopping: false };
       const stopped = (): boolean => state.stopping;
+      // pnpm passes Ctrl-C on as well, so one press can arrive twice: ignore a repeat within a second.
+      let firstStopAt = 0;
       process.on("SIGINT", () => {
+        if (state.stopping && Date.now() - firstStopAt < 1000) return;
         if (state.stopping) {
           log("Stopping now. Runs still going are marked abandoned next time Ash starts.");
           process.exit(130);
         }
         state.stopping = true;
+        firstStopAt = Date.now();
         daemon.drain();
         log(
           daemon.running
