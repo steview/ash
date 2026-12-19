@@ -12,7 +12,12 @@ import {
 import { loadScenario, scenarioTree } from "./sandbox/scenario.js";
 import { runTicket } from "./run/run.js";
 import type { Tree } from "./tree/graph.js";
-import { exec } from "./util/exec.js";
+import { exec, type Exec } from "./util/exec.js";
+import { Daemon } from "./daemon/daemon.js";
+import { Store } from "./daemon/store.js";
+import { renderLedger } from "./daemon/ledger.js";
+import { homedir } from "node:os";
+import { join } from "node:path";
 import { renderMermaid, renderText } from "./tree/render.js";
 
 const program = new Command()
@@ -96,6 +101,102 @@ program
       }
     },
   );
+
+const storePath = (): string => join(process.env.ASH_HOME ?? join(homedir(), ".ash"), "ash.db");
+
+program
+  .command("serve")
+  .description(
+    "Run the control plane: poll GitHub, start tickets labelled ash:go up to the cap, and keep labels tidy",
+  )
+  .requiredOption("--repo <owner/name...>", "repositories to watch (repeat or list several)")
+  .option("--max-runs <n>", "most runs at once, across all repositories", "2")
+  .option("--interval <seconds>", "how often to poll GitHub", "30")
+  .option("--model <model>", "use this model for every role instead of the project's settings")
+  .option(
+    "--script <command>",
+    "run this shell command instead of a coding agent (for testing Ash)",
+  )
+  .action(
+    async (opts: {
+      repo: string[];
+      maxRuns: string;
+      interval: string;
+      model?: string;
+      script?: string;
+    }) => {
+      const repos = opts.repo.map(parseRepo);
+      const maxRuns = Number(opts.maxRuns);
+      const intervalMs = Number(opts.interval) * 1000;
+      if (!Number.isInteger(maxRuns) || maxRuns < 1)
+        throw new Error("--max-runs must be 1 or more");
+      if (!(intervalMs >= 5000)) throw new Error("--interval must be at least 5 seconds");
+      const gh = new GitHub(await resolveToken());
+      const store = new Store(storePath());
+      const stamp = (): string => new Date().toTimeString().slice(0, 8);
+      const log = (line: string): void => {
+        console.log(`${stamp()} ${line}`);
+      };
+      // Runs get their own process group, so Ctrl-C stops Ash's polling without killing them.
+      const detachedExec: Exec = (cmd, args, o) => exec(cmd, args, { ...o, detached: true });
+      const agentOverride = {
+        ...(opts.model ? { model: opts.model } : {}),
+        ...(opts.script ? { provider: "script" as const, script: opts.script } : {}),
+      };
+      const daemon = new Daemon({
+        gh,
+        store,
+        repos,
+        maxRuns,
+        log,
+        runTicket: (ticket) =>
+          runTicket(gh, detachedExec, ticket, {
+            publish: true,
+            agentOverride,
+            echo: false,
+            log: (line) => {
+              log(`${ticket.owner}/${ticket.repo}#${String(ticket.number)}: ${line}`);
+            },
+          }),
+      });
+      daemon.recover();
+      log(
+        `Watching ${repos.map((r) => `${r.owner}/${r.name}`).join(", ")}: up to ${String(maxRuns)} at once, polling every ${opts.interval}s. Ctrl-C to stop.`,
+      );
+      const state = { stopping: false };
+      const stopped = (): boolean => state.stopping;
+      process.on("SIGINT", () => {
+        if (state.stopping) {
+          log("Stopping now. Runs still going are marked abandoned next time Ash starts.");
+          process.exit(130);
+        }
+        state.stopping = true;
+        daemon.drain();
+        log(
+          daemon.running
+            ? `Stopping after ${String(daemon.running)} run(s) in progress finish. Ctrl-C again to stop now.`
+            : "Stopping.",
+        );
+      });
+      while (!stopped()) {
+        await daemon.poll();
+        const until = Date.now() + intervalMs;
+        while (!stopped() && Date.now() < until) await new Promise((r) => setTimeout(r, 250));
+      }
+      await daemon.idle();
+      store.close();
+    },
+  );
+
+program
+  .command("ledger")
+  .description("Show the runs the control plane has recorded, oldest first")
+  .option("--limit <n>", "how many of the latest runs to show", "30")
+  .action((opts: { limit: string }) => {
+    const store = new Store(storePath());
+    console.log(renderLedger(store.ledger(Number(opts.limit)), new Date()));
+    store.close();
+  });
 
 const sandbox = program.command("sandbox").description("Work with a rehearsal sandbox");
 

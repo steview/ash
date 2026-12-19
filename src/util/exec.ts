@@ -12,6 +12,11 @@ export interface ExecOptions {
   echo?: boolean;
   /** Kill the command after this many milliseconds. */
   timeoutMs?: number;
+  /**
+   * Start the command in its own process group, so a Ctrl-C meant for Ash
+   * doesn't also stop it. Used by `ash serve`, which lets runs finish.
+   */
+  detached?: boolean;
   /** Called with each complete line of standard output, as it arrives. */
   onLine?: (line: string) => void;
 }
@@ -36,6 +41,7 @@ export const exec: Exec = (cmd, args, opts = {}) =>
       cwd: opts.cwd,
       env: opts.env ?? process.env,
       stdio: ["pipe", "pipe", "pipe"],
+      detached: opts.detached ?? false,
     });
     const log = opts.logFile ? createWriteStream(opts.logFile, { flags: "a" }) : undefined;
     let stdout = "";

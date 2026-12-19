@@ -1,0 +1,189 @@
+import { mkdirSync } from "node:fs";
+import { dirname } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+
+/** A run as the control plane records it: from real clocks and real exit states. */
+export interface LedgerRow {
+  id: number;
+  ticket: string;
+  state: "queued" | "running" | "done";
+  queuedAt: string;
+  startedAt: string | null;
+  endedAt: string | null;
+  phase: string | null;
+  outcome: string | null;
+  pullRequest: string | null;
+  error: string | null;
+  folder: string | null;
+}
+
+interface Row {
+  id: number;
+  ticket: string;
+  state: LedgerRow["state"];
+  queued_at: string;
+  started_at: string | null;
+  ended_at: string | null;
+  phase: string | null;
+  outcome: string | null;
+  pull_request: string | null;
+  error: string | null;
+  folder: string | null;
+}
+
+const toLedger = (r: Row): LedgerRow => ({
+  id: r.id,
+  ticket: r.ticket,
+  state: r.state,
+  queuedAt: r.queued_at,
+  startedAt: r.started_at,
+  endedAt: r.ended_at,
+  phase: r.phase,
+  outcome: r.outcome,
+  pullRequest: r.pull_request,
+  error: r.error,
+  folder: r.folder,
+});
+
+/**
+ * The control plane's own state, in SQLite. A ticket can have at most one
+ * queued or running run: the database enforces it, so a claim is a real lock,
+ * not a label.
+ */
+export class Store {
+  private readonly db: DatabaseSync;
+
+  constructor(path: string) {
+    if (path !== ":memory:") mkdirSync(dirname(path), { recursive: true });
+    this.db = new DatabaseSync(path);
+    this.db.exec(`
+      PRAGMA journal_mode = WAL;
+      CREATE TABLE IF NOT EXISTS runs (
+        id INTEGER PRIMARY KEY,
+        ticket TEXT NOT NULL,
+        state TEXT NOT NULL CHECK (state IN ('queued', 'running', 'done')),
+        queued_at TEXT NOT NULL,
+        started_at TEXT,
+        ended_at TEXT,
+        phase TEXT,
+        outcome TEXT,
+        pull_request TEXT,
+        error TEXT,
+        folder TEXT
+      );
+      CREATE UNIQUE INDEX IF NOT EXISTS one_active_run_per_ticket
+        ON runs (ticket) WHERE state IN ('queued', 'running');
+    `);
+  }
+
+  /** Claims a ticket. Returns the run id, or undefined if it is already queued or running. */
+  claim(ticket: string, now: Date): number | undefined {
+    const r = this.db
+      .prepare(
+        `INSERT INTO runs (ticket, state, queued_at) VALUES (?, 'queued', ?)
+         ON CONFLICT DO NOTHING RETURNING id`,
+      )
+      .get(ticket, now.toISOString()) as { id: number } | undefined;
+    return r?.id;
+  }
+
+  /**
+   * Starts the oldest queued runs while fewer than `cap` are running, in one
+   * transaction so two callers can never go over the cap. Returns the started runs.
+   */
+  startUpTo(cap: number, now: Date): LedgerRow[] {
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      const running = (
+        this.db.prepare("SELECT count(*) AS n FROM runs WHERE state = 'running'").get() as {
+          n: number;
+        }
+      ).n;
+      const free = Math.max(0, cap - running);
+      const rows = this.db
+        .prepare("SELECT * FROM runs WHERE state = 'queued' ORDER BY id LIMIT ?")
+        .all(free) as unknown as Row[];
+      const start = this.db.prepare(
+        "UPDATE runs SET state = 'running', started_at = ? WHERE id = ?",
+      );
+      for (const r of rows) start.run(now.toISOString(), r.id);
+      this.db.exec("COMMIT");
+      return rows.map((r) => toLedger({ ...r, state: "running", started_at: now.toISOString() }));
+    } catch (err) {
+      this.db.exec("ROLLBACK");
+      throw err;
+    }
+  }
+
+  finish(
+    id: number,
+    now: Date,
+    result: {
+      phase?: string | null;
+      outcome: string;
+      pullRequest?: string | null;
+      error?: string | null;
+      folder?: string | null;
+    },
+  ): void {
+    this.db
+      .prepare(
+        `UPDATE runs SET state = 'done', ended_at = ?, phase = ?, outcome = ?,
+           pull_request = ?, error = ?, folder = ? WHERE id = ?`,
+      )
+      .run(
+        now.toISOString(),
+        result.phase ?? null,
+        result.outcome,
+        result.pullRequest ?? null,
+        result.error ?? null,
+        result.folder ?? null,
+        id,
+      );
+  }
+
+  /** Drops a queued run that should no longer start, such as a ticket that lost ash:go. */
+  cancel(id: number, now: Date, reason: string): void {
+    this.db
+      .prepare(
+        "UPDATE runs SET state = 'done', ended_at = ?, outcome = 'cancelled', error = ? WHERE id = ? AND state = 'queued'",
+      )
+      .run(now.toISOString(), reason, id);
+  }
+
+  /**
+   * After a restart, runs that were running belonged to a process that is gone.
+   * Marks them abandoned and returns their tickets so their labels can be tidied.
+   */
+  abandonRunning(now: Date): string[] {
+    const rows = this.db
+      .prepare("SELECT ticket FROM runs WHERE state = 'running'")
+      .all() as unknown as { ticket: string }[];
+    this.db
+      .prepare(
+        "UPDATE runs SET state = 'done', ended_at = ?, outcome = 'abandoned', error = 'Ash stopped while this was running' WHERE state = 'running'",
+      )
+      .run(now.toISOString());
+    return rows.map((r) => r.ticket);
+  }
+
+  active(): LedgerRow[] {
+    return (
+      this.db
+        .prepare("SELECT * FROM runs WHERE state IN ('queued', 'running') ORDER BY id")
+        .all() as unknown as Row[]
+    ).map(toLedger);
+  }
+
+  ledger(limit = 50): LedgerRow[] {
+    return (
+      this.db.prepare("SELECT * FROM runs ORDER BY id DESC LIMIT ?").all(limit) as unknown as Row[]
+    )
+      .map(toLedger)
+      .reverse();
+  }
+
+  close(): void {
+    this.db.close();
+  }
+}

@@ -27,6 +27,7 @@ import {
 } from "../project/config.js";
 import { loadServices, workerEnvFromServices, type Service } from "../project/services.js";
 import { run, type Exec, type ExecResult } from "../util/exec.js";
+import { KeyedMutex } from "../util/mutex.js";
 import {
   decidePhase,
   feedbackSince,
@@ -120,6 +121,9 @@ interface Dirs {
 
 const PROMPTS = new URL("../../prompts/", import.meta.url);
 
+/** Runs of tickets in the same repository share its mirror and images: one at a time there. */
+const perRepo = new KeyedMutex();
+
 /**
  * Moves one ticket on by one phase. A ticket with no plan gets one, posted
  * for review. A ticket whose plan was approved with `ash:go` (or that needs no
@@ -158,7 +162,8 @@ export async function runTicket(
   };
   log(`Ticket: ${record.ticket} "${issue.title}"`);
 
-  const mirror = await updateMirror(execFn, ashHome, ticket);
+  const repoKey = `${ticket.owner}/${ticket.repo}`;
+  const mirror = await perRepo.run(repoKey, () => updateMirror(execFn, ashHome, ticket));
   const configured = await configAt(execFn, mirror, join(folder, "config"), opts.base ?? "HEAD");
   const config: Config = opts.base ? { ...configured, base: opts.base } : configured;
   const comments = await listComments(gh, repo, ticket.number);
@@ -694,15 +699,17 @@ class TicketRun {
   private async imageFor(agent: AgentProvider): Promise<string> {
     const known = this.images.get(agent.name);
     if (known) return known;
-    const image = await buildImages(
-      this.docker,
-      this.ticket,
-      this.dirs.workspace,
-      this.config,
-      agent,
-      this.log,
-      this.dirs.logs,
-      this.extraCa,
+    const image = await perRepo.run(`${this.ticket.owner}/${this.ticket.repo}`, () =>
+      buildImages(
+        this.docker,
+        this.ticket,
+        this.dirs.workspace,
+        this.config,
+        agent,
+        this.log,
+        this.dirs.logs,
+        this.extraCa,
+      ),
     );
     this.images.set(agent.name, image);
     return image;

@@ -153,3 +153,42 @@ export async function refreshEpicTree(
   }
   return tree;
 }
+
+/** Open or closed issues (not pull requests) carrying a label. */
+export async function issuesWithLabel(
+  gh: GitHub,
+  repo: RepoRef,
+  label: string,
+  state: "open" | "closed" = "open",
+): Promise<Issue[]> {
+  const all = await gh.list<Issue>(
+    `${repoPath(repo)}/issues?state=${state}&labels=${encodeURIComponent(label)}`,
+  );
+  return all.filter((i) => !i.pull_request);
+}
+
+/** The epic an issue belongs to, if it is a sub-issue. */
+export async function parentIssue(
+  gh: GitHub,
+  repo: RepoRef,
+  n: number,
+): Promise<Issue | undefined> {
+  try {
+    return await gh.get<Issue>(`${repoPath(repo)}/issues/${String(n)}/parent`);
+  } catch (err) {
+    if (err instanceof GitHubError && err.status === 404) return undefined;
+    throw err;
+  }
+}
+
+/** Whether a branch has an open pull request. */
+export async function hasOpenPullRequest(
+  gh: GitHub,
+  repo: RepoRef,
+  branch: string,
+): Promise<boolean> {
+  const prs = await gh.get<unknown[]>(
+    `${repoPath(repo)}/pulls?state=open&head=${encodeURIComponent(`${repo.owner}:${branch}`)}`,
+  );
+  return prs.length > 0;
+}
