@@ -1,0 +1,122 @@
+# The ticket tree Ash rehearses on, in steview/ash-sandbox.
+# `ash sandbox reset` recreates these as GitHub issues: one epic, its
+# sub-issues, and "blocked by" links from `blocked_by`.
+repo: steview/ash-sandbox
+baseline: baseline
+
+epic:
+  title: Add nutrition facts to pantry items
+  body: |
+    Pantry items only have a name and brand. This epic adds nutrition facts per 100 g,
+    serving sizes, and a way to total up a meal, so the API can answer
+    "how much protein is in what I ate?".
+
+    Scope: the API and database only. No authentication, no UI.
+
+    Conventions for every ticket in this epic:
+    - Nutrients are stored per 100 g as `NUMERIC(7,2)` and returned as JSON numbers.
+    - Energy is in kcal; protein, fat and carbohydrate are in grams.
+    - Validation failures return 422 with `{ "error": "..." }`, like the existing endpoints.
+    - New endpoints are covered by integration tests in `tests/`, and `bin/check` passes.
+
+tickets:
+  - key: nutrients-table
+    title: Store nutrition facts for each item
+    blocked_by: []
+    body: |
+      Add a migration creating `item_nutrients`: `item_id` (primary key, references `items`,
+      deleted with the item), `energy_kcal`, `protein_g`, `fat_g`, `carbohydrate_g`, all
+      `NUMERIC(7,2) NOT NULL CHECK (value >= 0)`.
+
+      Add a `Nutrients` struct and a repository function to read the row for an item.
+      No endpoint changes in this ticket.
+
+      Done when:
+      - The migration runs on an empty database and on one with existing items.
+      - A test inserts and reads back a row, and a test shows a negative value is rejected.
+
+  - key: show-nutrients
+    title: Include nutrition facts when fetching an item
+    blocked_by: [nutrients-table]
+    body: |
+      `GET /items/{id}` and `GET /items` include a `nutrients` field: an object with
+      `energy_kcal`, `protein_g`, `fat_g` and `carbohydrate_g` per 100 g, or `null` when
+      the item has none.
+
+      Done when:
+      - Both endpoints return `nutrients`, and tests cover an item with and without them.
+      - `GET /items` still makes one query, not one per item.
+
+  - key: set-nutrients
+    title: Set nutrition facts when creating an item
+    blocked_by: [nutrients-table]
+    body: |
+      `POST /items` accepts an optional `nutrients` object with the four fields. All four
+      are required when `nutrients` is given; each must be between 0 and 900 for energy and
+      between 0 and 100 for the gram fields. Protein, fat and carbohydrate together must not
+      exceed 100 g.
+
+      The item and its nutrients are saved in one transaction.
+
+      Done when:
+      - Tests cover a valid create, each out-of-range field, a missing field and the 100 g total rule.
+      - A failed nutrients insert leaves no item behind.
+
+  - key: serving-sizes
+    title: Add serving sizes to items
+    blocked_by: [nutrients-table]
+    body: |
+      Add `item_servings`: `id` (UUID), `item_id` (references `items`, deleted with the item),
+      `label` (1 to 50 characters, such as "1 slice"), `grams` (`NUMERIC(7,2)`, greater than 0).
+      Labels are unique per item.
+
+      Endpoints:
+      - `POST /items/{id}/servings` with `{ "label": "...", "grams": 30 }` returns 201.
+      - `GET /items/{id}/servings` lists them by grams, then label.
+
+      Done when: tests cover create, list, an unknown item (404), a duplicate label (422) and
+      a zero or negative weight (422).
+
+  - key: filter-by-energy
+    title: Filter the item list by energy
+    blocked_by: [show-nutrients]
+    body: |
+      `GET /items?max_kcal=250` returns only items whose energy per 100 g is at most the
+      given value. Items without nutrients are left out when the filter is used.
+      A value that is not a non-negative number returns 422.
+
+      Done when: tests cover the boundary (equal to `max_kcal` is included), items without
+      nutrients, and invalid values.
+
+  - key: serving-nutrients
+    title: Show nutrition facts per serving
+    blocked_by: [show-nutrients, serving-sizes]
+    body: |
+      `GET /items/{id}/servings/{serving_id}/nutrients` returns the item's nutrients scaled
+      to the serving's weight, rounded to one decimal place, plus the serving's `label` and
+      `grams`. Returns 404 for an unknown item or serving, or a serving belonging to another
+      item, and 409 when the item has no nutrients.
+
+      Done when: tests cover scaling (including rounding) and each error case.
+
+  - key: meal-totals
+    title: Total the nutrition facts of a meal
+    blocked_by: [show-nutrients]
+    body: |
+      `POST /meals/totals` takes `{ "items": [{ "item_id": "...", "grams": 120 }, ...] }`
+      (1 to 50 entries, grams greater than 0) and returns the summed nutrients, rounded to
+      one decimal place. Nothing is stored.
+
+      Unknown items, or items without nutrients, return 422 naming the offending `item_id`s.
+
+      Done when: tests cover a multi-item total, rounding, an empty list, and each error.
+
+  - key: api-docs
+    title: Document the nutrition endpoints in the README
+    blocked_by: [set-nutrients, filter-by-energy, serving-nutrients, meal-totals]
+    body: |
+      Update the API table in `README.md` with every endpoint and field added in this epic,
+      and add a short "Nutrition facts" section with one worked `curl` example per endpoint.
+
+      Done when: every endpoint in the router appears in the README, and the examples work
+      against a freshly migrated database.
