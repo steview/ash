@@ -14,22 +14,26 @@ pnpm ash tree owner/repo#12             # an epic's dependency tree, from GitHub
 pnpm ash tree owner/repo#12 --update    # ...and redraw it in the epic's description
 pnpm ash tree --file sandbox/pantry/scenario.yml --mermaid
 pnpm ash sandbox reset sandbox/pantry/scenario.yml --yes
-pnpm ash run owner/repo#30              # work one ticket in a container and open a PR
-pnpm ash run owner/repo#30 --no-pr      # same, but leave the branch on this machine
+pnpm ash run owner/repo#30              # move a ticket on: post a plan, or build it and open a PR
+pnpm ash run owner/repo#30 --no-plan    # build straight away, without a reviewed plan
+pnpm ash run owner/repo#30 --no-pr      # don't write to GitHub: print the plan, or keep the branch here
 ```
 
 Ash finds a GitHub token in `GITHUB_TOKEN`, then `GH_TOKEN`, then `gh auth token`.
 
 ### Running a ticket
 
-`ash run` works one ticket from start to pull request:
+`ash run` moves one ticket on by one phase. Each run works in a fresh clone in its run folder (`~/.ash/runs/<owner>-<repo>-<number>`), in containers built from the project's `.ash/Containerfile` plus the coding agent, with the services in `.ash/services.yml` beside it. Agents never have GitHub access; Ash does all the writing.
 
-1. Fetches a mirror of the repository into `~/.ash/mirrors`, clones it into the run folder (`~/.ash/runs/<owner>-<repo>-<number>`) and creates the branch `ash/<number>-<title>`.
-2. Builds the project's stack image from `.ash/Containerfile`, then a worker image on top with the coding agent and a non-root user. Both are cached by content.
-3. Starts the services in `.ash/services.yml` (Postgres, for example) on a private network.
-4. Runs the agent in the worker with the ticket and the prompt in `prompts/work-ticket.md`. The agent has no GitHub access.
-5. Runs the project's check (`.ash/check` by default) in a fresh worker.
-6. Pushes the branch and opens a pull request that closes the ticket, as a draft if the check failed.
+1. **Plan.** A ticket with no plan gets one. The planner investigates without changing anything and writes a plan with a short **Digest** for people first, then the full **Detail** for the builder. Ash posts it on the ticket and labels it `ash:plan-review`.
+2. **Approve.** A person reads the digest, replies with any changes, and adds `ash:go`. Small, fully specified tickets can be labelled `ash:no-plan` to skip planning.
+3. **Build.** Ash runs the project's check on the base first, so a failure that was already there is known. The builder works test first in small commits, following the plan and any replies.
+4. **Gate.** Ash runs the check on the branch, then mutation testing on the changed code if the project has `.ash/mutate` (it gets `ASH_BASE`, has a time limit, and reports rather than fails).
+5. **Review.** Two reviewers read the change: one for code quality, one for whether it does what the ticket asks. Each gives a verdict. Anything a reviewer changes is thrown away.
+6. **Fix.** If the check fails or a reviewer asks for changes, the builder carries on in the same session and fixes it, up to `review.max_fix_rounds` times (default 2).
+7. **Pull request.** Ash pushes the branch and opens a pull request with the summary, the plan, the gate results and both reviews, and labels the ticket `ash:pr-open`. If the gate still isn't met, the pull request is a draft and the ticket is labelled `ash:needs-human`.
+
+Any agent can stop instead of guessing by writing `/ash/out/stop.md` starting with `Decision:`, `Information:` or `Access:`. Ash posts the question on the ticket and labels it `ash:needs-human`; a person answers and adds `ash:go`. Each role can use its own agent and model through `roles` in `.ash/config.yml`, and the output shows what each agent is doing.
 
 A project's `.ash/` folder holds `Containerfile`, `check`, and optionally `services.yml` and `config.yml`, which only lists what differs from the defaults. See [steview/ash-sandbox](https://github.com/steview/ash-sandbox/tree/main/.ash) for an example.
 

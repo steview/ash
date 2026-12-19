@@ -1,3 +1,4 @@
+import { claudeModelUsed, formatClaudeLine } from "./claude-stream.js";
 import type { AgentProvider } from "./types.js";
 
 /**
@@ -16,7 +17,7 @@ export function claudeCode(version: string): AgentProvider {
         `  && npm install --global @anthropic-ai/claude-code@${version} \\`,
         "  && npm cache clean --force",
       ].join("\n"),
-    command: ({ promptPath, model }) => [
+    command: ({ promptPath, model, session }) => [
       "claude",
       "--print",
       "--dangerously-skip-permissions",
@@ -24,6 +25,7 @@ export function claudeCode(version: string): AgentProvider {
       "stream-json",
       "--verbose",
       ...(model ? ["--model", model] : []),
+      ...(session ? [session.resume ? "--resume" : "--session-id", session.id] : []),
       `Read ${promptPath} and do exactly what it says.`,
     ],
     credentials: (env) => {
@@ -36,5 +38,7 @@ export function claudeCode(version: string): AgentProvider {
           "or set ANTHROPIC_API_KEY.",
       );
     },
+    formatLine: formatClaudeLine,
+    modelUsed: claudeModelUsed,
   };
 }

@@ -44,11 +44,14 @@ program
 
 program
   .command("run")
-  .description("Run one ticket by hand: work it in a container and open a pull request")
+  .description(
+    "Move one ticket on by hand: post a plan for review, or build, check and review it and open a pull request",
+  )
   .argument("<ticket>", "the ticket, as owner/name#number")
-  .option("--no-pr", "leave the branch on this machine instead of pushing and opening a PR")
+  .option("--no-pr", "don't write to GitHub: print the plan, or leave the branch on this machine")
+  .option("--no-plan", "build straight away, as if the ticket were labelled ash:no-plan")
   .option("--base <branch>", "work from this branch instead of the project's base branch")
-  .option("--model <model>", "use this model instead of the project's setting")
+  .option("--model <model>", "use this model for every role instead of the project's settings")
   .option(
     "--script <command>",
     "run this shell command instead of a coding agent (for testing Ash)",
@@ -59,6 +62,7 @@ program
       ref: string,
       opts: {
         pr: boolean;
+        plan: boolean;
         base?: string;
         model?: string;
         script?: string;
@@ -77,6 +81,7 @@ program
         { owner: repo.owner, repo: repo.name, number },
         {
           publish: opts.pr,
+          skipPlan: !opts.plan,
           ...(opts.base ? { base: opts.base } : {}),
           agentOverride,
           echo: !opts.quiet,
@@ -86,7 +91,9 @@ program
         },
       );
       console.log(`ash: ${record.outcome}. Run folder: ${record.folder}`);
-      if (record.outcome === "failed" || record.outcome === "no-changes") process.exitCode = 1;
+      if (["failed", "no-changes", "stopped", "draft-pr-opened"].includes(record.outcome)) {
+        process.exitCode = 1;
+      }
     },
   );
 

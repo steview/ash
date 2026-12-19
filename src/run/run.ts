@@ -1,46 +1,106 @@
-import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { randomUUID } from "node:crypto";
+import { access, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { agentFor } from "../agents/index.js";
+import type { AgentProvider } from "../agents/types.js";
 import { EXTRA_CA_FILE, hash, workerContainerfile } from "../docker/images.js";
 import { Docker, type ContainerSpec, type Mount } from "../docker/docker.js";
 import { repoPath, type GitHub } from "../github/client.js";
-import { getIssue } from "../github/issues.js";
+import {
+  LABELS,
+  addComment,
+  ensureLabels,
+  getIssue,
+  listComments,
+  setLabels,
+  type Comment,
+  type Issue,
+} from "../github/issues.js";
 import { branchName, names, runId, type TicketRef } from "../naming.js";
-import { loadConfig, type Config } from "../project/config.js";
+import {
+  agentSettings,
+  loadConfig,
+  type AgentSettings,
+  type Config,
+  type Role,
+} from "../project/config.js";
 import { loadServices, workerEnvFromServices, type Service } from "../project/services.js";
-import { run, type Exec } from "../util/exec.js";
+import { run, type Exec, type ExecResult } from "../util/exec.js";
+import {
+  decidePhase,
+  feedbackSince,
+  parseReview,
+  parseStop,
+  planComment,
+  planProblems,
+  renderFeedback,
+  stopComment,
+  type Review,
+  type Stop,
+} from "./phase.js";
 
 export interface RunOptions {
   /** Where Ash keeps mirrors and run folders. Default `~/.ash`. */
   home?: string;
-  /** Push the branch and open a pull request. Off for a local try. */
+  /** Write to GitHub: post plans and stops, set labels, push and open a pull request. */
   publish: boolean;
   /** Work from this branch instead of the project's base branch. */
   base?: string;
-  /** Override the project's agent, for example to use the script agent. */
-  agentOverride?: Partial<Config["agent"]>;
+  /** Override every role's agent, for example to use the script agent. */
+  agentOverride?: Partial<AgentSettings>;
+  /** Build without a reviewed plan, as if the ticket were labelled ash:no-plan. */
+  skipPlan?: boolean;
   log?: (line: string) => void;
-  /** Echo agent and check output as it happens. */
+  /** Show agent and check output as it happens. */
   echo?: boolean;
   env?: NodeJS.ProcessEnv;
 }
 
-export type Outcome = "pr-opened" | "draft-pr-opened" | "no-changes" | "tried" | "failed";
+export type Outcome =
+  | "plan-posted"
+  | "waiting"
+  | "stopped"
+  | "pr-opened"
+  | "draft-pr-opened"
+  | "no-changes"
+  | "tried"
+  | "failed";
+
+export type MutationStatus = "skipped" | "clean" | "findings" | "timed-out";
+
+export interface Gate {
+  /** The check on the base, before any change. Null if it didn't run. */
+  baseline: boolean | null;
+  /** The check on the finished branch. */
+  check: boolean | null;
+  mutation: MutationStatus;
+}
+
+export interface AgentRunRecord {
+  role: Role | "fix";
+  provider: string;
+  model: string | null;
+  exit: number | null;
+  seconds: number;
+}
 
 export interface RunRecord {
   ticket: string;
+  phase: "plan" | "build" | "none";
   branch: string;
   base: string;
-  agent: string;
-  model: string | null;
   startedAt: string;
   endedAt: string;
-  agentExit: number | null;
-  checkPassed: boolean | null;
+  agents: AgentRunRecord[];
+  gate: Gate;
+  reviews: { role: string; verdict: string }[];
+  fixRounds: number;
   commits: number;
   outcome: Outcome;
+  stop: Stop | null;
   pullRequest: string | null;
+  comment: string | null;
   error: string | null;
   folder: string;
 }
@@ -50,9 +110,20 @@ interface PullRequest {
   number: number;
 }
 
+interface Dirs {
+  workspace: string;
+  home: string;
+  input: string;
+  output: string;
+  logs: string;
+}
+
+const PROMPTS = new URL("../../prompts/", import.meta.url);
+
 /**
- * Runs one ticket by hand: clone, branch, start the services and a worker with
- * the coding agent, run the check, then push and open a pull request.
+ * Moves one ticket on by one phase. A ticket with no plan gets one, posted
+ * for review. A ticket whose plan was approved with `ash:go` (or that needs no
+ * plan) is built, checked, reviewed, fixed and opened as a pull request.
  */
 export async function runTicket(
   gh: GitHub,
@@ -61,224 +132,703 @@ export async function runTicket(
   opts: RunOptions,
 ): Promise<RunRecord> {
   const log = opts.log ?? (() => undefined);
-  const env = opts.env ?? process.env;
-  const docker = new Docker(execFn);
-  const id = runId(ticket);
   const ashHome = opts.home ?? join(homedir(), ".ash");
-  const folder = join(ashHome, "runs", id);
-  const dirs = {
-    workspace: join(folder, "workspace"),
-    home: join(folder, "home"),
-    input: join(folder, "in"),
-    output: join(folder, "out"),
-    logs: join(folder, "logs"),
-  };
-  const repoRef = { owner: ticket.owner, name: ticket.repo };
-  const startedAt = new Date().toISOString();
+  const folder = join(ashHome, "runs", runId(ticket));
+  const repo = { owner: ticket.owner, name: ticket.repo };
 
-  const issue = await getIssue(gh, repoRef, ticket.number);
-  if (issue.pull_request) throw new Error(`#${String(ticket.number)} is a pull request`);
-  if (issue.state !== "open") throw new Error(`#${String(ticket.number)} is closed`);
-  const branch = branchName(ticket, issue.title);
-
+  const issue = await getIssue(gh, repo, ticket.number);
   const record: RunRecord = {
     ticket: `${ticket.owner}/${ticket.repo}#${String(ticket.number)}`,
-    branch,
+    phase: "none",
+    branch: branchName(ticket, issue.title),
     base: "",
-    agent: "",
-    model: null,
-    startedAt,
+    startedAt: new Date().toISOString(),
     endedAt: "",
-    agentExit: null,
-    checkPassed: null,
+    agents: [],
+    gate: { baseline: null, check: null, mutation: "skipped" },
+    reviews: [],
+    fixRounds: 0,
     commits: 0,
     outcome: "failed",
+    stop: null,
     pullRequest: null,
+    comment: null,
     error: null,
     folder,
   };
+  log(`Ticket: ${record.ticket} "${issue.title}"`);
 
-  const network = names.network(ticket);
-  const started: string[] = [];
+  const mirror = await updateMirror(execFn, ashHome, ticket);
+  const configured = await configAt(execFn, mirror, join(folder, "config"), opts.base ?? "HEAD");
+  const config: Config = opts.base ? { ...configured, base: opts.base } : configured;
+  const comments = await listComments(gh, repo, ticket.number);
+  const phase = decidePhase({
+    issue,
+    comments,
+    planReview: config.plan_review,
+    skipPlan: opts.skipPlan ?? false,
+  });
+  if (phase.kind === "refuse") {
+    throw new Error(`Ash won't work on ${record.ticket}: ${phase.reason}`);
+  }
+  if (phase.kind === "wait") {
+    log(`Nothing to do yet: ${phase.reason}`);
+    record.outcome = "waiting";
+    record.endedAt = new Date().toISOString();
+    return record;
+  }
+  record.phase = phase.kind;
+
+  const run = new TicketRun(gh, execFn, ticket, issue, config, mirror, folder, record, opts);
+  const labels = phase.kind === "plan" ? [LABELS.planning] : [LABELS.running];
   try {
-    // Fresh folders for this attempt. `home` is kept so an agent session can resume later.
-    for (const d of [dirs.workspace, dirs.input, dirs.output, dirs.logs]) {
-      await rm(d, { recursive: true, force: true });
-    }
-    for (const d of Object.values(dirs)) await mkdir(d, { recursive: true });
-
-    log(`Ticket: ${record.ticket} "${issue.title}"`);
-    const mirror = await updateMirror(execFn, ashHome, ticket);
-    const configured = await configAt(execFn, mirror, dirs.workspace, opts.base ?? "HEAD");
-    const config: Config = opts.base ? { ...configured, base: opts.base } : configured;
-    const base = await run(execFn, "git", ["-C", mirror, "rev-parse", `refs/heads/${config.base}`]);
-    record.base = base;
-    await prepareWorkspace(execFn, mirror, dirs.workspace, ticket, branch, base);
-    log(`Branch ${branch} from ${config.base} at ${base.slice(0, 7)}`);
-    const user = workerUser();
-    if (user.handOver) {
-      for (const d of [dirs.workspace, dirs.home, dirs.output]) {
-        await run(execFn, "chown", ["-R", `${user.uid}:${user.gid}`, d]);
-      }
-      await run(execFn, "git", ["config", "--global", "--add", "safe.directory", dirs.workspace]);
-    }
-
-    const agentConfig = { ...config.agent, ...opts.agentOverride };
-    const effective: Config = { ...config, agent: agentConfig };
-    const agent = agentFor(effective);
-    record.agent = agent.name;
-    record.model = agentConfig.model ?? null;
-    const credentials = agent.credentials(env);
-    const services = await loadServices(dirs.workspace, config.services);
-
-    const extraCa = env.ASH_EXTRA_CA_CERT
-      ? await readFile(env.ASH_EXTRA_CA_CERT, "utf8")
-      : undefined;
-    const workerImage = await buildImages(
-      docker,
-      ticket,
-      dirs.workspace,
-      effective,
-      agent,
-      log,
-      dirs.logs,
-      extraCa,
-    );
-
-    for (const path of config.caches) {
-      await docker.prepareVolume(
-        names.cacheVolume(ticket.repo, path),
-        workerImage,
-        `${user.uid}:${user.gid}`,
-      );
-    }
-    await docker.removeNetwork(network);
-    await docker.createNetwork(network);
-    await startServices(docker, ticket, network, services, started, log);
-
-    const promptTemplate = await readFile(
-      new URL("../../prompts/work-ticket.md", import.meta.url),
-      "utf8",
-    );
-    await writeFile(
-      join(dirs.input, "prompt.md"),
-      fill(promptTemplate, {
-        branch,
-        base: `${config.base} (${base.slice(0, 7)})`,
-        check: config.check,
-      }),
-    );
-    await writeFile(
-      join(dirs.input, "ticket.md"),
-      `# #${String(ticket.number)} ${issue.title}\n\n${issue.body ?? "(no description)"}\n`,
-    );
-
-    const worker: ContainerSpec = {
-      name: names.worker(ticket),
-      image: workerImage,
-      network,
-      env: { ...workerEnvFromServices(services), ...config.env, ASH_TICKET: record.ticket },
-      secretEnv: Object.keys(credentials),
-      mounts: workerMounts(dirs, ticket, config),
-      workdir: "/workspace",
-    };
-    const dockerEnv = { ...env, ...credentials };
-
-    log(`Running ${agent.name}${record.model ? ` (${record.model})` : ""}...`);
-    await docker.remove(worker.name);
-    const agentRun = await docker.run(
-      {
-        ...worker,
-        command: agent.command({
-          promptPath: "/ash/in/prompt.md",
-          model: record.model ?? undefined,
-        }),
-      },
-      {
-        env: dockerEnv,
-        logFile: join(dirs.logs, "agent.log"),
-        echo: opts.echo ?? false,
-        timeoutMs: config.timeouts.agent_minutes * 60_000,
-      },
-    );
-    record.agentExit = agentRun.timedOut ? null : agentRun.code;
-    log(agentRun.timedOut ? "Agent timed out" : `Agent finished (exit ${String(agentRun.code)})`);
-    if (agentRun.timedOut) await docker.remove(worker.name);
-
-    const leftovers = await run(execFn, "git", ["-C", dirs.workspace, "status", "--porcelain"]);
-    if (leftovers) {
-      await run(execFn, "git", ["-C", dirs.workspace, "add", "--all"]);
-      await run(execFn, "git", [
-        "-C",
-        dirs.workspace,
-        "commit",
-        "--message",
-        "Add changes the agent left uncommitted",
-      ]);
-      log("Committed changes the agent left uncommitted");
-    }
-    record.commits = Number(
-      await run(execFn, "git", ["-C", dirs.workspace, "rev-list", "--count", `${base}..HEAD`]),
-    );
-
-    log(`Running the check: ${config.check}`);
-    const check = await docker.run(
-      {
-        ...worker,
-        name: `${worker.name}-check`,
-        secretEnv: [],
-        command: ["sh", "-c", config.check],
-      },
-      {
-        logFile: join(dirs.logs, "check.log"),
-        echo: opts.echo ?? false,
-        timeoutMs: config.timeouts.check_minutes * 60_000,
-      },
-    );
-    record.checkPassed = check.code === 0 && !check.timedOut;
-    log(record.checkPassed ? "Check passed" : "Check failed");
-
-    if (record.commits === 0) {
-      record.outcome = "no-changes";
-      log("The agent made no commits, so there is nothing to publish");
-    } else if (!opts.publish) {
-      record.outcome = "tried";
-      log(`Left ${String(record.commits)} commits on ${branch} in ${dirs.workspace}`);
-    } else {
-      await run(execFn, "git", [
-        "-C",
-        dirs.workspace,
-        "push",
-        "origin",
-        `HEAD:refs/heads/${branch}`,
-      ]);
-      const summary = (
-        await readFile(join(dirs.output, "summary.md"), "utf8").catch(() => "")
-      ).trim();
-      const checkTail = tail(check.stdout + check.stderr, 30);
-      const pr = await gh.request<PullRequest>("POST", `${repoPath(repoRef)}/pulls`, {
-        title: `(#${String(ticket.number)}) ${issue.title}`,
-        head: branch,
-        base: config.base,
-        draft: !record.checkPassed,
-        body: prBody({ ticket, summary, record, checkTail, check: config.check }),
+    if (opts.publish) {
+      await ensureLabels(gh, repo);
+      await setLabels(gh, repo, ticket.number, {
+        remove: [LABELS.go, LABELS.needsHuman, LABELS.planReview],
+        add: labels,
       });
-      record.pullRequest = pr.html_url;
-      record.outcome = record.checkPassed ? "pr-opened" : "draft-pr-opened";
-      log(`${record.checkPassed ? "Opened" : "Opened draft"} ${pr.html_url}`);
     }
+    await run.setUp();
+    const feedback = renderFeedback(feedbackSince(comments));
+    if (phase.kind === "plan") await run.plan(feedback);
+    else await run.build(phase.plan, feedback);
   } catch (err) {
     record.error = err instanceof Error ? err.message : String(err);
     record.outcome = "failed";
+    if (opts.publish) await run.reportFailure().catch(() => undefined);
     throw err;
   } finally {
-    for (const name of started) await docker.remove(name);
-    await docker.removeNetwork(network);
+    if (opts.publish) {
+      await setLabels(gh, repo, ticket.number, { remove: labels }).catch(() => undefined);
+    }
+    await run.tearDown();
     record.endedAt = new Date().toISOString();
     await mkdir(folder, { recursive: true });
     await writeFile(join(folder, "run.json"), `${JSON.stringify(record, null, 2)}\n`);
   }
   return record;
+}
+
+/** One phase of work on a ticket: its folders, containers and agents. */
+class TicketRun {
+  private readonly docker: Docker;
+  private readonly log: (line: string) => void;
+  private readonly env: NodeJS.ProcessEnv;
+  private readonly dirs: Dirs;
+  private readonly repo: { owner: string; name: string };
+  private readonly network: string;
+  private readonly started: string[] = [];
+  private readonly images = new Map<string, string>();
+  private services: Service[] = [];
+  private extraCa: string | undefined;
+
+  constructor(
+    private readonly gh: GitHub,
+    private readonly execFn: Exec,
+    private readonly ticket: TicketRef,
+    private readonly issue: Issue,
+    private readonly config: Config,
+    private readonly mirror: string,
+    folder: string,
+    private readonly record: RunRecord,
+    private readonly opts: RunOptions,
+  ) {
+    this.docker = new Docker(execFn);
+    this.log = opts.log ?? (() => undefined);
+    this.env = opts.env ?? process.env;
+    this.dirs = {
+      workspace: join(folder, "workspace"),
+      home: join(folder, "home"),
+      input: join(folder, "in"),
+      output: join(folder, "out"),
+      logs: join(folder, "logs"),
+    };
+    this.repo = { owner: ticket.owner, name: ticket.repo };
+    this.network = names.network(ticket);
+  }
+
+  private git(...args: string[]): Promise<string> {
+    return run(this.execFn, "git", ["-C", this.dirs.workspace, ...args]);
+  }
+
+  /** Fresh folders and workspace, images, caches, network and services. */
+  async setUp(): Promise<void> {
+    // `home` is kept between runs, so agent sessions and settings survive.
+    const { workspace, input, output, logs } = this.dirs;
+    for (const d of [workspace, input, output, logs]) await rm(d, { recursive: true, force: true });
+    for (const d of [workspace, this.dirs.home, input, output, logs]) {
+      await mkdir(d, { recursive: true });
+    }
+
+    const base = await run(this.execFn, "git", [
+      "-C",
+      this.mirror,
+      "rev-parse",
+      `refs/heads/${this.config.base}`,
+    ]);
+    this.record.base = base;
+    await prepareWorkspace(
+      this.execFn,
+      this.mirror,
+      workspace,
+      this.ticket,
+      this.record.branch,
+      base,
+    );
+    this.log(`Branch ${this.record.branch} from ${this.config.base} at ${base.slice(0, 7)}`);
+
+    const user = workerUser();
+    if (user.handOver) {
+      for (const d of [workspace, this.dirs.home, output]) {
+        await run(this.execFn, "chown", ["-R", `${user.uid}:${user.gid}`, d]);
+      }
+      await run(this.execFn, "git", ["config", "--global", "--add", "safe.directory", workspace]);
+    }
+
+    this.extraCa = this.env.ASH_EXTRA_CA_CERT
+      ? await readFile(this.env.ASH_EXTRA_CA_CERT, "utf8")
+      : undefined;
+    this.services = await loadServices(workspace, this.config.services);
+    const image = await this.imageFor(this.agent("build").agent);
+    for (const path of this.config.caches) {
+      await this.docker.prepareVolume(
+        names.cacheVolume(this.ticket.repo, path),
+        image,
+        `${user.uid}:${user.gid}`,
+      );
+    }
+    await this.docker.removeNetwork(this.network);
+    await this.docker.createNetwork(this.network);
+    for (const s of this.services) {
+      const name = names.service(this.ticket, s.name);
+      await this.docker.remove(name);
+      await this.docker.start({
+        name,
+        image: s.image,
+        network: this.network,
+        alias: s.name,
+        env: s.env,
+      });
+      this.started.push(name);
+      if (s.ready) await this.docker.waitUntil(name, s.ready);
+      this.log(`Started ${s.name}`);
+    }
+
+    await this.writeInput(
+      "ticket.md",
+      `# #${String(this.ticket.number)} ${this.issue.title}\n\n${this.issue.body ?? "(no description)"}\n`,
+    );
+  }
+
+  async tearDown(): Promise<void> {
+    for (const name of this.started) await this.docker.remove(name);
+    await this.docker.removeNetwork(this.network);
+  }
+
+  /** Investigates and posts a plan for review, or stops with a question. */
+  async plan(feedback: string): Promise<void> {
+    if (feedback) await this.writeInput("feedback.md", feedback);
+    const prompt = await this.prompt("plan.md", {
+      feedback_note: feedback
+        ? "People have commented on this ticket since Ash last spoke; their comments are in `/ash/in/feedback.md`. Take them into account."
+        : "",
+    });
+    const head = await this.git("rev-parse", "HEAD");
+    await this.runAgent("plan", prompt);
+    await this.discardChanges(head, "the planner");
+
+    const stop = parseStop(await this.readOutput("stop.md"));
+    if (stop) {
+      await this.stopFor(stop, "plan");
+      return;
+    }
+    const plan = (await this.readOutput("plan.md")).trim();
+    if (!plan) {
+      await this.stopFor(
+        { kind: "Information", text: "The planner finished without writing a plan." },
+        "plan",
+      );
+      return;
+    }
+    const problems = planProblems(plan);
+    if (problems.length) this.log(`The plan is not in the expected shape: ${problems.join("; ")}`);
+    const model = this.record.agents.at(-1)?.model ?? undefined;
+    if (this.opts.publish) {
+      const comment = await addComment(
+        this.gh,
+        this.repo,
+        this.ticket.number,
+        planComment(plan, model),
+      );
+      await setLabels(this.gh, this.repo, this.ticket.number, { add: [LABELS.planReview] });
+      this.record.comment = comment.html_url;
+      this.log(`Posted the plan for review: ${comment.html_url}`);
+    } else {
+      this.log(`The plan (not posted):\n\n${plan}\n`);
+    }
+    this.record.outcome = "plan-posted";
+  }
+
+  /** Builds, checks, reviews and fixes, then opens a pull request. */
+  async build(plan: Comment | undefined, feedback: string): Promise<void> {
+    const base = this.record.base;
+    if (plan) await this.writeInput("plan.md", planText(plan));
+    if (feedback) await this.writeInput("feedback.md", feedback);
+
+    this.log(`Checking the base first: ${this.config.check}`);
+    this.record.gate.baseline = await this.check("baseline");
+    this.log(
+      this.record.gate.baseline ? "The base passes the check" : "The base already fails the check",
+    );
+
+    const session = { id: randomUUID(), resume: false };
+    await this.runAgent(
+      "build",
+      await this.prompt("build.md", {
+        branch: this.record.branch,
+        base: `${this.config.base} (${base.slice(0, 7)})`,
+        plan_note: plan
+          ? "A person approved the plan in `/ash/in/plan.md`: follow it."
+          : "There is no plan: work from the ticket.",
+        plan_word: plan ? " and the plan" : "",
+        feedback_note: feedback
+          ? "People have commented on the ticket since; their comments are in `/ash/in/feedback.md` and take priority over the plan where they differ."
+          : "",
+      }),
+      session,
+    );
+    if (await this.stoppedByAgent()) return;
+    await this.commitLeftovers();
+    this.record.commits = await this.countCommits();
+    if (this.record.commits === 0) {
+      const summary = (await this.readOutput("summary.md")).trim();
+      await this.stopFor(
+        {
+          kind: "Information",
+          text: `The agent finished without changing anything.${summary ? `\n\nIts summary:\n\n${summary}` : ""}`,
+        },
+        "build",
+      );
+      this.record.outcome = "no-changes";
+      return;
+    }
+
+    let reviews: Review[];
+    let mutationTail = "";
+    let checkTail: string;
+    for (;;) {
+      this.log(`Running the check: ${this.config.check}`);
+      const check = await this.runCheck(
+        "check",
+        this.config.check,
+        this.config.timeouts.check_minutes,
+      );
+      this.record.gate.check = passed(check);
+      checkTail = tail(check.stdout + check.stderr, 40);
+      this.log(this.record.gate.check ? "Check passed" : "Check failed");
+      reviews = [];
+      if (this.record.gate.check) {
+        mutationTail = await this.mutation();
+        reviews = await this.review(plan !== undefined, mutationTail);
+      }
+      const approved = this.record.gate.check && reviews.every((r) => r.verdict === "approve");
+      if (approved || this.record.fixRounds >= this.config.review.max_fix_rounds) break;
+
+      this.record.fixRounds += 1;
+      this.log(
+        `Fix round ${String(this.record.fixRounds)} of ${String(this.config.review.max_fix_rounds)}`,
+      );
+      await this.writeInput(
+        "findings.md",
+        findings(this.config.check, this.record.gate.check, checkTail, reviews),
+      );
+      await rm(join(this.dirs.output, "stop.md"), { force: true });
+      await this.runAgent(
+        "build",
+        await this.prompt("fix.md", { branch: this.record.branch }),
+        { id: session.id, resume: true },
+        "fix",
+      );
+      if (await this.stoppedByAgent()) return;
+      await this.commitLeftovers();
+      this.record.commits = await this.countCommits();
+    }
+    this.record.reviews = reviews.map((r) => ({ role: r.role, verdict: r.verdict }));
+    await this.publish(plan, reviews, checkTail, mutationTail);
+  }
+
+  /** Pushes the branch and opens the pull request: a draft if the gate wasn't met. */
+  private async publish(
+    plan: Comment | undefined,
+    reviews: readonly Review[],
+    checkTail: string,
+    mutationTail: string,
+  ): Promise<void> {
+    const approved =
+      this.record.gate.check === true && reviews.every((r) => r.verdict === "approve");
+    if (!this.opts.publish) {
+      this.record.outcome = "tried";
+      this.log(
+        `Left ${String(this.record.commits)} commits on ${this.record.branch} in ${this.dirs.workspace} ` +
+          `(${approved ? "gate met" : "gate not met"})`,
+      );
+      return;
+    }
+    await this.git("push", "--force", "origin", `HEAD:refs/heads/${this.record.branch}`);
+    const summary = (await this.readOutput("summary.md")).trim();
+    const pr = await this.gh.request<PullRequest>("POST", `${repoPath(this.repo)}/pulls`, {
+      title: `(#${String(this.ticket.number)}) ${this.issue.title}`,
+      head: this.record.branch,
+      base: this.config.base,
+      draft: !approved,
+      body: prBody({
+        ticket: this.ticket,
+        summary,
+        record: this.record,
+        check: this.config.check,
+        checkTail,
+        mutationTail,
+        planUrl: plan?.html_url,
+        reviews,
+      }),
+    });
+    this.record.pullRequest = pr.html_url;
+    await setLabels(this.gh, this.repo, this.ticket.number, { add: [LABELS.review] });
+    if (approved) {
+      this.record.outcome = "pr-opened";
+      this.log(`Opened ${pr.html_url}`);
+      return;
+    }
+    this.record.outcome = "draft-pr-opened";
+    this.log(`Opened draft ${pr.html_url}: the gate was not met`);
+    const why = !this.record.gate.check
+      ? `\`${this.config.check}\` still fails`
+      : `reviewers still ask for changes: ${reviews
+          .filter((r) => r.verdict !== "approve")
+          .map((r) => roleName(r.role))
+          .join(", ")}`;
+    await this.stopFor(
+      {
+        kind: "Gate",
+        text: `After ${String(this.record.fixRounds)} fix rounds, ${why}. The work is in the draft pull request ${pr.html_url}, with the details.`,
+      },
+      "build",
+      false,
+    );
+  }
+
+  /** Runs both reviewers in turn and reads their verdicts. */
+  private async review(hasPlan: boolean, mutationTail: string): Promise<Review[]> {
+    const head = await this.git("rev-parse", "HEAD");
+    if (mutationTail) await this.writeInput("mutation.md", mutationTail);
+    const values = {
+      branch: this.record.branch,
+      base: `${this.config.base} (${this.record.base.slice(0, 7)})`,
+      base_sha: this.record.base,
+      plan_note: hasPlan ? " The plan a person approved is in `/ash/in/plan.md`." : "",
+      mutation_note: mutationTail
+        ? "Mutation testing ran on the changed code; its output is in `/ash/in/mutation.md`. Mutants that survived usually mean a missing test: treat them as findings."
+        : "",
+    };
+    const reviews: Review[] = [];
+    for (const [role, file] of [
+      ["code_review", "review-code.md"],
+      ["correctness_review", "review-correctness.md"],
+    ] as const) {
+      const out = `review-${role}.md`;
+      await rm(join(this.dirs.output, out), { force: true });
+      await this.runAgent(role, await this.prompt(file, values));
+      const changed = await this.discardChanges(head, roleName(role));
+      const review = parseReview(role, await this.readOutput(out));
+      if (changed) review.text += "\n\n_Ash discarded changes this reviewer made to the code._";
+      this.log(
+        `${roleName(role)}: ${review.verdict === "approve" ? "approved" : "asked for changes"}`,
+      );
+      reviews.push(review);
+    }
+    return reviews;
+  }
+
+  /** Mutation testing on the diff, if the project has it. Reports; never fails the run. */
+  private async mutation(): Promise<string> {
+    const path = join(this.dirs.workspace, this.config.mutation);
+    if (!(await exists(path))) {
+      this.record.gate.mutation = "skipped";
+      return "";
+    }
+    this.log(`Mutation testing the changed code: ${this.config.mutation}`);
+    const r = await this.runCheck(
+      "mutation",
+      this.config.mutation,
+      this.config.timeouts.mutation_minutes,
+      { ASH_BASE: this.record.base },
+    );
+    this.record.gate.mutation = r.timedOut ? "timed-out" : r.code === 0 ? "clean" : "findings";
+    this.log(
+      {
+        clean: "Mutation testing found nothing",
+        findings: "Mutation testing found mutants that survived",
+        "timed-out": `Mutation testing stopped after ${String(this.config.timeouts.mutation_minutes)} minutes`,
+        skipped: "",
+      }[this.record.gate.mutation],
+    );
+    return tail(r.stdout + r.stderr, 60);
+  }
+
+  private async check(label: string): Promise<boolean> {
+    return passed(
+      await this.runCheck(label, this.config.check, this.config.timeouts.check_minutes),
+    );
+  }
+
+  private async runCheck(
+    label: string,
+    command: string,
+    minutes: number,
+    env: Record<string, string> = {},
+  ): Promise<ExecResult> {
+    const image = await this.imageFor(this.agent("build").agent);
+    const name = `${names.worker(this.ticket)}-${label}`;
+    await this.docker.remove(name);
+    const r = await this.docker.run(
+      {
+        ...this.workerSpec(image, { ...env, ASH_ROLE: label }),
+        name,
+        command: ["sh", "-c", command],
+      },
+      {
+        logFile: join(this.dirs.logs, `${label}.log`),
+        ...(this.opts.echo ? { onLine: this.printer(label, (l) => l) } : {}),
+        timeoutMs: minutes * 60_000,
+      },
+    );
+    if (r.timedOut) await this.docker.remove(name);
+    return r;
+  }
+
+  private agent(role: Role): { settings: AgentSettings; agent: AgentProvider } {
+    const settings = { ...agentSettings(this.config, role), ...this.opts.agentOverride };
+    return { settings, agent: agentFor(settings) };
+  }
+
+  /** Runs one agent to completion with a prompt. */
+  private async runAgent(
+    role: Role,
+    prompt: string,
+    session?: { id: string; resume: boolean },
+    label: Role | "fix" = role,
+  ): Promise<void> {
+    const { settings, agent } = this.agent(role);
+    const image = await this.imageFor(agent);
+    const promptFile = `prompt-${label}.md`;
+    await this.writeInput(promptFile, prompt);
+    const credentials = agent.credentials(this.env);
+    const name = `${names.worker(this.ticket)}-${label.replace(/_/g, "-")}`;
+    this.log(
+      `${roleName(label)}: running ${agent.name}${settings.model ? ` (${settings.model})` : ""}`,
+    );
+    await this.docker.remove(name);
+    const startedAt = Date.now();
+    const r = await this.docker.run(
+      {
+        ...this.workerSpec(image, { ASH_ROLE: label }),
+        name,
+        secretEnv: Object.keys(credentials),
+        command: agent.command({
+          promptPath: `/ash/in/${promptFile}`,
+          model: settings.model,
+          session,
+        }),
+      },
+      {
+        env: { ...this.env, ...credentials },
+        logFile: join(this.dirs.logs, `${label}.log`),
+        ...(this.opts.echo ? { onLine: this.printer(label, (l) => agent.formatLine(l)) } : {}),
+        timeoutMs: this.config.timeouts.agent_minutes * 60_000,
+      },
+    );
+    if (r.timedOut) await this.docker.remove(name);
+    const model = agent.modelUsed(r.stdout) ?? settings.model ?? null;
+    this.record.agents.push({
+      role: label,
+      provider: agent.name,
+      model,
+      exit: r.timedOut ? null : r.code,
+      seconds: Math.round((Date.now() - startedAt) / 1000),
+    });
+    this.log(
+      `${roleName(label)}: ${r.timedOut ? "timed out" : `finished (exit ${String(r.code)})`}${model ? `, model ${model}` : ""}`,
+    );
+  }
+
+  private printer(
+    label: string,
+    format: (line: string) => string | undefined,
+  ): (line: string) => void {
+    const prefix = `  ${label.padEnd(18)}│ `;
+    return (line) => {
+      const text = format(line);
+      if (text === undefined) return;
+      for (const l of text.split("\n")) process.stdout.write(`${prefix}${l}\n`);
+    };
+  }
+
+  private workerSpec(image: string, env: Record<string, string>): ContainerSpec {
+    return {
+      name: names.worker(this.ticket),
+      image,
+      network: this.network,
+      env: {
+        ...workerEnvFromServices(this.services),
+        ...this.config.env,
+        ASH_TICKET: this.record.ticket,
+        ...env,
+      },
+      mounts: workerMounts(this.dirs, this.ticket, this.config),
+      workdir: "/workspace",
+    };
+  }
+
+  /** The worker image for an agent: the project's stack, the agent and Ash's layer. */
+  private async imageFor(agent: AgentProvider): Promise<string> {
+    const known = this.images.get(agent.name);
+    if (known) return known;
+    const image = await buildImages(
+      this.docker,
+      this.ticket,
+      this.dirs.workspace,
+      this.config,
+      agent,
+      this.log,
+      this.dirs.logs,
+      this.extraCa,
+    );
+    this.images.set(agent.name, image);
+    return image;
+  }
+
+  private async prompt(file: string, values: Record<string, string>): Promise<string> {
+    const template = await readFile(new URL(file, PROMPTS), "utf8");
+    return fill(template, {
+      check: this.config.check,
+      base: `${this.config.base} (${this.record.base.slice(0, 7)})`,
+      ...values,
+    });
+  }
+
+  private async writeInput(name: string, text: string): Promise<void> {
+    await writeFile(join(this.dirs.input, name), text);
+  }
+
+  private async readOutput(name: string): Promise<string> {
+    return readFile(join(this.dirs.output, name), "utf8").catch(() => "");
+  }
+
+  /** Puts the workspace back to a commit if an agent that mustn't change it did. */
+  private async discardChanges(head: string, who: string): Promise<boolean> {
+    const now = await this.git("rev-parse", "HEAD");
+    const dirty = await this.git("status", "--porcelain");
+    if (now === head && !dirty) return false;
+    this.log(`Discarding changes ${who} made`);
+    await this.git("reset", "--hard", head);
+    await this.git("clean", "-fd");
+    return true;
+  }
+
+  private async commitLeftovers(): Promise<void> {
+    if (!(await this.git("status", "--porcelain"))) return;
+    await this.git("add", "--all");
+    await this.git("commit", "--message", "Add changes the agent left uncommitted");
+    this.log("Committed changes the agent left uncommitted");
+  }
+
+  private async countCommits(): Promise<number> {
+    return Number(await this.git("rev-list", "--count", `${this.record.base}..HEAD`));
+  }
+
+  private async stoppedByAgent(): Promise<boolean> {
+    const stop = parseStop(await this.readOutput("stop.md"));
+    if (!stop) return false;
+    await this.commitLeftovers();
+    this.record.commits = await this.countCommits();
+    await this.stopFor(stop, "build");
+    return true;
+  }
+
+  /** Records a stop and, when publishing, asks a person on the ticket. */
+  private async stopFor(stop: Stop, phase: "plan" | "build", setOutcome = true): Promise<void> {
+    this.record.stop = stop;
+    if (setOutcome) this.record.outcome = "stopped";
+    this.log(`Stopped (${stop.kind}): ${stop.text.split("\n")[0] ?? ""}`);
+    if (!this.opts.publish) return;
+    const comment = await addComment(
+      this.gh,
+      this.repo,
+      this.ticket.number,
+      stopComment(stop, phase),
+    );
+    await setLabels(this.gh, this.repo, this.ticket.number, { add: [LABELS.needsHuman] });
+    this.record.comment = comment.html_url;
+  }
+
+  /** After a crash: tell the ticket, so it doesn't look like Ash is still working. */
+  async reportFailure(): Promise<void> {
+    await addComment(
+      this.gh,
+      this.repo,
+      this.ticket.number,
+      `<!-- ash:note -->\nAsh failed while working on this: ${this.record.error ?? "unknown error"}\n\n` +
+        `_The run folder on the machine that ran it has the logs. Add \`${LABELS.go}\` to try again._`,
+    );
+    await setLabels(this.gh, this.repo, this.ticket.number, { add: [LABELS.needsHuman] });
+  }
+}
+
+const passed = (r: ExecResult): boolean => r.code === 0 && !r.timedOut;
+
+async function exists(path: string): Promise<boolean> {
+  try {
+    await access(path);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** The plan comment without Ash's marker and footer. */
+export function planText(plan: Comment): string {
+  const body = (plan.body ?? "").replace(/^\s*<!-- ash:[a-z-]+ -->\s*/, "");
+  const footer = body.lastIndexOf("\n---\n");
+  return (footer === -1 ? body : body.slice(0, footer)).trim() + "\n";
+}
+
+export function roleName(role: string): string {
+  return (
+    {
+      plan: "Planner",
+      build: "Builder",
+      fix: "Builder (fixing)",
+      code_review: "Code quality review",
+      correctness_review: "Correctness review",
+    }[role] ?? role
+  );
+}
+
+/** What the builder must fix: a failing check, or the reviewers' findings. */
+export function findings(
+  check: string,
+  checkPassed: boolean | null,
+  checkTail: string,
+  reviews: readonly Review[],
+): string {
+  if (!checkPassed) {
+    return `# The check fails\n\n\`${check}\` fails on your branch. The last lines of its output:\n\n\`\`\`\n${checkTail}\n\`\`\`\n`;
+  }
+  return reviews
+    .filter((r) => r.verdict !== "approve")
+    .map((r) => `# ${roleName(r.role)} asks for changes\n\n${r.text}\n`)
+    .join("\n");
 }
 
 /**
@@ -307,7 +857,7 @@ async function updateMirror(execFn: Exec, ashHome: string, t: TicketRef): Promis
   return mirror;
 }
 
-/** Reads the project's config from the default branch, before the workspace exists. */
+/** Reads the project's config from a branch of the mirror, before the workspace exists. */
 async function configAt(
   execFn: Exec,
   mirror: string,
@@ -330,6 +880,7 @@ async function prepareWorkspace(
   branch: string,
   base: string,
 ): Promise<void> {
+  await rm(workspace, { recursive: true, force: true });
   await run(execFn, "git", ["clone", "--quiet", mirror, workspace]);
   const git = (...args: string[]): Promise<string> =>
     run(execFn, "git", ["-C", workspace, ...args]);
@@ -347,7 +898,7 @@ async function buildImages(
   t: TicketRef,
   workspace: string,
   config: Config,
-  agent: ReturnType<typeof agentFor>,
+  agent: AgentProvider,
   log: (line: string) => void,
   logs: string,
   extraCa: string | undefined,
@@ -381,29 +932,7 @@ async function buildImages(
   return workerTag;
 }
 
-async function startServices(
-  docker: Docker,
-  t: TicketRef,
-  network: string,
-  services: readonly Service[],
-  started: string[],
-  log: (line: string) => void,
-): Promise<void> {
-  for (const s of services) {
-    const name = names.service(t, s.name);
-    await docker.remove(name);
-    await docker.start({ name, image: s.image, network, alias: s.name, env: s.env });
-    started.push(name);
-    if (s.ready) await docker.waitUntil(name, s.ready);
-    log(`Started ${s.name}`);
-  }
-}
-
-function workerMounts(
-  dirs: { workspace: string; home: string; input: string; output: string },
-  t: TicketRef,
-  config: Config,
-): Mount[] {
+function workerMounts(dirs: Dirs, t: TicketRef, config: Config): Mount[] {
   return [
     { source: dirs.workspace, target: "/workspace" },
     { source: dirs.home, target: "/home/ash" },
@@ -430,26 +959,72 @@ function tail(text: string, lines: number): string {
   return text.trimEnd().split("\n").slice(-lines).join("\n");
 }
 
+const MUTATION_WORDS: Record<MutationStatus, string> = {
+  skipped: "not set up for this project",
+  clean: "no surviving mutants",
+  findings: "some mutants survived (see below)",
+  "timed-out": "stopped at its time limit",
+};
+
+const yesNo = (v: boolean | null): string =>
+  v === null ? "did not run" : v ? "passed" : "**failed**";
+
+function details(summary: string, body: string): string {
+  return `<details><summary>${summary}</summary>\n\n${body}\n\n</details>`;
+}
+
 export function prBody(p: {
   ticket: TicketRef;
   summary: string;
   record: RunRecord;
-  checkTail: string;
   check: string;
+  checkTail: string;
+  mutationTail: string;
+  planUrl: string | undefined;
+  reviews: readonly Review[];
 }): string {
-  const status = p.record.checkPassed
-    ? `\`${p.check}\` passed.`
-    : `**\`${p.check}\` failed**, so this is a draft. The last lines of its output:\n\n\`\`\`\n${p.checkTail}\n\`\`\``;
-  return [
+  const r = p.record;
+  const approved = r.gate.check === true && p.reviews.every((x) => x.verdict === "approve");
+  const fence = (text: string): string => `\`\`\`\n${text}\n\`\`\``;
+  const lines = [
     `Closes #${String(p.ticket.number)}`,
     "",
     p.summary || "_The agent did not write a summary._",
     "",
     "---",
     "",
-    status,
+    approved
+      ? "**Ash's quality gate was met.**"
+      : "**Ash's quality gate was not met, so this is a draft and needs a person.**",
     "",
-    `Run by Ash with ${p.record.agent}${p.record.model ? ` (${p.record.model})` : ""} ` +
-      `from \`${p.record.base.slice(0, 7)}\`, ${String(p.record.commits)} ${p.record.commits === 1 ? "commit" : "commits"}.`,
-  ].join("\n");
+    p.planUrl ? `Built from the [approved plan](${p.planUrl}).` : "Built without a reviewed plan.",
+    "",
+    "| Gate | Result |",
+    "| --- | --- |",
+    `| \`${p.check}\` on the base | ${yesNo(r.gate.baseline)} |`,
+    `| \`${p.check}\` on this branch | ${yesNo(r.gate.check)} |`,
+    `| Mutation testing on the changed code | ${MUTATION_WORDS[r.gate.mutation]} |`,
+    ...p.reviews.map(
+      (x) =>
+        `| ${roleName(x.role)} | ${x.verdict === "approve" ? "approved" : "**asked for changes**"} |`,
+    ),
+    `| Fix rounds | ${String(r.fixRounds)} |`,
+    "",
+  ];
+  if (r.gate.check === false)
+    lines.push(details("Check output (last lines)", fence(p.checkTail)), "");
+  if (r.gate.mutation !== "skipped" && p.mutationTail) {
+    lines.push(details("Mutation testing output (last lines)", fence(p.mutationTail)), "");
+  }
+  for (const x of p.reviews) {
+    if (x.text) lines.push(details(`${roleName(x.role)}: what the reviewer wrote`, x.text), "");
+  }
+  const agents = r.agents
+    .map((a) => `${roleName(a.role).toLowerCase()}: ${a.provider}${a.model ? ` (${a.model})` : ""}`)
+    .filter((v, i, all) => all.indexOf(v) === i)
+    .join("; ");
+  lines.push(
+    `Run by Ash from \`${r.base.slice(0, 7)}\`, ${String(r.commits)} ${r.commits === 1 ? "commit" : "commits"}. Agents: ${agents || "none"}.`,
+  );
+  return lines.join("\n");
 }

@@ -12,6 +12,8 @@ export interface ExecOptions {
   echo?: boolean;
   /** Kill the command after this many milliseconds. */
   timeoutMs?: number;
+  /** Called with each complete line of standard output, as it arrives. */
+  onLine?: (line: string) => void;
 }
 
 export interface ExecResult {
@@ -39,6 +41,14 @@ export const exec: Exec = (cmd, args, opts = {}) =>
     let stdout = "";
     let stderr = "";
     let timedOut = false;
+    let partial = "";
+    const emitLines = (text: string, final: boolean): void => {
+      if (!opts.onLine) return;
+      partial += text;
+      const lines = partial.split("\n");
+      partial = final ? "" : (lines.pop() ?? "");
+      for (const line of lines) if (line || !final) opts.onLine(line);
+    };
     const timer =
       opts.timeoutMs === undefined
         ? undefined
@@ -49,6 +59,7 @@ export const exec: Exec = (cmd, args, opts = {}) =>
 
     child.stdout.on("data", (chunk: Buffer) => {
       stdout += chunk.toString();
+      emitLines(chunk.toString(), false);
       log?.write(chunk);
       if (opts.echo) process.stdout.write(chunk);
     });
@@ -64,9 +75,12 @@ export const exec: Exec = (cmd, args, opts = {}) =>
     });
     child.on("close", (code) => {
       if (timer) clearTimeout(timer);
+      emitLines("", true);
       log?.end();
       resolve({ code: code ?? 1, stdout, stderr, timedOut });
     });
+    // A command that exits without reading its input closes the pipe; that is not an error.
+    child.stdin.on("error", () => undefined);
     child.stdin.end(opts.input ?? "");
   });
 

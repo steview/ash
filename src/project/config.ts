@@ -7,23 +7,61 @@ import { z } from "zod";
  * A project's `.ash/config.yml`. Every field has a default, so a project
  * that writes nothing still works: the file only holds what it changes.
  */
+const AgentSchema = z
+  .object({
+    /** Which coding agent runs. */
+    provider: z.enum(["claude-code", "script"]).default("claude-code"),
+    /** The model, in the agent's own naming. Unset means the agent's default. */
+    model: z.string().min(1).optional(),
+    /** Agent version to install in the worker image. */
+    version: z.string().min(1).default("2.1.353"),
+    /** For the "script" agent: a shell command run in place of a coding agent. */
+    script: z.string().min(1).optional(),
+  })
+  .strict();
+
+/** A role's settings: any it leaves out come from `agent`. */
+const RoleSchema = z
+  .object({
+    provider: z.enum(["claude-code", "script"]).optional(),
+    model: z.string().min(1).optional(),
+    script: z.string().min(1).optional(),
+  })
+  .strict();
+
+export const ROLES = ["plan", "build", "code_review", "correctness_review"] as const;
+export type Role = (typeof ROLES)[number];
+
 export const ConfigSchema = z
   .object({
     /** The branch Ash works from and opens pull requests against. */
     base: z.string().min(1).default("main"),
-    agent: z
+    /** The coding agent for every role, unless a role says otherwise. */
+    agent: AgentSchema.default({ provider: "claude-code", version: "2.1.353" }),
+    /** Per-role agent and model: plan, build, code_review, correctness_review. */
+    roles: z
       .object({
-        /** Which coding agent runs the ticket. */
-        provider: z.enum(["claude-code", "script"]).default("claude-code"),
-        /** The model, in the agent's own naming. Unset means the agent's default. */
-        model: z.string().min(1).optional(),
-        /** Agent version to install in the worker image. */
-        version: z.string().min(1).default("2.1.353"),
-        /** For the "script" agent: a shell command run in place of a coding agent. */
-        script: z.string().min(1).optional(),
+        plan: RoleSchema.optional(),
+        build: RoleSchema.optional(),
+        code_review: RoleSchema.optional(),
+        correctness_review: RoleSchema.optional(),
       })
       .strict()
-      .default({ provider: "claude-code", version: "2.1.353" }),
+      .default({}),
+    /** Post a plan and wait for a person before building. A ticket labelled ash:no-plan skips it. */
+    plan_review: z.boolean().default(true),
+    review: z
+      .object({
+        /** Rounds of fixing reviewer findings before Ash asks a person. */
+        max_fix_rounds: z.number().int().min(0).max(5).default(2),
+      })
+      .strict()
+      .default({ max_fix_rounds: 2 }),
+    /**
+     * Mutation testing on the changed lines: a command run from the repo root
+     * with ASH_BASE set to the base commit. Runs only if the file exists.
+     */
+    mutation: z.string().min(1).default(".ash/mutate"),
     /** The command that says whether the project is healthy, run from the repo root. */
     check: z.string().min(1).default(".ash/check"),
     /** The stack image definition, relative to the repo root. */
@@ -40,13 +78,27 @@ export const ConfigSchema = z
         agent_minutes: z.number().int().positive().default(60),
         /** Longest the check may run, in minutes. */
         check_minutes: z.number().int().positive().default(20),
+        /** Longest mutation testing may run, in minutes. It is stopped, not failed, after that. */
+        mutation_minutes: z.number().int().positive().default(10),
       })
       .strict()
-      .default({ agent_minutes: 60, check_minutes: 20 }),
+      .default({ agent_minutes: 60, check_minutes: 20, mutation_minutes: 10 }),
   })
   .strict();
 
 export type Config = z.infer<typeof ConfigSchema>;
+export type AgentSettings = z.infer<typeof AgentSchema>;
+
+/** The agent settings for one role: the role's own, falling back to `agent`. */
+export function agentSettings(config: Config, role: Role): AgentSettings {
+  const r = config.roles[role] ?? {};
+  return {
+    ...config.agent,
+    ...(r.provider ? { provider: r.provider } : {}),
+    ...(r.model ? { model: r.model } : {}),
+    ...(r.script ? { script: r.script } : {}),
+  };
+}
 
 /** Parses config text. Empty text gives the defaults. */
 export function parseConfig(text: string): Config {

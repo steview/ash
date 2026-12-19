@@ -7,6 +7,7 @@ import { branchName, names, runId, slug } from "../src/naming.js";
 import { parseConfig } from "../src/project/config.js";
 import { parseServices, workerEnvFromServices } from "../src/project/services.js";
 import { fill, prBody, type RunRecord } from "../src/run/run.js";
+import type { Review } from "../src/run/phase.js";
 
 const ticket = { owner: "Steview", repo: "ash-sandbox", number: 30 };
 
@@ -42,7 +43,9 @@ describe("config", () => {
     expect(c.agent.provider).toBe("claude-code");
     expect(c.check).toBe(".ash/check");
     expect(c.image).toBe(".ash/Containerfile");
-    expect(c.timeouts).toEqual({ agent_minutes: 60, check_minutes: 20 });
+    expect(c.timeouts).toEqual({ agent_minutes: 60, check_minutes: 20, mutation_minutes: 10 });
+    expect(c.plan_review).toBe(true);
+    expect(c.review.max_fix_rounds).toBe(2);
   });
 
   it("keeps defaults for what a project leaves out", () => {
@@ -182,46 +185,90 @@ describe("prompt and pull request text", () => {
     expect(() => fill("{{nope}}", {})).toThrow(/nope/);
   });
 
-  it("ships a prompt whose placeholders are all filled by a run", async () => {
+  it("ships prompts whose placeholders are all filled by a run", async () => {
     const { readFile } = await import("node:fs/promises");
-    const text = await readFile(new URL("../prompts/work-ticket.md", import.meta.url), "utf8");
-    expect(() => fill(text, { branch: "b", base: "m", check: "c" })).not.toThrow();
+    const values = {
+      branch: "b",
+      base: "m",
+      base_sha: "abc",
+      check: "c",
+      plan_note: "",
+      plan_word: "",
+      feedback_note: "",
+      mutation_note: "",
+    };
+    for (const name of ["plan", "build", "fix", "review-code", "review-correctness"]) {
+      const text = await readFile(new URL(`../prompts/${name}.md`, import.meta.url), "utf8");
+      expect(() => fill(text, values), name).not.toThrow();
+    }
   });
 
   const record: RunRecord = {
     ticket: "o/r#30",
+    phase: "build",
     branch: "ash/30-x",
     base: "8e0915b82d13",
-    agent: "claude-code",
-    model: "opus",
     startedAt: "",
     endedAt: "",
-    agentExit: 0,
-    checkPassed: true,
+    agents: [
+      { role: "build", provider: "claude-code", model: "opus", exit: 0, seconds: 1 },
+      { role: "code_review", provider: "claude-code", model: "sonnet", exit: 0, seconds: 1 },
+    ],
+    gate: { baseline: true, check: true, mutation: "clean" },
+    reviews: [],
+    fixRounds: 0,
     commits: 1,
     outcome: "pr-opened",
+    stop: null,
     pullRequest: null,
+    comment: null,
     error: null,
     folder: "",
   };
+  const approve: Review = { role: "code_review", verdict: "approve", text: "" };
+  const changes: Review = { role: "correctness_review", verdict: "changes", text: "Misses AC 2" };
+  const base = {
+    ticket,
+    summary: "Did it",
+    record,
+    check: ".ash/check",
+    checkTail: "",
+    mutationTail: "",
+    planUrl: "https://example.test/plan",
+    reviews: [approve],
+  };
 
-  it("closes the ticket and says how it was checked", () => {
-    const body = prBody({ ticket, summary: "Did it", record, checkTail: "", check: ".ash/check" });
+  it("closes the ticket and shows the gate", () => {
+    const body = prBody(base);
     expect(body.startsWith("Closes #30\n")).toBe(true);
-    expect(body).toContain("`.ash/check` passed.");
-    expect(body).toContain("claude-code (opus) from `8e0915b`, 1 commit.");
+    expect(body).toContain("quality gate was met");
+    expect(body).toContain("[approved plan](https://example.test/plan)");
+    expect(body).toContain("| `.ash/check` on this branch | passed |");
+    expect(body).toContain("| Code quality review | approved |");
+    expect(body).toContain(
+      "builder: claude-code (opus); code quality review: claude-code (sonnet)",
+    );
+    expect(body).toContain("1 commit.");
   });
 
-  it("explains a failed check with its last lines", () => {
+  it("explains why a draft needs a person", () => {
     const body = prBody({
-      ticket,
+      ...base,
       summary: "",
-      record: { ...record, checkPassed: false, commits: 2 },
+      planUrl: undefined,
+      record: {
+        ...record,
+        gate: { baseline: true, check: false, mutation: "skipped" },
+        commits: 2,
+      },
       checkTail: "test x ... FAILED",
-      check: ".ash/check",
+      reviews: [approve, changes],
     });
-    expect(body).toContain("**`.ash/check` failed**");
+    expect(body).toContain("not met, so this is a draft");
+    expect(body).toContain("Built without a reviewed plan");
+    expect(body).toContain("| `.ash/check` on this branch | **failed** |");
     expect(body).toContain("test x ... FAILED");
+    expect(body).toContain("Misses AC 2");
     expect(body).toContain("did not write a summary");
     expect(body).toContain("2 commits");
   });
