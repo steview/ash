@@ -1,0 +1,340 @@
+import { describe, expect, it } from "vitest";
+import { Daemon, parseTicketKey, ticketKey } from "../src/daemon/daemon.js";
+import { renderLedger } from "../src/daemon/ledger.js";
+import { Store } from "../src/daemon/store.js";
+import type { GitHub } from "../src/github/client.js";
+import type { RunRecord } from "../src/run/run.js";
+import { KeyedMutex } from "../src/util/mutex.js";
+
+const t0 = new Date("2026-12-19T10:00:00Z");
+const later = (secs: number): Date => new Date(t0.getTime() + secs * 1000);
+
+describe("store", () => {
+  it("lets a ticket be claimed only once while it is queued or running", () => {
+    const s = new Store(":memory:");
+    const id = s.claim("o/r#1", t0);
+    expect(id).toBeTypeOf("number");
+    expect(s.claim("o/r#1", t0)).toBeUndefined();
+    s.startUpTo(5, t0);
+    expect(s.claim("o/r#1", t0)).toBeUndefined();
+    s.finish(id ?? 0, later(60), { outcome: "pr-opened" });
+    expect(s.claim("o/r#1", later(61))).toBeTypeOf("number");
+  });
+
+  it("never starts more than the cap, oldest first", () => {
+    const s = new Store(":memory:");
+    for (const n of [3, 1, 2]) s.claim(`o/r#${String(n)}`, t0);
+    expect(s.startUpTo(2, t0).map((r) => r.ticket)).toEqual(["o/r#3", "o/r#1"]);
+    expect(s.startUpTo(2, t0)).toEqual([]);
+    const first = s.active()[0];
+    s.finish(first?.id ?? 0, later(5), { outcome: "plan-posted" });
+    expect(s.startUpTo(2, t0).map((r) => r.ticket)).toEqual(["o/r#2"]);
+  });
+
+  it("marks runs from a stopped process abandoned", () => {
+    const s = new Store(":memory:");
+    s.claim("o/r#1", t0);
+    s.claim("o/r#2", t0);
+    s.startUpTo(1, t0);
+    expect(s.abandonRunning(later(9))).toEqual(["o/r#1"]);
+    expect(s.ledger().map((r) => [r.ticket, r.state, r.outcome])).toEqual([
+      ["o/r#1", "done", "abandoned"],
+      ["o/r#2", "queued", null],
+    ]);
+  });
+
+  it("cancels only queued runs", () => {
+    const s = new Store(":memory:");
+    const a = s.claim("o/r#1", t0) ?? 0;
+    s.cancel(a, later(1), "gone");
+    expect(s.active()).toEqual([]);
+    expect(s.ledger()[0]).toMatchObject({ outcome: "cancelled", error: "gone" });
+  });
+});
+
+describe("ledger", () => {
+  it("prints a table with how long each run took", () => {
+    const s = new Store(":memory:");
+    const id = s.claim("o/r#1", t0) ?? 0;
+    s.startUpTo(1, later(2));
+    s.finish(id, later(127), {
+      phase: "build",
+      outcome: "pr-opened",
+      pullRequest: "https://x/pull/9",
+    });
+    s.claim("o/r#2", t0);
+    const text = renderLedger(s.ledger(), later(200));
+    expect(text).toContain("o/r#1");
+    expect(text).toContain("2m 05s");
+    expect(text).toContain("https://x/pull/9");
+    expect(text.split("\n").at(-1)).toMatch(/o\/r#2 .*queued/);
+    expect(renderLedger([], t0)).toBe("No runs yet.");
+  });
+});
+
+/** Just enough of GitHub's issues API for the control plane, in memory. */
+class FakeGitHub {
+  issues = new Map<
+    number,
+    { number: number; title: string; state: "open" | "closed"; labels: string[] }
+  >();
+  blockers = new Map<number, number[]>();
+  openPrBranches = new Set<string>();
+  parent = new Map<number, number>();
+  calls: string[] = [];
+
+  add(number: number, labels: string[], state: "open" | "closed" = "open"): void {
+    this.issues.set(number, { number, title: `Ticket ${String(number)}`, state, labels });
+  }
+
+  setLabels(n: number, labels: string[]): void {
+    const i = this.issues.get(n);
+    if (i) i.labels = labels;
+  }
+
+  labels(n: number): string[] {
+    return this.issues.get(n)?.labels ?? [];
+  }
+
+  private view(n: number) {
+    const i = this.issues.get(n);
+    if (!i) throw Object.assign(new Error("404"), { status: 404 });
+    return {
+      ...i,
+      id: n,
+      body: "",
+      html_url: `https://x/${String(n)}`,
+      labels: i.labels.map((name) => ({ name })),
+    };
+  }
+
+  async get<T>(path: string): Promise<T> {
+    this.calls.push(`GET ${path}`);
+    const pulls = /\/pulls\?state=open&head=([^&]+)/.exec(path);
+    if (pulls?.[1]) {
+      const branch = decodeURIComponent(pulls[1]).split(":")[1] ?? "";
+      return (this.openPrBranches.has(branch) ? [{}] : []) as T;
+    }
+    const parent = /\/issues\/(\d+)\/parent$/.exec(path);
+    if (parent?.[1]) {
+      const p = this.parent.get(Number(parent[1]));
+      if (p === undefined) {
+        const { GitHubError } = await import("../src/github/client.js");
+        throw new GitHubError(404, "GET", path, "none");
+      }
+      return this.view(p) as T;
+    }
+    const one = /\/issues\/(\d+)$/.exec(path);
+    if (one?.[1]) return this.view(Number(one[1])) as T;
+    throw new Error(`unexpected GET ${path}`);
+  }
+
+  async list<T>(path: string): Promise<T[]> {
+    await Promise.resolve();
+    this.calls.push(`LIST ${path}`);
+    const byLabel = /\/issues\?state=(open|closed)&labels=([^&]+)/.exec(path);
+    if (byLabel?.[1] && byLabel[2]) {
+      const label = decodeURIComponent(byLabel[2]);
+      return [...this.issues.values()]
+        .filter((i) => i.state === byLabel[1] && i.labels.includes(label))
+        .map((i) => this.view(i.number)) as T[];
+    }
+    const blocked = /\/issues\/(\d+)\/dependencies\/blocked_by/.exec(path);
+    if (blocked?.[1]) {
+      return (this.blockers.get(Number(blocked[1])) ?? []).map((n) => this.view(n)) as T[];
+    }
+    const subs = /\/issues\/(\d+)\/sub_issues/.exec(path);
+    if (subs?.[1]) {
+      const epic = Number(subs[1]);
+      return [...this.parent.entries()]
+        .filter(([, p]) => p === epic)
+        .map(([c]) => this.view(c)) as T[];
+    }
+    throw new Error(`unexpected LIST ${path}`);
+  }
+
+  async request<T>(method: string, path: string, body?: unknown): Promise<T> {
+    this.calls.push(`${method} ${path}`);
+    const remove = /\/issues\/(\d+)\/labels\/(.+)$/.exec(path);
+    if (method === "DELETE" && remove?.[1] && remove[2]) {
+      const i = this.issues.get(Number(remove[1]));
+      const name = decodeURIComponent(remove[2]);
+      if (i) i.labels = i.labels.filter((l) => l !== name);
+      return undefined as T;
+    }
+    const add = /\/issues\/(\d+)\/labels$/.exec(path);
+    if (method === "POST" && add?.[1]) {
+      const i = this.issues.get(Number(add[1]));
+      if (i) i.labels.push(...(body as { labels: string[] }).labels);
+      return undefined as T;
+    }
+    if (method === "PATCH") return undefined as T;
+    if (method === "GET") return this.get<T>(path);
+    throw new Error(`unexpected ${method} ${path}`);
+  }
+}
+
+const repo = { owner: "o", name: "r" };
+
+function setup(maxRuns = 1) {
+  const gh = new FakeGitHub();
+  const store = new Store(":memory:");
+  const started: number[] = [];
+  const finishers = new Map<number, (r: Partial<RunRecord>) => void>();
+  const failers = new Map<number, (e: Error) => void>();
+  const lines: string[] = [];
+  const daemon = new Daemon({
+    gh: gh as unknown as GitHub,
+    store,
+    repos: [repo],
+    maxRuns,
+    treeEvery: 1000,
+    log: (l) => lines.push(l),
+    runTicket: (t) => {
+      started.push(t.number);
+      // A real run takes ash:go off as it starts.
+      const issue = gh.issues.get(t.number);
+      if (issue) issue.labels = issue.labels.filter((l) => l !== "ash:go").concat("ash:working");
+      return new Promise<RunRecord>((resolve, reject) => {
+        finishers.set(t.number, (r) => {
+          if (issue) issue.labels = issue.labels.filter((l) => l !== "ash:working");
+          resolve({
+            phase: "plan",
+            outcome: "plan-posted",
+            pullRequest: null,
+            error: null,
+            folder: "/f",
+            ...r,
+          } as RunRecord);
+        });
+        failers.set(t.number, reject);
+      });
+    },
+  });
+  const settle = () => new Promise((r) => setTimeout(r, 0));
+  return { gh, store, daemon, started, finishers, failers, lines, settle };
+}
+
+describe("control plane", () => {
+  it("starts tickets released with ash:go, up to the cap, in order", async () => {
+    const { gh, daemon, started, finishers, settle } = setup(1);
+    gh.add(2, ["ash:go"]);
+    gh.add(1, ["ash:go"]);
+    gh.add(3, []);
+    await daemon.poll();
+    expect(started).toEqual([2]);
+    await daemon.poll();
+    expect(started).toEqual([2]);
+    finishers.get(2)?.({});
+    await settle();
+    await daemon.poll();
+    expect(started).toEqual([2, 1]);
+  });
+
+  it("doesn't start blocked tickets, epics or tickets with a PR open, and says why once", async () => {
+    const { gh, daemon, started, lines } = setup(3);
+    gh.add(1, []);
+    gh.add(2, ["ash:go"]);
+    gh.blockers.set(2, [1]);
+    gh.add(3, ["ash:go", "ash:epic"]);
+    gh.add(4, ["ash:go", "ash:pr-open"]);
+    gh.openPrBranches.add("ash/4-ticket-4");
+    await daemon.poll();
+    await daemon.poll();
+    expect(started).toEqual([]);
+    expect(lines.filter((l) => l.includes("blocked by #1"))).toHaveLength(1);
+    expect(lines.some((l) => l.includes("o/r#3: not starting: it is an epic"))).toBe(true);
+    // Closing the blocker lets the ticket start on the next poll.
+    const blocker = gh.issues.get(1);
+    if (blocker) blocker.state = "closed";
+    await daemon.poll();
+    expect(started).toEqual([2]);
+  });
+
+  it("drops a queued ticket when a person removes ash:go", async () => {
+    const { gh, store, daemon, started } = setup(1);
+    gh.add(1, ["ash:go"]);
+    gh.add(2, ["ash:go"]);
+    await daemon.poll();
+    gh.setLabels(2, []);
+    await daemon.poll();
+    expect(started).toEqual([1]);
+    expect(store.ledger().find((r) => r.ticket === "o/r#2")?.outcome).toBe("cancelled");
+  });
+
+  it("records the outcome and takes ash:go off a ticket whose run failed", async () => {
+    const { gh, store, daemon, failers, settle } = setup(1);
+    gh.add(5, ["ash:go"]);
+    await daemon.poll();
+    // As if the run failed before it took ash:go off.
+    gh.setLabels(5, ["ash:go"]);
+    failers.get(5)?.(new Error("docker is not running"));
+    await settle();
+    await daemon.idle();
+    expect(store.ledger()[0]).toMatchObject({ outcome: "failed", error: "docker is not running" });
+    expect(gh.labels(5)).not.toContain("ash:go");
+  });
+
+  it("tidies labels that don't match what is running", async () => {
+    const { gh, daemon, lines } = setup(1);
+    gh.add(1, ["ash:working"]);
+    gh.add(2, ["ash:pr-open", "ash:needs-human"]);
+    gh.add(3, ["ash:pr-open"]);
+    gh.openPrBranches.add("ash/3-ticket-3");
+    gh.add(4, ["ash:pr-open", "ash:sandbox"], "closed");
+    await daemon.poll();
+    expect(gh.labels(1)).toEqual([]);
+    expect(gh.labels(2)).toEqual([]);
+    expect(gh.labels(3)).toEqual(["ash:pr-open"]);
+    expect(gh.labels(4)).toEqual(["ash:sandbox"]);
+    expect(lines.some((l) => l.includes("removed stale ash:working"))).toBe(true);
+  });
+
+  it("stops starting work when draining, and lets running work finish", async () => {
+    const { gh, daemon, started, finishers } = setup(2);
+    gh.add(1, ["ash:go"]);
+    await daemon.poll();
+    daemon.drain();
+    gh.add(2, ["ash:go"]);
+    await daemon.poll();
+    expect(started).toEqual([1]);
+    const idle = daemon.idle();
+    finishers.get(1)?.({});
+    await idle;
+    expect(daemon.running).toBe(0);
+  });
+
+  it("names tickets one way", () => {
+    expect(ticketKey(repo, 12)).toBe("o/r#12");
+    expect(parseTicketKey("steview/ash-sandbox#54")).toEqual({
+      owner: "steview",
+      repo: "ash-sandbox",
+      number: 54,
+    });
+  });
+});
+
+describe("keyed mutex", () => {
+  it("runs work for one key one at a time, and other keys freely", async () => {
+    const m = new KeyedMutex();
+    const order: string[] = [];
+    const step = (name: string, ms: number) => async () => {
+      order.push(`${name} start`);
+      await new Promise((r) => setTimeout(r, ms));
+      order.push(`${name} end`);
+    };
+    await Promise.all([
+      m.run("a", step("a1", 20)),
+      m.run("a", step("a2", 1)),
+      m.run("b", step("b1", 1)),
+    ]);
+    expect(order.indexOf("a1 end")).toBeLessThan(order.indexOf("a2 start"));
+    expect(order.indexOf("b1 end")).toBeLessThan(order.indexOf("a1 end"));
+  });
+
+  it("carries on after a failure", async () => {
+    const m = new KeyedMutex();
+    await expect(m.run("a", () => Promise.reject(new Error("x")))).rejects.toThrow("x");
+    await expect(m.run("a", () => Promise.resolve(1))).resolves.toBe(1);
+  });
+});

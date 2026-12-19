@@ -17,6 +17,8 @@ pnpm ash sandbox reset sandbox/pantry/scenario.yml --yes
 pnpm ash run owner/repo#30              # move a ticket on: post a plan, or build it and open a PR
 pnpm ash run owner/repo#30 --no-plan    # build straight away, without a reviewed plan
 pnpm ash run owner/repo#30 --no-pr      # don't write to GitHub: print the plan, or keep the branch here
+pnpm ash serve --repo owner/repo        # the control plane: start tickets labelled ash:go
+pnpm ash ledger                         # every run the control plane has recorded
 ```
 
 Ash finds a GitHub token in `GITHUB_TOKEN`, then `GH_TOKEN`, then `gh auth token`.
@@ -38,6 +40,18 @@ Any agent can stop instead of guessing by writing `/ash/out/stop.md` starting wi
 A project's `.ash/` folder holds `Containerfile`, `check`, and optionally `services.yml` and `config.yml`, which only lists what differs from the defaults. See [steview/ash-sandbox](https://github.com/steview/ash-sandbox/tree/main/.ash) for an example.
 
 Claude Code signs in with `CLAUDE_CODE_OAUTH_TOKEN` (from `claude setup-token`, for your own subscription) or `ANTHROPIC_API_KEY`. Credentials are passed to the container by name, never on a command line. On networks whose proxy inspects TLS, set `ASH_EXTRA_CA_CERT` to the proxy's certificate file.
+
+### The control plane
+
+`ash serve` runs the workflow without anyone typing `ash run`. Every 30 seconds it reads GitHub and:
+
+- **Claims** each open ticket labelled `ash:go` that isn't blocked, an epic, or already in review. A claim is a row in a local SQLite database (`~/.ash/ash.db`) that allows one active run per ticket, so a ticket can never run twice at once.
+- **Starts** claimed tickets oldest first, never more than `--max-runs` at once (default 2). Each run moves the ticket on by one phase, as `ash run` does.
+- **Records** every run in a ledger from real clocks and outcomes. `ash ledger` prints it.
+- **Tidies** labels that no longer match what is happening: a "working" label with no run, "PR open" when the pull request was closed, and Ash's labels on closed tickets. A ticket whose run failed loses `ash:go`, so it isn't retried in a loop.
+- **Redraws** an epic's dependency tree when one of its tickets finishes, and every few minutes. A ticket waiting on a blocker starts by itself once the blocker closes, if it has `ash:go`.
+
+Ctrl-C stops claiming new work and waits for runs in progress to finish; a second Ctrl-C stops at once, and the next start marks those runs abandoned. Runs start in their own process group, so Ctrl-C doesn't reach them. A GitHub App with webhooks will replace polling when Ash runs on a server; polling stays as the backstop.
 
 ### Dependency trees
 
