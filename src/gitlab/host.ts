@@ -1,0 +1,341 @@
+import { LABEL_DEFINITIONS } from "../hosts/labels.js";
+import type {
+  Comment,
+  Conversation,
+  Forge,
+  Issue,
+  LabelChange,
+  NewPull,
+  PullRequest,
+  ReviewComment,
+  Tracker,
+} from "../hosts/types.js";
+
+export class GitLabError extends Error {
+  override name = "GitLabError";
+  constructor(
+    readonly status: number,
+    readonly method: string,
+    readonly path: string,
+    detail: string,
+  ) {
+    super(`GitLab ${method} ${path} failed with ${String(status)}: ${detail}`);
+  }
+}
+
+type Fetch = typeof fetch;
+
+/** A small GitLab REST client, signed in with a personal, project or group access token. */
+export class GitLab {
+  readonly apiUrl: string;
+
+  constructor(
+    private readonly token: string,
+    /** The instance, such as https://gitlab.com or a self-managed one. */
+    readonly baseUrl = "https://gitlab.com",
+    private readonly fetchFn: Fetch = fetch,
+  ) {
+    this.baseUrl = baseUrl.replace(/\/+$/, "");
+    this.apiUrl = `${this.baseUrl}/api/v4`;
+  }
+
+  async request<T>(method: string, path: string, body?: unknown): Promise<T> {
+    const res = await this.fetchFn(`${this.apiUrl}${path}`, {
+      method,
+      headers: {
+        "private-token": this.token,
+        "user-agent": "ash",
+        ...(body === undefined ? {} : { "content-type": "application/json" }),
+      },
+      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+    });
+    const text = await res.text();
+    if (!res.ok) throw new GitLabError(res.status, method, path, text.slice(0, 500));
+    return (text ? JSON.parse(text) : undefined) as T;
+  }
+
+  get<T>(path: string): Promise<T> {
+    return this.request<T>("GET", path);
+  }
+
+  /** Reads every page of a list endpoint, 100 at a time. */
+  async list<T>(path: string): Promise<T[]> {
+    const all: T[] = [];
+    const sep = path.includes("?") ? "&" : "?";
+    for (let page = 1; ; page += 1) {
+      const batch = await this.get<T[]>(`${path}${sep}per_page=100&page=${String(page)}`);
+      all.push(...batch);
+      if (batch.length < 100) return all;
+    }
+  }
+}
+
+interface GlUser {
+  username: string;
+}
+
+interface GlIssue {
+  iid: number;
+  project_id: number;
+  title: string;
+  description: string | null;
+  state: string;
+  web_url: string;
+  labels: string[];
+  link_type?: string;
+}
+
+interface GlNote {
+  id: number;
+  body: string;
+  created_at: string;
+  system: boolean;
+  type?: string | null;
+  author: GlUser | null;
+  position?: {
+    new_path?: string | null;
+    old_path?: string | null;
+    new_line?: number | null;
+    old_line?: number | null;
+  } | null;
+}
+
+interface GlMergeRequest {
+  iid: number;
+  web_url: string;
+  title: string;
+  description: string | null;
+  draft?: boolean;
+  work_in_progress?: boolean;
+  created_at: string;
+  source_branch: string;
+  target_branch: string;
+  sha: string;
+  diff_refs?: { base_sha?: string | null } | null;
+  has_conflicts?: boolean;
+  detailed_merge_status?: string;
+}
+
+const toIssue = (i: GlIssue): Issue => ({
+  number: i.iid,
+  title: i.title,
+  body: i.description,
+  state: i.state === "closed" ? "closed" : "open",
+  html_url: i.web_url,
+  labels: i.labels.map((name) => ({ name })),
+});
+
+const toComment = (n: GlNote, pageUrl: string): Comment => ({
+  id: n.id,
+  body: n.body,
+  created_at: n.created_at,
+  html_url: `${pageUrl}#note_${String(n.id)}`,
+  user: n.author ? { login: n.author.username } : null,
+});
+
+/** GitLab works out conflicts in the background: these states mean it hasn't yet. */
+const STILL_CHECKING = new Set(["unchecked", "checking", "preparing", "approvals_syncing"]);
+
+export function toPull(m: GlMergeRequest): PullRequest {
+  return {
+    number: m.iid,
+    html_url: m.web_url,
+    title: m.title,
+    body: m.description,
+    draft: m.draft ?? m.work_in_progress ?? false,
+    created_at: m.created_at,
+    head: { ref: m.source_branch, sha: m.sha },
+    base: { ref: m.target_branch, sha: m.diff_refs?.base_sha ?? "" },
+    mergeable: m.has_conflicts
+      ? false
+      : STILL_CHECKING.has(m.detailed_merge_status ?? "")
+        ? null
+        : true,
+  };
+}
+
+/** Splits a merge request's notes into general comments and comments on lines. */
+export function toConversation(notes: readonly GlNote[], pageUrl: string): Conversation {
+  const comments: Comment[] = [];
+  const lineComments: ReviewComment[] = [];
+  for (const n of notes) {
+    if (n.system) continue;
+    const path = n.position?.new_path ?? n.position?.old_path;
+    if (n.type === "DiffNote" && path) {
+      lineComments.push({
+        id: n.id,
+        body: n.body,
+        path,
+        line: n.position?.new_line ?? null,
+        original_line: n.position?.old_line ?? null,
+        created_at: n.created_at,
+        html_url: `${pageUrl}#note_${String(n.id)}`,
+        user: n.author ? { login: n.author.username } : null,
+      });
+    } else {
+      comments.push(toComment(n, pageUrl));
+    }
+  }
+  const byTime = (a: { created_at: string }, b: { created_at: string }): number =>
+    a.created_at.localeCompare(b.created_at);
+  return { comments: comments.sort(byTime), reviews: [], lineComments: lineComments.sort(byTime) };
+}
+
+/**
+ * A GitLab project, as both tracker and forge. Merge requests stand in for
+ * pull requests. GitLab's free tier has no blocking links or sub-issues, so
+ * there an epic's tree is empty and nothing counts as blocked.
+ */
+export class GitLabHost implements Tracker, Forge {
+  readonly kind = "gitlab";
+  readonly name: string;
+  readonly cloneUrl: string;
+  private readonly project: string;
+
+  constructor(
+    private readonly gl: GitLab,
+    /** `group/name`, or `group/subgroup/name`. */
+    readonly path: string,
+  ) {
+    this.name = `gitlab:${path}`;
+    this.cloneUrl = `${gl.baseUrl}/${path}.git`;
+    this.project = `/projects/${encodeURIComponent(path)}`;
+  }
+
+  ticketName(n: number): string {
+    return `#${String(n)}`;
+  }
+
+  branchKey(n: number): string {
+    return String(n);
+  }
+
+  closingLine(n: number): string {
+    return `Closes #${String(n)}`;
+  }
+
+  private issuePath(n: number): string {
+    return `${this.project}/issues/${String(n)}`;
+  }
+
+  async getIssue(n: number): Promise<Issue> {
+    return toIssue(await this.gl.get<GlIssue>(this.issuePath(n)));
+  }
+
+  async listComments(n: number): Promise<Comment[]> {
+    const [issue, notes] = await Promise.all([
+      this.gl.get<GlIssue>(this.issuePath(n)),
+      this.gl.list<GlNote>(`${this.issuePath(n)}/notes?sort=asc&order_by=created_at`),
+    ]);
+    return notes.filter((x) => !x.system).map((x) => toComment(x, issue.web_url));
+  }
+
+  async addComment(n: number, body: string): Promise<Comment> {
+    const issue = await this.gl.get<GlIssue>(this.issuePath(n));
+    const note = await this.gl.request<GlNote>("POST", `${this.issuePath(n)}/notes`, { body });
+    return toComment(note, issue.web_url);
+  }
+
+  async setLabels(n: number, change: LabelChange): Promise<void> {
+    const edit = labelEdit(change);
+    if (Object.keys(edit).length) await this.gl.request("PUT", this.issuePath(n), edit);
+  }
+
+  async ensureLabels(): Promise<void> {
+    const existing = new Set(
+      (await this.gl.list<{ name: string }>(`${this.project}/labels`)).map((l) => l.name),
+    );
+    for (const label of LABEL_DEFINITIONS) {
+      if (existing.has(label.name)) continue;
+      await this.gl.request("POST", `${this.project}/labels`, {
+        name: label.name,
+        color: `#${label.color}`,
+        description: label.description,
+      });
+    }
+  }
+
+  async issuesWithLabel(label: string, state: "open" | "closed" = "open"): Promise<Issue[]> {
+    const glState = state === "open" ? "opened" : "closed";
+    const issues = await this.gl.list<GlIssue>(
+      `${this.project}/issues?state=${glState}&labels=${encodeURIComponent(label)}`,
+    );
+    return issues.map(toIssue);
+  }
+
+  parentIssue(): Promise<Issue | undefined> {
+    return Promise.resolve(undefined);
+  }
+
+  subIssues(): Promise<Issue[]> {
+    return Promise.resolve([]);
+  }
+
+  /** Issues linked as blocking this one, in the same project. Needs GitLab Premium or above. */
+  async blockedBy(n: number): Promise<Issue[]> {
+    const issue = await this.gl.get<GlIssue>(this.issuePath(n));
+    const links = await this.gl.get<GlIssue[]>(`${this.issuePath(n)}/links`);
+    return links
+      .filter((l) => l.link_type === "is_blocked_by" && l.project_id === issue.project_id)
+      .map(toIssue);
+  }
+
+  async setBody(n: number, body: string): Promise<void> {
+    await this.gl.request("PUT", this.issuePath(n), { description: body });
+  }
+
+  private mrPath(n: number): string {
+    return `${this.project}/merge_requests/${String(n)}`;
+  }
+
+  async openPulls(): Promise<PullRequest[]> {
+    const mrs = await this.gl.list<GlMergeRequest>(`${this.project}/merge_requests?state=opened`);
+    return mrs.map(toPull);
+  }
+
+  async getPull(n: number): Promise<PullRequest> {
+    return toPull(await this.gl.get<GlMergeRequest>(this.mrPath(n)));
+  }
+
+  async conversation(n: number): Promise<Conversation> {
+    const [mr, notes] = await Promise.all([
+      this.gl.get<GlMergeRequest>(this.mrPath(n)),
+      this.gl.list<GlNote>(`${this.mrPath(n)}/notes?sort=asc&order_by=created_at`),
+    ]);
+    return toConversation(notes, mr.web_url);
+  }
+
+  async createPull(pull: NewPull): Promise<PullRequest> {
+    const mr = await this.gl.request<GlMergeRequest>("POST", `${this.project}/merge_requests`, {
+      source_branch: pull.head,
+      target_branch: pull.base,
+      // GitLab marks a merge request as a draft by its title.
+      title: pull.draft ? `Draft: ${pull.title}` : pull.title,
+      description: pull.body,
+      remove_source_branch: true,
+    });
+    return toPull(mr);
+  }
+
+  async setPullBody(n: number, body: string): Promise<void> {
+    await this.gl.request("PUT", this.mrPath(n), { description: body });
+  }
+
+  async commentOnPull(n: number, body: string): Promise<Comment> {
+    const mr = await this.gl.get<GlMergeRequest>(this.mrPath(n));
+    const note = await this.gl.request<GlNote>("POST", `${this.mrPath(n)}/notes`, { body });
+    return toComment(note, mr.web_url);
+  }
+
+  async labelPull(n: number, labels: readonly string[]): Promise<void> {
+    await this.gl.request("PUT", this.mrPath(n), labelEdit({ add: labels }));
+  }
+}
+
+/** GitLab takes label changes as comma-separated lists, and ignores removing one that isn't there. */
+function labelEdit(change: LabelChange): Record<string, string> {
+  const body: Record<string, string> = {};
+  if (change.add?.length) body.add_labels = change.add.join(",");
+  if (change.remove?.length) body.remove_labels = change.remove.join(",");
+  return body;
+}

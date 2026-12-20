@@ -1,15 +1,12 @@
 #!/usr/bin/env node
 import { Command } from "commander";
-import {
-  appBotLogin,
-  appCredentialsFromEnv,
-  installationTokens,
-  withGitToken,
-  type AppCredentials,
-} from "./github/app.js";
-import { GitHub, parseIssueRef, parseRepo, resolveToken, type RepoRef } from "./github/client.js";
+import { appBotLogin } from "./github/app.js";
+import { GitHub, parseRepo, resolveToken } from "./github/client.js";
 import { DeliveryFilter, startWebhooks } from "./daemon/webhooks.js";
-import { ensureLabels, loadEpicTree, refreshEpicTree } from "./github/issues.js";
+import { connect, connectOne } from "./hosts/connect.js";
+import type { Hosts } from "./hosts/types.js";
+import { loadEpicTree, refreshEpicTree } from "./hosts/epic.js";
+import { parseProject, parseTicket, projectName, splitPath } from "./hosts/resolve.js";
 import { doctor, renderDoctor } from "./project/doctor.js";
 import { initProject } from "./project/init.js";
 import {
@@ -27,30 +24,9 @@ import { Daemon, parseTicketKey } from "./daemon/daemon.js";
 import { names } from "./naming.js";
 import { Store } from "./daemon/store.js";
 import { renderLedger } from "./daemon/ledger.js";
-import { readFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { renderMermaid, renderText } from "./tree/render.js";
-
-/**
- * How Ash signs in to GitHub: as a GitHub App when ASH_GITHUB_APP_ID and
- * ASH_GITHUB_APP_PRIVATE_KEY_FILE are set, otherwise with a personal token.
- * With an App, git gets the installation token too.
- */
-async function githubAuth(
-  repos: readonly RepoRef[],
-  baseExec: Exec,
-): Promise<{ gh: GitHub; exec: Exec; app?: AppCredentials }> {
-  const app = await appCredentialsFromEnv(process.env, (p) => readFile(p, "utf8"));
-  if (!app) return { gh: new GitHub(await resolveToken()), exec: baseExec };
-  const owners = new Set(repos.map((r) => r.owner.toLowerCase()));
-  const first = repos[0];
-  if (!first || owners.size > 1) {
-    throw new Error("With a GitHub App, every --repo must belong to the same owner.");
-  }
-  const token = installationTokens(app, first);
-  return { gh: new GitHub(token), exec: withGitToken(baseExec, token), app };
-}
 
 const program = new Command()
   .name("ash")
@@ -61,31 +37,50 @@ program
   .description(
     "Show an epic's dependency tree: what blocks what, and how many agents can work at once",
   )
-  .argument("<epic>", "an epic issue, as owner/name#number, or a scenario file with --file")
+  .argument(
+    "<epic>",
+    "an epic, as owner/name#number, gitlab:group/name#number or linear:TEAM-number with --repo, or a scenario file with --file",
+  )
+  .option("--repo <project>", "for a Linear epic: the project its code is in, such as owner/name")
   .option("-f, --file", "read the tree from a scenario file instead of GitHub")
   .option("-m, --mermaid", "print Mermaid instead of text")
   .option("-u, --update", "also rewrite the tree in the epic's description")
-  .action(async (epic: string, opts: { file?: boolean; mermaid?: boolean; update?: boolean }) => {
-    let tree: Tree;
-    if (opts.file) {
-      tree = scenarioTree(await loadScenario(epic));
-    } else {
-      const { repo, number } = parseIssueRef(epic);
-      const gh = new GitHub(await resolveToken());
-      tree = opts.update
-        ? await refreshEpicTree(gh, repo, number)
-        : await loadEpicTree(gh, repo, number);
-    }
-    console.log(opts.mermaid ? renderMermaid(tree) : renderText(tree));
-  });
+  .action(
+    async (
+      epic: string,
+      opts: { file?: boolean; mermaid?: boolean; update?: boolean; repo?: string },
+    ) => {
+      let tree: Tree;
+      if (opts.file) {
+        tree = scenarioTree(await loadScenario(epic));
+      } else {
+        const { project, number } = parseTicket(epic, opts.repo);
+        const { tracker } = (await connectOne(project, exec)).hosts;
+        tree = opts.update
+          ? await refreshEpicTree(tracker, number)
+          : await loadEpicTree(tracker, number);
+      }
+      console.log(opts.mermaid ? renderMermaid(tree) : renderText(tree));
+    },
+  );
 
 program
   .command("run")
   .description(
     "Move one ticket on by hand: post a plan for review, or build, check and review it and open a pull request",
   )
-  .argument("<ticket>", "the ticket, as owner/name#number")
-  .option("--no-pr", "don't write to GitHub: print the plan, or leave the branch on this machine")
+  .argument(
+    "<ticket>",
+    "the ticket, as owner/name#number, gitlab:group/name#number, or linear:TEAM-number with --repo",
+  )
+  .option(
+    "--repo <project>",
+    "for a Linear ticket: the project its code is in, such as owner/name or gitlab:group/name",
+  )
+  .option(
+    "--no-pr",
+    "don't write to the tracker or forge: print the plan, or leave the branch on this machine",
+  )
   .option("--no-plan", "build straight away, as if the ticket were labelled ash:no-plan")
   .option("--base <branch>", "work from this branch instead of the project's base branch")
   .option("--model <model>", "use this model for every role instead of the project's settings")
@@ -99,6 +94,7 @@ program
     async (
       ref: string,
       opts: {
+        repo?: string;
         pr: boolean;
         plan: boolean;
         base?: string;
@@ -108,17 +104,17 @@ program
         verbose?: boolean;
       },
     ) => {
-      const { repo, number } = parseIssueRef(ref);
-      const auth = await githubAuth([repo], exec);
-      const gh = auth.gh;
+      const { project, number } = parseTicket(ref, opts.repo);
+      const auth = await connectOne(project, exec);
+      const hosts = auth.hosts;
       const agentOverride = {
         ...(opts.model ? { model: opts.model } : {}),
         ...(opts.script ? { provider: "script" as const, script: opts.script } : {}),
       };
       const record = await runTicket(
-        gh,
+        hosts,
         auth.exec,
-        { owner: repo.owner, repo: repo.name, number },
+        { ...splitPath(project.path), number },
         {
           publish: opts.pr,
           skipPlan: !opts.plan,
@@ -142,8 +138,17 @@ program
  * Removes the containers and network an abandoned run left behind, in
  * whichever runtimes are installed.
  */
-async function removeRunContainers(execFn: Exec, key: string): Promise<void> {
-  const prefix = names.network(parseTicketKey(key));
+async function removeRunContainers(
+  execFn: Exec,
+  key: string,
+  projects: readonly Hosts[],
+): Promise<void> {
+  const ticket = parseTicketKey(key);
+  const hosts = projects.find((p) => p.forge.path === `${ticket.owner}/${ticket.repo}`);
+  const prefix = names.network({
+    ...ticket,
+    ...(hosts ? { key: hosts.tracker.branchKey(ticket.number) } : {}),
+  });
   for (const bin of ["docker", "podman"]) {
     const listed = await execFn(bin, [
       "ps",
@@ -167,14 +172,14 @@ const storePath = (): string => join(process.env.ASH_HOME ?? join(homedir(), ".a
 program
   .command("serve")
   .description(
-    "Run the control plane: poll GitHub, start tickets labelled ash:go up to the cap, and keep labels tidy",
+    "Run the control plane: poll the trackers, start tickets labelled ash:go up to the cap, and keep labels tidy",
   )
-  .requiredOption("--repo <owner/name...>", "repositories to watch (repeat or list several)")
+  .requiredOption(
+    "--repo <project...>",
+    "projects to watch, such as owner/name, gitlab:group/name or owner/name@linear:TEAM (repeat or list several)",
+  )
   .option("--max-runs <n>", "most runs at once, across all repositories", "2")
-  .option(
-    "--interval <seconds>",
-    "how often to poll GitHub (default 30, or 300 with --webhook-port)",
-  )
+  .option("--interval <seconds>", "how often to poll (default 30, or 300 with --webhook-port)")
   .option(
     "--webhook-port <port>",
     "also listen for GitHub webhooks on this port, signed with ASH_WEBHOOK_SECRET; each one triggers a poll",
@@ -193,15 +198,14 @@ program
       model?: string;
       script?: string;
     }) => {
-      const repos = opts.repo.map(parseRepo);
+      const specs = opts.repo.map(parseProject);
       const maxRuns = Number(opts.maxRuns);
       const interval = opts.interval ?? (opts.webhookPort ? "300" : "30");
       const intervalMs = Number(interval) * 1000;
       if (!Number.isInteger(maxRuns) || maxRuns < 1)
         throw new Error("--max-runs must be 1 or more");
       if (!(intervalMs >= 5000)) throw new Error("--interval must be at least 5 seconds");
-      const auth = await githubAuth(repos, exec);
-      const gh = auth.gh;
+      const auth = await connect(specs, exec);
       const store = new Store(storePath());
       const stamp = (): string => new Date().toTimeString().slice(0, 8);
       const log = (line: string): void => {
@@ -214,13 +218,12 @@ program
         ...(opts.script ? { provider: "script" as const, script: opts.script } : {}),
       };
       const daemon = new Daemon({
-        gh,
         store,
-        repos,
+        projects: auth.projects,
         maxRuns,
         log,
-        runTicket: (ticket) =>
-          runTicket(gh, detachedExec, ticket, {
+        runTicket: (ticket, hosts) =>
+          runTicket(hosts, detachedExec, ticket, {
             publish: true,
             agentOverride,
             echo: false,
@@ -230,21 +233,21 @@ program
           }),
       });
       for (const ticket of daemon.recover()) {
-        await removeRunContainers(exec, ticket);
+        await removeRunContainers(exec, ticket, auth.projects);
       }
       const state = { stopping: false, wake: false };
       if (opts.webhookPort) {
         const secret = process.env.ASH_WEBHOOK_SECRET;
         if (!secret)
           throw new Error("--webhook-port needs ASH_WEBHOOK_SECRET, the secret set on the webhook");
+        const github = specs.filter((p) => p.forge === "github");
+        if (!github.length)
+          throw new Error("--webhook-port takes GitHub webhooks: watch a GitHub project");
         const self = auth.app ? await appBotLogin(auth.app) : undefined;
         startWebhooks({
           port: Number(opts.webhookPort),
           secret,
-          filter: new DeliveryFilter(
-            new Set(repos.map((r) => `${r.owner}/${r.name}`.toLowerCase())),
-            self,
-          ),
+          filter: new DeliveryFilter(new Set(github.map((p) => p.path.toLowerCase())), self),
           wake: (d) => {
             log(`webhook: ${d.event} on ${d.repo ?? "?"} from ${d.sender ?? "?"}: polling now`);
             state.wake = true;
@@ -256,7 +259,7 @@ program
         );
       }
       log(
-        `Watching ${repos.map((r) => `${r.owner}/${r.name}`).join(", ")}${auth.app ? " as a GitHub App" : ""}: up to ${String(maxRuns)} at once, polling every ${interval}s. Ctrl-C to stop.`,
+        `Watching ${specs.map(projectName).join(", ")}${auth.app ? " as a GitHub App" : ""}: up to ${String(maxRuns)} at once, polling every ${interval}s. Ctrl-C to stop.`,
       );
       const stopped = (): boolean => state.stopping;
       // pnpm passes Ctrl-C on as well, so one press can arrive twice: ignore a repeat within a second.
@@ -306,7 +309,10 @@ program
     "Add an .ash folder to a project: an image to work in, a check, and a config to edit",
   )
   .argument("[dir]", "the project's checkout", ".")
-  .option("--repo <owner/name>", "also add Ash's labels to this GitHub repository")
+  .option(
+    "--repo <project>",
+    "also add Ash's labels to this project's tracker, such as owner/name or gitlab:group/name",
+  )
   .action(async (dir: string, opts: { repo?: string }) => {
     const { readdir } = await import("node:fs/promises");
     const files = new Set(await readdir(dir));
@@ -319,8 +325,7 @@ program
     for (const f of result.written) console.log(`  wrote ${f}`);
     for (const f of result.kept) console.log(`  kept ${f}, which was already there`);
     if (opts.repo) {
-      const repo = parseRepo(opts.repo);
-      await ensureLabels(new GitHub(await resolveToken()), repo);
+      await (await connectOne(parseProject(opts.repo), exec)).hosts.tracker.ensureLabels();
       console.log(`  added Ash's labels to ${opts.repo}`);
     }
     console.log(
@@ -331,22 +336,37 @@ program
 program
   .command("doctor")
   .description(
-    "Check that this machine, GitHub and the project are ready for Ash. Changes nothing.",
+    "Check that this machine, the project's hosts and the project are ready for Ash. Changes nothing.",
   )
   .option("--dir <dir>", "the project's checkout", ".")
-  .option("--repo <owner/name>", "the GitHub repository Ash will work on")
+  .option(
+    "--repo <project>",
+    "the project Ash will work on, such as owner/name, gitlab:group/name or owner/name@linear:TEAM",
+  )
   .action(async (opts: { dir: string; repo?: string }) => {
-    const gh = await resolveToken().then(
-      (t) => new GitHub(t),
-      (err: unknown) => (err instanceof Error ? err : new Error(String(err))),
-    );
+    const project = opts.repo ? parseProject(opts.repo) : undefined;
+    const onGitHub = !project || project.forge === "github";
+    const gh = onGitHub
+      ? await resolveToken().then(
+          (t) => new GitHub(t),
+          (err: unknown) => (err instanceof Error ? err : new Error(String(err))),
+        )
+      : undefined;
+    const hosts =
+      project && (project.forge !== "github" || project.linearTeam)
+        ? await connectOne(project, exec).then(
+            (c) => c.hosts,
+            (err: unknown) => (err instanceof Error ? err : new Error(String(err))),
+          )
+        : undefined;
     const report = await doctor({
       exec,
       env: process.env,
       nodeVersion: process.versions.node,
       dir: opts.dir,
-      gh,
-      ...(opts.repo ? { repo: parseRepo(opts.repo) } : {}),
+      ...(gh ? { gh } : {}),
+      ...(hosts ? { hosts } : {}),
+      ...(project && onGitHub ? { repo: parseRepo(project.path) } : {}),
     });
     console.log(renderDoctor(report));
     if (report.findings.some((f) => f.status === "fail")) process.exitCode = 1;

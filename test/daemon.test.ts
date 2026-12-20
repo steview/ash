@@ -1,3 +1,4 @@
+import { GitHubHost } from "../src/github/host.js";
 import { describe, expect, it } from "vitest";
 import { Daemon, parseTicketKey, ticketKey } from "../src/daemon/daemon.js";
 import { renderLedger } from "../src/daemon/ledger.js";
@@ -196,15 +197,16 @@ const repo = { owner: "o", name: "r" };
 
 function setup(maxRuns = 1) {
   const gh = new FakeGitHub();
+  const host = new GitHubHost(gh as unknown as GitHub, repo);
+  const hosts = { tracker: host, forge: host };
   const store = new Store(":memory:");
   const started: number[] = [];
   const finishers = new Map<number, (r: Partial<RunRecord>) => void>();
   const failers = new Map<number, (e: Error) => void>();
   const lines: string[] = [];
   const daemon = new Daemon({
-    gh: gh as unknown as GitHub,
     store,
-    repos: [repo],
+    projects: [hosts],
     maxRuns,
     treeEvery: 1000,
     log: (l) => lines.push(l),
@@ -355,11 +357,17 @@ describe("control plane", () => {
   });
 
   it("names tickets one way", () => {
-    expect(ticketKey(repo, 12)).toBe("o/r#12");
+    const host = new GitHubHost(new FakeGitHub() as unknown as GitHub, repo);
+    expect(ticketKey({ tracker: host, forge: host }, 12)).toBe("o/r#12");
     expect(parseTicketKey("steview/ash-sandbox#54")).toEqual({
       owner: "steview",
       repo: "ash-sandbox",
       number: 54,
+    });
+    expect(parseTicketKey("group/sub/name#3")).toEqual({
+      owner: "group/sub",
+      repo: "name",
+      number: 3,
     });
   });
 });

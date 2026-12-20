@@ -14,18 +14,16 @@ import { agentFor } from "../agents/index.js";
 import type { AgentProvider } from "../agents/types.js";
 import { EXTRA_CA_FILE, hash, workerContainerfile } from "../docker/images.js";
 import { Docker, runtimeFor, type ContainerSpec, type Mount } from "../docker/docker.js";
-import { repoPath, type GitHub } from "../github/client.js";
-import { openPullFor, pullConversation, type PullRequest } from "../github/pulls.js";
+import { LABELS } from "../hosts/labels.js";
 import {
-  LABELS,
-  addComment,
-  ensureLabels,
-  getIssue,
-  listComments,
-  setLabels,
+  openPullFor,
   type Comment,
+  type Forge,
+  type Hosts,
   type Issue,
-} from "../github/issues.js";
+  type PullRequest,
+  type Tracker,
+} from "../hosts/types.js";
 import { branchName, names, runId, type TicketRef } from "../naming.js";
 import {
   agentSettings,
@@ -164,19 +162,20 @@ const perRepo = new KeyedMutex();
  * plan) is built, checked, reviewed, fixed and opened as a pull request.
  */
 export async function runTicket(
-  gh: GitHub,
+  hosts: Hosts,
   execFn: Exec,
-  ticket: TicketRef,
+  ref: TicketRef,
   opts: RunOptions,
 ): Promise<RunRecord> {
+  const ticket: TicketRef = { ...ref, key: hosts.tracker.branchKey(ref.number) };
   const log = opts.log ?? (() => undefined);
   const ashHome = opts.home ?? process.env.ASH_HOME ?? join(homedir(), ".ash");
   const folder = join(ashHome, "runs", runId(ticket));
-  const repo = { owner: ticket.owner, name: ticket.repo };
+  const { tracker, forge } = hosts;
 
-  const issue = await getIssue(gh, repo, ticket.number);
+  const issue = await tracker.getIssue(ticket.number);
   const record: RunRecord = {
-    ticket: `${ticket.owner}/${ticket.repo}#${String(ticket.number)}`,
+    ticket: ticketLabel(hosts, ticket.number),
     phase: "none",
     branch: branchName(ticket, issue.title),
     base: "",
@@ -196,16 +195,15 @@ export async function runTicket(
   };
   log(`Ticket: ${record.ticket} "${issue.title}"`);
 
-  const repoKey = `${ticket.owner}/${ticket.repo}`;
-  const mirror = await perRepo.run(repoKey, () => updateMirror(execFn, ashHome, ticket));
+  const mirror = await perRepo.run(forge.cloneUrl, () => updateMirror(execFn, ashHome, forge));
   const configured = await configAt(execFn, mirror, join(folder, "config"), opts.base ?? "HEAD");
   const config: Config = opts.base ? { ...configured, base: opts.base } : configured;
-  const comments = await listComments(gh, repo, ticket.number);
+  const comments = await tracker.listComments(ticket.number);
   const inReview = issue.labels.some((l) => l.name === LABELS.review);
-  const pull = inReview ? await openPullFor(gh, repo, ticket.number) : undefined;
+  const pull = inReview ? await openPullFor(forge, ticket.key ?? ticket.number) : undefined;
   if (inReview && !pull) {
     throw new Error(
-      `${record.ticket} is labelled ${LABELS.review} but has no open pull request on an ash/${String(ticket.number)} branch`,
+      `${record.ticket} is labelled ${LABELS.review} but has no open pull request on an ash/${ticket.key ?? String(ticket.number)} branch`,
     );
   }
   const phase = decidePhase({
@@ -230,12 +228,23 @@ export async function runTicket(
     record.pullRequest = pull.html_url;
   }
 
-  const run = new TicketRun(gh, execFn, ticket, issue, config, mirror, folder, record, opts, pull);
+  const run = new TicketRun(
+    hosts,
+    execFn,
+    ticket,
+    issue,
+    config,
+    mirror,
+    folder,
+    record,
+    opts,
+    pull,
+  );
   const labels = phase.kind === "plan" ? [LABELS.planning] : [LABELS.running];
   try {
     if (opts.publish) {
-      await ensureLabels(gh, repo);
-      await setLabels(gh, repo, ticket.number, {
+      await tracker.ensureLabels();
+      await tracker.setLabels(ticket.number, {
         remove: [LABELS.go, LABELS.needsHuman, LABELS.planReview],
         add: labels,
       });
@@ -252,7 +261,7 @@ export async function runTicket(
     throw err;
   } finally {
     if (opts.publish) {
-      await setLabels(gh, repo, ticket.number, { remove: labels }).catch(() => undefined);
+      await tracker.setLabels(ticket.number, { remove: labels }).catch(() => undefined);
     }
     await run.tearDown();
     record.endedAt = new Date().toISOString();
@@ -278,13 +287,24 @@ export async function runTicket(
   return record;
 }
 
+/**
+ * How a run names its ticket: `owner/name#12` when tickets live with the code,
+ * `ASH-12 (owner/name)` when they live elsewhere, such as in Linear.
+ */
+export function ticketLabel(hosts: Hosts, n: number): string {
+  const name = hosts.tracker.ticketName(n);
+  if (hosts.tracker.name === hosts.forge.path) return `${hosts.forge.path}${name}`;
+  return `${name} (${hosts.forge.path})`;
+}
+
 /** One phase of work on a ticket: its folders, containers and agents. */
 class TicketRun {
   private readonly docker: Docker;
   private readonly log: (line: string) => void;
   private readonly env: NodeJS.ProcessEnv;
   private readonly dirs: Dirs;
-  private readonly repo: { owner: string; name: string };
+  private readonly tracker: Tracker;
+  private readonly forge: Forge;
   private readonly network: string;
   private readonly started: string[] = [];
   private readonly images = new Map<string, string>();
@@ -292,7 +312,7 @@ class TicketRun {
   private extraCa: string | undefined;
 
   constructor(
-    private readonly gh: GitHub,
+    hosts: Hosts,
     private readonly execFn: Exec,
     private readonly ticket: TicketRef,
     private readonly issue: Issue,
@@ -314,7 +334,8 @@ class TicketRun {
       output: join(folder, "out"),
       logs: join(folder, "logs"),
     };
-    this.repo = { owner: ticket.owner, name: ticket.repo };
+    this.tracker = hosts.tracker;
+    this.forge = hosts.forge;
     this.network = names.network(ticket);
   }
 
@@ -342,7 +363,7 @@ class TicketRun {
       this.execFn,
       this.mirror,
       workspace,
-      this.ticket,
+      this.forge.cloneUrl,
       this.record.branch,
       this.pull ? `origin/${this.pull.head.ref}` : base,
     );
@@ -390,7 +411,7 @@ class TicketRun {
 
     await this.writeInput(
       "ticket.md",
-      `# #${String(this.ticket.number)} ${this.issue.title}\n\n${this.issue.body ?? "(no description)"}\n`,
+      `# ${this.tracker.ticketName(this.ticket.number)} ${this.issue.title}\n\n${this.issue.body ?? "(no description)"}\n`,
     );
   }
 
@@ -479,13 +500,8 @@ class TicketRun {
     if (problems.length) this.log(`The plan is not in the expected shape: ${problems.join("; ")}`);
     const model = this.record.agents.at(-1)?.model ?? undefined;
     if (this.opts.publish) {
-      const comment = await addComment(
-        this.gh,
-        this.repo,
-        this.ticket.number,
-        planComment(plan, model),
-      );
-      await setLabels(this.gh, this.repo, this.ticket.number, { add: [LABELS.planReview] });
+      const comment = await this.tracker.addComment(this.ticket.number, planComment(plan, model));
+      await this.tracker.setLabels(this.ticket.number, { add: [LABELS.planReview] });
       this.record.comment = comment.html_url;
       this.log(`Posted the plan for review: ${comment.html_url}`);
     } else {
@@ -616,7 +632,7 @@ class TicketRun {
     const pull = this.pull;
     if (!pull) throw new Error("respond needs the open pull request");
     if (plan) await this.writeInput("plan.md", planText(plan));
-    const conversation = await pullConversation(this.gh, this.repo, pull.number);
+    const conversation = await this.forge.conversation(pull.number);
     const since = latest(conversation.comments, MARKERS.prReply)?.created_at ?? pull.created_at;
     const feedback = renderPullFeedback(conversation, since);
     if (feedback) await this.writeInput("pr-feedback.md", feedback);
@@ -715,8 +731,9 @@ class TicketRun {
       `HEAD:refs/heads/${this.record.branch}`,
     );
     const summary = (await this.readOutput("summary.md")).trim();
-    await this.gh.request("PATCH", `${repoPath(this.repo)}/pulls/${String(pull.number)}`, {
-      body: prBody({
+    await this.forge.setPullBody(
+      pull.number,
+      prBody({
         ticket: this.ticket,
         summary,
         record: this.record,
@@ -725,13 +742,14 @@ class TicketRun {
         mutationTail: gate.mutationTail,
         planUrl: plan?.html_url,
         reviews: gate.reviews,
+        closingLine: this.tracker.closingLine(this.ticket.number),
       }),
-    });
+    );
     const approved =
       this.record.gate.check === true && gate.reviews.every((r) => r.verdict === "approve");
     this.record.outcome = "pr-updated";
     if (this.record.gate.unverified) {
-      await setLabels(this.gh, this.repo, pull.number, { add: [LABELS.unverified] });
+      await this.forge.labelPull(pull.number, [LABELS.unverified]);
     }
     await this.replyOnPull(pull, reply, approved);
     this.log(`Updated ${pull.html_url} with ${String(added)} new commits`);
@@ -774,7 +792,7 @@ class TicketRun {
       "",
       gateLine,
     ].join("\n");
-    const c = await addComment(this.gh, this.repo, pull.number, body);
+    const c = await this.forge.commentOnPull(pull.number, body);
     this.record.comment = c.html_url;
   }
 
@@ -797,8 +815,8 @@ class TicketRun {
     }
     await this.git("push", "--force", "origin", `HEAD:refs/heads/${this.record.branch}`);
     const summary = (await this.readOutput("summary.md")).trim();
-    const pr = await this.gh.request<PullRequest>("POST", `${repoPath(this.repo)}/pulls`, {
-      title: `${this.record.gate.unverified ? "[unverified] " : ""}(#${String(this.ticket.number)}) ${this.issue.title}`,
+    const pr = await this.forge.createPull({
+      title: `${this.record.gate.unverified ? "[unverified] " : ""}(${this.tracker.ticketName(this.ticket.number)}) ${this.issue.title}`,
       head: this.record.branch,
       base: this.config.base,
       draft: !approved,
@@ -811,12 +829,13 @@ class TicketRun {
         mutationTail,
         planUrl: plan?.html_url,
         reviews,
+        closingLine: this.tracker.closingLine(this.ticket.number),
       }),
     });
     this.record.pullRequest = pr.html_url;
-    await setLabels(this.gh, this.repo, this.ticket.number, { add: [LABELS.review] });
+    await this.tracker.setLabels(this.ticket.number, { add: [LABELS.review] });
     if (this.record.gate.unverified) {
-      await setLabels(this.gh, this.repo, pr.number, { add: [LABELS.unverified] });
+      await this.forge.labelPull(pr.number, [LABELS.unverified]);
     }
     if (approved) {
       this.record.outcome = "pr-opened";
@@ -1036,7 +1055,7 @@ class TicketRun {
   private async imageFor(agent: AgentProvider): Promise<string> {
     const known = this.images.get(agent.name);
     if (known) return known;
-    const image = await perRepo.run(`${this.ticket.owner}/${this.ticket.repo}`, () =>
+    const image = await perRepo.run(this.forge.cloneUrl, () =>
       buildImages(
         this.docker,
         this.ticket,
@@ -1106,26 +1125,19 @@ class TicketRun {
     if (setOutcome) this.record.outcome = "stopped";
     this.log(`Stopped (${stop.kind}): ${stop.text.split("\n")[0] ?? ""}`);
     if (!this.opts.publish) return;
-    const comment = await addComment(
-      this.gh,
-      this.repo,
-      this.ticket.number,
-      stopComment(stop, phase),
-    );
-    await setLabels(this.gh, this.repo, this.ticket.number, { add: [LABELS.needsHuman] });
+    const comment = await this.tracker.addComment(this.ticket.number, stopComment(stop, phase));
+    await this.tracker.setLabels(this.ticket.number, { add: [LABELS.needsHuman] });
     this.record.comment = comment.html_url;
   }
 
   /** After a crash: tell the ticket, so it doesn't look like Ash is still working. */
   async reportFailure(): Promise<void> {
-    await addComment(
-      this.gh,
-      this.repo,
+    await this.tracker.addComment(
       this.ticket.number,
       `<!-- ash:note -->\nAsh failed while working on this: ${this.record.error ?? "unknown error"}\n\n` +
         `_The run folder on the machine that ran it has the logs. Add \`${LABELS.go}\` to try again._`,
     );
-    await setLabels(this.gh, this.repo, this.ticket.number, { add: [LABELS.needsHuman] });
+    await this.tracker.setLabels(this.ticket.number, { add: [LABELS.needsHuman] });
   }
 }
 
@@ -1224,14 +1236,17 @@ function workerUser(): { uid: string; gid: string; handOver: boolean } {
 }
 
 /** Keeps a bare mirror of the repository on the host, fetched before each run. */
-async function updateMirror(execFn: Exec, ashHome: string, t: TicketRef): Promise<string> {
-  const mirror = join(ashHome, "mirrors", t.owner, `${t.repo}.git`);
-  const url = `https://github.com/${t.owner}/${t.repo}.git`;
+async function updateMirror(execFn: Exec, ashHome: string, forge: Forge): Promise<string> {
+  // GitHub's mirrors keep their first home, `mirrors/<owner>/<name>.git`; other forges get a folder each.
+  const dir =
+    forge.kind === "github" ? join(ashHome, "mirrors") : join(ashHome, "mirrors", forge.kind);
+  const mirror = join(dir, `${forge.path}.git`);
+  const url = forge.cloneUrl;
   const exists = (await execFn("git", ["-C", mirror, "rev-parse", "--git-dir"])).code === 0;
   if (exists) {
     await run(execFn, "git", ["-C", mirror, "fetch", "--prune", "origin"]);
   } else {
-    await mkdir(join(ashHome, "mirrors", t.owner), { recursive: true });
+    await mkdir(join(mirror, ".."), { recursive: true });
     await run(execFn, "git", ["clone", "--mirror", url, mirror]);
   }
   return mirror;
@@ -1256,7 +1271,7 @@ async function prepareWorkspace(
   execFn: Exec,
   mirror: string,
   workspace: string,
-  t: TicketRef,
+  cloneUrl: string,
   branch: string,
   base: string,
 ): Promise<void> {
@@ -1264,7 +1279,7 @@ async function prepareWorkspace(
   await run(execFn, "git", ["clone", "--quiet", mirror, workspace]);
   const git = (...args: string[]): Promise<string> =>
     run(execFn, "git", ["-C", workspace, ...args]);
-  await git("remote", "set-url", "origin", `https://github.com/${t.owner}/${t.repo}.git`);
+  await git("remote", "set-url", "origin", cloneUrl);
   await git("checkout", "--quiet", "-b", branch, base);
   const name = (await execFn("git", ["config", "--global", "user.name"])).stdout.trim() || "Ash";
   const email =
@@ -1389,12 +1404,14 @@ export function prBody(p: {
   mutationTail: string;
   planUrl: string | undefined;
   reviews: readonly Review[];
+  /** Links the pull request to its ticket. Default `Closes #<number>`. */
+  closingLine?: string;
 }): string {
   const r = p.record;
   const approved = r.gate.check === true && p.reviews.every((x) => x.verdict === "approve");
   const fence = (text: string): string => `\`\`\`\n${text}\n\`\`\``;
   const lines = [
-    `Closes #${String(p.ticket.number)}`,
+    p.closingLine ?? `Closes #${String(p.ticket.number)}`,
     "",
     p.summary || "_The agent did not write a summary._",
     "",

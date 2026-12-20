@@ -1,0 +1,152 @@
+/**
+ * Where Ash's work lives. A tracker holds tickets; a forge holds the code and
+ * its pull requests. GitHub and GitLab are both; Linear is a tracker only, so
+ * a Linear team pairs with a GitHub or GitLab repository.
+ *
+ * Every host maps its own records onto the shapes below, which follow
+ * GitHub's, so the workflow reads one shape whatever the host.
+ */
+
+export interface Label {
+  name: string;
+}
+
+/** A ticket, in the parts Ash reads. `number` is the ticket's number in its tracker. */
+export interface Issue {
+  number: number;
+  title: string;
+  body: string | null;
+  state: "open" | "closed";
+  html_url: string;
+  labels: Label[];
+  /** Set when the "issue" is really a pull request (GitHub lists both together). */
+  pull_request?: unknown;
+}
+
+export interface Comment {
+  id: number | string;
+  body: string | null;
+  created_at: string;
+  html_url: string;
+  user: { login: string } | null;
+}
+
+/** The parts of a pull request (a merge request on GitLab) Ash reads. */
+export interface PullRequest {
+  number: number;
+  html_url: string;
+  title: string;
+  body: string | null;
+  draft?: boolean;
+  created_at: string;
+  head: { ref: string; sha: string };
+  base: { ref: string; sha: string };
+  /** False when it has merge conflicts. Null while the forge is still working it out. */
+  mergeable?: boolean | null;
+}
+
+/** A review: its body is the summary a reviewer writes when they submit. */
+export interface PullReview {
+  id: number | string;
+  body: string | null;
+  state: string;
+  submitted_at?: string | null;
+  html_url: string;
+  user: { login: string } | null;
+}
+
+/** A comment on a line of the diff. */
+export interface ReviewComment {
+  id: number | string;
+  body: string;
+  path: string;
+  line?: number | null;
+  original_line?: number | null;
+  created_at: string;
+  html_url: string;
+  user: { login: string } | null;
+}
+
+export interface Conversation {
+  comments: Comment[];
+  reviews: PullReview[];
+  lineComments: ReviewComment[];
+}
+
+export interface LabelChange {
+  add?: readonly string[];
+  remove?: readonly string[];
+}
+
+/** Where tickets live: read them, comment on them and label them. */
+export interface Tracker {
+  readonly kind: "github" | "gitlab" | "linear";
+  /** How a person names the tracker, such as `steview/ash-sandbox` or `linear:ASH`. */
+  readonly name: string;
+  /** How a person names a ticket, such as `#12` or `ASH-12`. */
+  ticketName(n: number): string;
+  /** How branch and run names name a ticket: `12`, or `ash-12` for Linear, which links such branches. */
+  branchKey(n: number): string;
+  /** A line for a pull request's description that links it to the ticket and closes it on merge. */
+  closingLine(n: number): string;
+  getIssue(n: number): Promise<Issue>;
+  listComments(n: number): Promise<Comment[]>;
+  addComment(n: number, body: string): Promise<Comment>;
+  /** Removing a label the ticket doesn't have is not an error. */
+  setLabels(n: number, change: LabelChange): Promise<void>;
+  /** Creates any of Ash's labels the tracker doesn't have yet. */
+  ensureLabels(): Promise<void>;
+  /** Tickets (never pull requests) carrying a label. */
+  issuesWithLabel(label: string, state?: "open" | "closed"): Promise<Issue[]>;
+  /** The epic a ticket belongs to, if it is a sub-issue. */
+  parentIssue(n: number): Promise<Issue | undefined>;
+  subIssues(n: number): Promise<Issue[]>;
+  /** Tickets that must be done before this one. */
+  blockedBy(n: number): Promise<Issue[]>;
+  setBody(n: number, body: string): Promise<void>;
+}
+
+export interface NewPull {
+  title: string;
+  head: string;
+  base: string;
+  body: string;
+  draft: boolean;
+}
+
+/** Where the code lives: clone it, push to it and open pull requests on it. */
+export interface Forge {
+  readonly kind: "github" | "gitlab";
+  /** `owner/name`, or `group/subgroup/name` on GitLab. */
+  readonly path: string;
+  /** The HTTPS URL git clones and pushes. Credentials never go in it. */
+  readonly cloneUrl: string;
+  openPulls(): Promise<PullRequest[]>;
+  /** One pull request, with `mergeable`, which lists may leave out. */
+  getPull(n: number): Promise<PullRequest>;
+  conversation(n: number): Promise<Conversation>;
+  createPull(pull: NewPull): Promise<PullRequest>;
+  setPullBody(n: number, body: string): Promise<void>;
+  commentOnPull(n: number, body: string): Promise<Comment>;
+  labelPull(n: number, labels: readonly string[]): Promise<void>;
+}
+
+/** The tracker and forge for one project. They are the same host unless tickets live in Linear. */
+export interface Hosts {
+  tracker: Tracker;
+  forge: Forge;
+}
+
+/** Ash's branches are `ash/<key>` or `ash/<key>-<slug>`, where the key is the ticket's number or `team-number`. */
+export function isTicketBranch(ref: string, key: number | string): boolean {
+  return new RegExp(`^ash/${String(key)}(-|$)`, "i").test(ref);
+}
+
+/** The open pull request Ash opened for a ticket, found by its branch, read in full. */
+export async function openPullFor(
+  forge: Forge,
+  key: number | string,
+): Promise<PullRequest | undefined> {
+  const pr = (await forge.openPulls()).find((p) => isTicketBranch(p.head.ref, key));
+  return pr ? forge.getPull(pr.number) : undefined;
+}

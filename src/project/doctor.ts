@@ -2,7 +2,8 @@ import { access, constants, stat } from "node:fs/promises";
 import { join } from "node:path";
 import { stringify } from "yaml";
 import { repoPath, type GitHub, type RepoRef } from "../github/client.js";
-import { LABEL_DEFINITIONS } from "../github/issues.js";
+import { LABEL_DEFINITIONS, LABELS } from "../hosts/labels.js";
+import type { Hosts } from "../hosts/types.js";
 import { runtimeFor } from "../docker/docker.js";
 import type { Exec } from "../util/exec.js";
 import { agentSettings, loadConfig, ROLES, type Config } from "./config.js";
@@ -21,9 +22,14 @@ export interface DoctorInput {
   nodeVersion: string;
   /** A checkout of the project, to check its `.ash/` folder. */
   dir?: string;
-  /** The GitHub client, or the reason there isn't one. */
-  gh: GitHub | Error;
+  /** The GitHub client, or the reason there isn't one. Left out when no GitHub project is checked. */
+  gh?: GitHub | Error;
   repo?: RepoRef;
+  /**
+   * A project on GitLab or with tickets in Linear, signed in, or the reason
+   * it couldn't be. GitHub projects are checked through `gh` and `repo`.
+   */
+  hosts?: Hosts | Error;
 }
 
 export interface DoctorReport {
@@ -59,7 +65,8 @@ export async function doctor(input: DoctorInput): Promise<DoctorReport> {
       : { status: "fail", what: "git isn't installed", fix: "install git" },
   );
 
-  await checkGitHub(input, add);
+  if (input.gh) await checkGitHub({ ...input, gh: input.gh }, add);
+  if (input.hosts) await checkHosts(input.hosts, add);
 
   let config: Config | undefined;
   if (input.dir) config = await checkProject(input.dir, add);
@@ -100,7 +107,39 @@ export async function doctor(input: DoctorInput): Promise<DoctorReport> {
   return config ? { findings, config } : { findings };
 }
 
-async function checkGitHub(input: DoctorInput, add: (f: Finding) => void): Promise<void> {
+/** Reads from a GitLab or Linear project, as a run would, to show the sign-in works. */
+async function checkHosts(hosts: Hosts | Error, add: (f: Finding) => void): Promise<void> {
+  if (hosts instanceof Error) {
+    add({
+      status: "fail",
+      what: hosts.message,
+      fix: "set GITLAB_TOKEN for GitLab, LINEAR_API_KEY for Linear",
+    });
+    return;
+  }
+  const { tracker, forge } = hosts;
+  const places: [string, () => Promise<unknown>][] = [
+    [`${forge.path}: pull requests`, () => forge.openPulls()],
+    [`${tracker.name}: tickets`, () => tracker.issuesWithLabel(LABELS.go)],
+  ];
+  for (const [what, read] of places) {
+    try {
+      await read();
+      add({ status: "ok", what: `${what} can be read` });
+    } catch (err) {
+      add({
+        status: "fail",
+        what: `${what} can't be read: ${message(err)}`,
+        fix: "check the name, and that the token or key can see it",
+      });
+    }
+  }
+}
+
+async function checkGitHub(
+  input: DoctorInput & { gh: GitHub | Error },
+  add: (f: Finding) => void,
+): Promise<void> {
   if (input.gh instanceof Error) {
     add({
       status: "fail",

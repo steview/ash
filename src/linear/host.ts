@@ -1,0 +1,303 @@
+import { LABEL_DEFINITIONS } from "../hosts/labels.js";
+import type { Comment, Issue, LabelChange, Tracker } from "../hosts/types.js";
+
+export class LinearError extends Error {
+  override name = "LinearError";
+}
+
+type Fetch = typeof fetch;
+
+/** A small client for Linear's GraphQL API, signed in with a personal API key. */
+export class Linear {
+  constructor(
+    private readonly apiKey: string,
+    private readonly url = "https://api.linear.app/graphql",
+    private readonly fetchFn: Fetch = fetch,
+  ) {}
+
+  async query<T>(query: string, variables: Record<string, unknown> = {}): Promise<T> {
+    const res = await this.fetchFn(this.url, {
+      method: "POST",
+      headers: {
+        // Personal API keys go as they are; OAuth tokens would need "Bearer ".
+        authorization: this.apiKey,
+        "content-type": "application/json",
+        "user-agent": "ash",
+      },
+      body: JSON.stringify({ query, variables }),
+    });
+    const text = await res.text();
+    const parsed = (text ? JSON.parse(text) : {}) as {
+      data?: T;
+      errors?: { message: string }[];
+    };
+    if (!res.ok || parsed.errors?.length || !parsed.data) {
+      const detail = parsed.errors?.map((e) => e.message).join("; ") ?? text.slice(0, 500);
+      throw new LinearError(`Linear request failed with ${String(res.status)}: ${detail}`);
+    }
+    return parsed.data;
+  }
+}
+
+interface LnIssue {
+  id: string;
+  identifier: string;
+  number: number;
+  title: string;
+  description: string | null;
+  url: string;
+  state: { type: string };
+  labels: { nodes: { id: string; name: string }[] };
+}
+
+interface LnComment {
+  id: string;
+  body: string;
+  createdAt: string;
+  url: string;
+  user: { displayName: string } | null;
+}
+
+const ISSUE_FIELDS = `id identifier number title description url state { type } labels { nodes { id name } }`;
+const COMMENT_FIELDS = `id body createdAt url user { displayName }`;
+const DONE = ["completed", "canceled", "duplicate"];
+
+/**
+ * Ash marks its own comments with a hidden HTML comment, such as
+ * `<!-- ash:plan -->`. Linear's editor may not keep HTML, so in Linear the
+ * marker is a small line of text instead, and is turned back on reading.
+ */
+const HIDDEN_MARKER = /^(\s*)<!-- (ash:[a-z-]+) -->/;
+const SHOWN_MARKER = /^(\s*)[_*]{0,2}\\?\[?(ash:[a-z-]+)\]?[_*]{0,2}[ \t]*(?=\n|$)/;
+
+export function showMarker(body: string): string {
+  return body.replace(
+    HIDDEN_MARKER,
+    (_m, space: string, marker: string) => `${space}_[${marker}]_`,
+  );
+}
+
+export function hideMarker(body: string): string {
+  return body.replace(
+    SHOWN_MARKER,
+    (_m, space: string, marker: string) => `${space}<!-- ${marker} -->`,
+  );
+}
+
+const toIssue = (i: LnIssue): Issue => ({
+  number: i.number,
+  title: i.title,
+  body: i.description,
+  state: DONE.includes(i.state.type) ? "closed" : "open",
+  html_url: i.url,
+  labels: i.labels.nodes.map((l) => ({ name: l.name })),
+});
+
+const toComment = (c: LnComment): Comment => ({
+  id: c.id,
+  body: hideMarker(c.body),
+  created_at: c.createdAt,
+  html_url: c.url,
+  user: c.user ? { login: c.user.displayName } : null,
+});
+
+/**
+ * A Linear team as Ash's tracker. Tickets are the team's issues, numbered as
+ * Linear numbers them, so `ASH-12` is ticket 12. Code lives on a GitHub or
+ * GitLab forge, paired with the team.
+ */
+export class LinearTracker implements Tracker {
+  readonly kind = "linear";
+  readonly name: string;
+  private teamId: string | undefined;
+  private labelIds: Map<string, string> | undefined;
+
+  constructor(
+    private readonly ln: Linear,
+    /** The team's key, such as `ASH`. */
+    readonly team: string,
+  ) {
+    this.team = team.toUpperCase();
+    this.name = `linear:${this.team}`;
+  }
+
+  ticketName(n: number): string {
+    return `${this.team}-${String(n)}`;
+  }
+
+  branchKey(n: number): string {
+    return this.ticketName(n).toLowerCase();
+  }
+
+  closingLine(n: number): string {
+    return `Closes ${this.ticketName(n)}`;
+  }
+
+  private async raw(n: number): Promise<LnIssue> {
+    const data = await this.ln.query<{ issue: LnIssue | null }>(
+      `query($id: String!) { issue(id: $id) { ${ISSUE_FIELDS} } }`,
+      { id: this.ticketName(n) },
+    );
+    if (!data.issue) throw new LinearError(`${this.ticketName(n)} was not found in Linear`);
+    return data.issue;
+  }
+
+  async getIssue(n: number): Promise<Issue> {
+    return toIssue(await this.raw(n));
+  }
+
+  async listComments(n: number): Promise<Comment[]> {
+    const data = await this.ln.query<{ issue: { comments: { nodes: LnComment[] } } | null }>(
+      `query($id: String!) { issue(id: $id) { comments(first: 250) { nodes { ${COMMENT_FIELDS} } } } }`,
+      { id: this.ticketName(n) },
+    );
+    const nodes = data.issue?.comments.nodes ?? [];
+    return nodes.map(toComment).sort((a, b) => a.created_at.localeCompare(b.created_at));
+  }
+
+  async addComment(n: number, body: string): Promise<Comment> {
+    const issue = await this.raw(n);
+    const data = await this.ln.query<{ commentCreate: { comment: LnComment } }>(
+      `mutation($input: CommentCreateInput!) { commentCreate(input: $input) { comment { ${COMMENT_FIELDS} } } }`,
+      { input: { issueId: issue.id, body: showMarker(body) } },
+    );
+    return toComment(data.commentCreate.comment);
+  }
+
+  private async team_(): Promise<string> {
+    if (this.teamId) return this.teamId;
+    const data = await this.ln.query<{ teams: { nodes: { id: string }[] } }>(
+      `query($key: String!) { teams(filter: { key: { eq: $key } }) { nodes { id } } }`,
+      { key: this.team },
+    );
+    const id = data.teams.nodes[0]?.id;
+    if (!id) throw new LinearError(`No Linear team with the key ${this.team}`);
+    this.teamId = id;
+    return id;
+  }
+
+  /** Ash's labels the team can use, its own or the workspace's, by name. */
+  private async labels(): Promise<Map<string, string>> {
+    if (this.labelIds) return this.labelIds;
+    const teamId = await this.team_();
+    const names = LABEL_DEFINITIONS.map((l) => l.name);
+    const data = await this.ln.query<{
+      issueLabels: { nodes: { id: string; name: string; team: { id: string } | null }[] };
+    }>(
+      `query($names: [String!]) { issueLabels(first: 250, filter: { name: { in: $names } }) { nodes { id name team { id } } } }`,
+      { names },
+    );
+    const map = new Map<string, string>();
+    for (const l of data.issueLabels.nodes) {
+      if (!l.team || l.team.id === teamId) map.set(l.name, l.id);
+    }
+    this.labelIds = map;
+    return map;
+  }
+
+  async ensureLabels(): Promise<void> {
+    const map = await this.labels();
+    const teamId = await this.team_();
+    for (const label of LABEL_DEFINITIONS) {
+      if (map.has(label.name)) continue;
+      const data = await this.ln.query<{ issueLabelCreate: { issueLabel: { id: string } } }>(
+        `mutation($input: IssueLabelCreateInput!) { issueLabelCreate(input: $input) { issueLabel { id } } }`,
+        {
+          input: {
+            name: label.name,
+            color: `#${label.color}`,
+            description: label.description,
+            teamId,
+          },
+        },
+      );
+      map.set(label.name, data.issueLabelCreate.issueLabel.id);
+    }
+  }
+
+  async setLabels(n: number, change: LabelChange): Promise<void> {
+    if (!change.add?.length && !change.remove?.length) return;
+    const issue = await this.raw(n);
+    if (change.add?.some((name) => !this.labelIds?.has(name))) await this.ensureLabels();
+    const ids = await this.labels();
+    const remove = new Set(change.remove ?? []);
+    const keep = issue.labels.nodes.filter((l) => !remove.has(l.name)).map((l) => l.id);
+    const add = (change.add ?? []).map((name) => ids.get(name)).filter((id) => id !== undefined);
+    const labelIds = [...new Set([...keep, ...add])];
+    const before = issue.labels.nodes.map((l) => l.id);
+    if (labelIds.length === before.length && labelIds.every((id) => before.includes(id))) return;
+    await this.update(issue.id, { labelIds });
+  }
+
+  private async update(id: string, input: Record<string, unknown>): Promise<void> {
+    await this.ln.query(
+      `mutation($id: String!, $input: IssueUpdateInput!) { issueUpdate(id: $id, input: $input) { success } }`,
+      { id, input },
+    );
+  }
+
+  async issuesWithLabel(label: string, state: "open" | "closed" = "open"): Promise<Issue[]> {
+    const all: Issue[] = [];
+    let after: string | null = null;
+    const stateFilter = state === "open" ? { nin: DONE } : { in: DONE };
+    for (;;) {
+      const data: {
+        issues: { nodes: LnIssue[]; pageInfo: { hasNextPage: boolean; endCursor: string | null } };
+      } = await this.ln.query(
+        `query($filter: IssueFilter, $after: String) { issues(first: 100, after: $after, filter: $filter) { nodes { ${ISSUE_FIELDS} } pageInfo { hasNextPage endCursor } } }`,
+        {
+          after,
+          filter: {
+            team: { key: { eq: this.team } },
+            labels: { name: { eq: label } },
+            state: { type: stateFilter },
+          },
+        },
+      );
+      all.push(...data.issues.nodes.map(toIssue));
+      if (!data.issues.pageInfo.hasNextPage) return all;
+      after = data.issues.pageInfo.endCursor;
+    }
+  }
+
+  async parentIssue(n: number): Promise<Issue | undefined> {
+    const data = await this.ln.query<{ issue: { parent: LnIssue | null } | null }>(
+      `query($id: String!) { issue(id: $id) { parent { ${ISSUE_FIELDS} } } }`,
+      { id: this.ticketName(n) },
+    );
+    const parent = data.issue?.parent;
+    return parent && this.inTeam(parent) ? toIssue(parent) : undefined;
+  }
+
+  async subIssues(n: number): Promise<Issue[]> {
+    const data = await this.ln.query<{ issue: { children: { nodes: LnIssue[] } } | null }>(
+      `query($id: String!) { issue(id: $id) { children(first: 250) { nodes { ${ISSUE_FIELDS} } } } }`,
+      { id: this.ticketName(n) },
+    );
+    return (data.issue?.children.nodes ?? []).filter((i) => this.inTeam(i)).map(toIssue);
+  }
+
+  /** Issues with a "blocks" relation to this one. Ones in other teams count, by their state. */
+  async blockedBy(n: number): Promise<Issue[]> {
+    const data = await this.ln.query<{
+      issue: { inverseRelations: { nodes: { type: string; issue: LnIssue }[] } } | null;
+    }>(
+      `query($id: String!) { issue(id: $id) { inverseRelations(first: 250) { nodes { type issue { ${ISSUE_FIELDS} } } } } }`,
+      { id: this.ticketName(n) },
+    );
+    return (data.issue?.inverseRelations.nodes ?? [])
+      .filter((r) => r.type === "blocks")
+      .map((r) => r.issue)
+      .filter((i) => this.inTeam(i))
+      .map(toIssue);
+  }
+
+  async setBody(n: number, body: string): Promise<void> {
+    const issue = await this.raw(n);
+    await this.update(issue.id, { description: body });
+  }
+
+  private inTeam(i: LnIssue): boolean {
+    return i.identifier.toUpperCase().startsWith(`${this.team}-`);
+  }
+}
