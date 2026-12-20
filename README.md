@@ -40,6 +40,8 @@ Ash finds a GitHub token in `GITHUB_TOKEN`, then `GH_TOKEN`, then `gh auth token
 
 Any agent can stop instead of guessing by writing `/ash/out/stop.md` starting with `Decision:`, `Information:` or `Access:`. Ash posts the question on the ticket and labels it `ash:needs-human`; a person answers and adds `ash:go`. Each role can use its own agent and model through `roles` in `.ash/config.yml`, and the output shows what each agent is doing.
 
+`ash init` in a project's checkout writes a starting `.ash/` folder for the stack it finds (Node, Python, Go, Rust or Ruby, or a placeholder) and never overwrites a file that is there; `--repo owner/name` also adds Ash's labels. `ash doctor --repo owner/name` checks Node, git, Docker, the GitHub token and its access, the labels, the agent's credentials (by name only) and the `.ash/` folder, says how to fix each problem, and prints every setting in effect. It changes nothing.
+
 A project's `.ash/` folder holds `Containerfile`, `check`, and optionally `services.yml` and `config.yml`, which only lists what differs from the defaults. See [steview/ash-sandbox](https://github.com/steview/ash-sandbox/tree/main/.ash) for an example.
 
 Claude Code signs in with `CLAUDE_CODE_OAUTH_TOKEN` (from `claude setup-token`, for your own subscription) or `ANTHROPIC_API_KEY`. Credentials are passed to the container by name, never on a command line. On networks whose proxy inspects TLS, set `ASH_EXTRA_CA_CERT` to the proxy's certificate file.

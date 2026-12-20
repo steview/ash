@@ -1,0 +1,276 @@
+import { access, constants, stat } from "node:fs/promises";
+import { join } from "node:path";
+import { stringify } from "yaml";
+import { repoPath, type GitHub, type RepoRef } from "../github/client.js";
+import { LABEL_DEFINITIONS } from "../github/issues.js";
+import type { Exec } from "../util/exec.js";
+import { agentSettings, loadConfig, ROLES, type Config } from "./config.js";
+import { loadServices } from "./services.js";
+
+/** One line of `ash doctor`: what was checked, how it went, and what to do about it. */
+export interface Finding {
+  status: "ok" | "warn" | "fail";
+  what: string;
+  fix?: string;
+}
+
+export interface DoctorInput {
+  exec: Exec;
+  env: NodeJS.ProcessEnv;
+  nodeVersion: string;
+  /** A checkout of the project, to check its `.ash/` folder. */
+  dir?: string;
+  /** The GitHub client, or the reason there isn't one. */
+  gh: GitHub | Error;
+  repo?: RepoRef;
+}
+
+export interface DoctorReport {
+  findings: Finding[];
+  /** Every setting in effect for the project, defaults included. */
+  config?: Config;
+}
+
+const MIN_NODE = [22, 13] as const;
+
+/** Checks everything Ash needs, without changing anything. */
+export async function doctor(input: DoctorInput): Promise<DoctorReport> {
+  const findings: Finding[] = [];
+  const add = (f: Finding): void => {
+    findings.push(f);
+  };
+
+  const [major = 0, minor = 0] = input.nodeVersion.split(".").map(Number);
+  add(
+    major > MIN_NODE[0] || (major === MIN_NODE[0] && minor >= MIN_NODE[1])
+      ? { status: "ok", what: `Node ${input.nodeVersion}` }
+      : {
+          status: "fail",
+          what: `Node ${input.nodeVersion} is too old`,
+          fix: `install Node ${MIN_NODE.join(".")} or later`,
+        },
+  );
+
+  const git = await input.exec("git", ["--version"]);
+  add(
+    git.code === 0
+      ? { status: "ok", what: git.stdout.trim() }
+      : { status: "fail", what: "git isn't installed", fix: "install git" },
+  );
+
+  const docker = await input.exec("docker", ["version", "--format", "{{.Server.Version}}"]);
+  add(
+    docker.code === 0
+      ? { status: "ok", what: `Docker ${docker.stdout.trim()} is running` }
+      : {
+          status: "fail",
+          what: "Docker isn't reachable",
+          fix: "start Docker Engine, OrbStack, Docker Desktop or Colima, and check `docker version` works",
+        },
+  );
+
+  await checkGitHub(input, add);
+
+  let config: Config | undefined;
+  if (input.dir) config = await checkProject(input.dir, add);
+
+  const providers = new Set(
+    ROLES.map((r) => (config ? agentSettings(config, r).provider : "claude-code")),
+  );
+  if (providers.has("claude-code")) {
+    const name = ["CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY"].find((n) => input.env[n]);
+    add(
+      name
+        ? { status: "ok", what: `Claude Code credentials are set (${name})` }
+        : {
+            status: "fail",
+            what: "No Claude Code credentials",
+            fix: "run `claude setup-token` and export CLAUDE_CODE_OAUTH_TOKEN, or export ANTHROPIC_API_KEY",
+          },
+    );
+  }
+  return config ? { findings, config } : { findings };
+}
+
+async function checkGitHub(input: DoctorInput, add: (f: Finding) => void): Promise<void> {
+  if (input.gh instanceof Error) {
+    add({
+      status: "fail",
+      what: input.gh.message,
+      fix: "run `gh auth login`, or set GITHUB_TOKEN",
+    });
+    return;
+  }
+  const gh = input.gh;
+  try {
+    const user = await gh.get<{ login: string }>("/user");
+    add({ status: "ok", what: `GitHub: signed in as ${user.login}` });
+  } catch (err) {
+    add({
+      status: "fail",
+      what: `GitHub refused the token: ${message(err)}`,
+      fix: "run `gh auth login`, or set GITHUB_TOKEN to a working token",
+    });
+    return;
+  }
+  if (!input.repo) return;
+  const name = `${input.repo.owner}/${input.repo.name}`;
+  try {
+    const repo = await gh.get<{ permissions?: { push?: boolean }; has_issues?: boolean }>(
+      repoPath(input.repo),
+    );
+    add(
+      repo.permissions?.push
+        ? { status: "ok", what: `${name}: the token can push` }
+        : {
+            status: "fail",
+            what: `${name}: the token can't push`,
+            fix: "use a token with write access to the repository",
+          },
+    );
+    if (repo.has_issues === false) {
+      add({
+        status: "fail",
+        what: `${name}: issues are turned off`,
+        fix: "turn on Issues in the repository's settings",
+      });
+    }
+  } catch (err) {
+    add({
+      status: "fail",
+      what: `${name}: can't read the repository: ${message(err)}`,
+      fix: "check the name, and that the token can see it",
+    });
+    return;
+  }
+  const labels = new Set(
+    (await gh.list<{ name: string }>(`${repoPath(input.repo)}/labels`)).map((l) => l.name),
+  );
+  const missing = LABEL_DEFINITIONS.map((l) => l.name).filter((l) => !labels.has(l));
+  add(
+    missing.length
+      ? {
+          status: "warn",
+          what: `${name}: ${String(missing.length)} of Ash's labels are missing (${missing.join(", ")})`,
+          fix: `run \`ash init --repo ${name}\`, or let the first run add them`,
+        }
+      : { status: "ok", what: `${name}: Ash's labels are there` },
+  );
+}
+
+async function checkProject(dir: string, add: (f: Finding) => void): Promise<Config | undefined> {
+  if (!(await isDir(join(dir, ".ash")))) {
+    add({
+      status: "fail",
+      what: `${dir} has no .ash folder`,
+      fix: "run `ash init` in the project's checkout",
+    });
+    return undefined;
+  }
+  let config: Config;
+  try {
+    config = await loadConfig(dir);
+    add({ status: "ok", what: ".ash/config.yml is valid" });
+  } catch (err) {
+    add({
+      status: "fail",
+      what: `.ash/config.yml is invalid: ${message(err)}`,
+      fix: "fix the file; `ash init` shows a commented example",
+    });
+    return undefined;
+  }
+  if (await isFile(join(dir, config.image)))
+    add({ status: "ok", what: `${config.image} is there` });
+  else add({ status: "fail", what: `${config.image} is missing`, fix: "run `ash init`" });
+
+  if (!(await isFile(join(dir, config.check)))) {
+    add({ status: "fail", what: `${config.check} is missing`, fix: "run `ash init`" });
+  } else if (!(await isExecutable(join(dir, config.check)))) {
+    add({
+      status: "fail",
+      what: `${config.check} isn't executable`,
+      fix: `run \`chmod +x ${config.check}\` and commit it`,
+    });
+  } else {
+    add({ status: "ok", what: `${config.check} is there and executable` });
+  }
+
+  if (await isFile(join(dir, config.mutation))) {
+    add(
+      (await isExecutable(join(dir, config.mutation)))
+        ? { status: "ok", what: `${config.mutation} is there: mutation testing is on` }
+        : {
+            status: "fail",
+            what: `${config.mutation} isn't executable`,
+            fix: `run \`chmod +x ${config.mutation}\` and commit it`,
+          },
+    );
+  }
+
+  try {
+    const services = await loadServices(dir, config.services);
+    add({
+      status: "ok",
+      what: services.length ? `Services: ${services.map((s) => s.name).join(", ")}` : "No services",
+    });
+  } catch (err) {
+    add({
+      status: "fail",
+      what: `${config.services} is invalid: ${message(err)}`,
+      fix: "fix the file",
+    });
+  }
+  return config;
+}
+
+/** The report as lines for a terminal. */
+export function renderDoctor(report: DoctorReport): string {
+  const mark = { ok: "✓", warn: "!", fail: "✗" } as const;
+  const lines = report.findings.flatMap((f) => [
+    `${mark[f.status]} ${f.what}`,
+    ...(f.fix && f.status !== "ok" ? [`    fix: ${f.fix}`] : []),
+  ]);
+  if (report.config) {
+    lines.push(
+      "",
+      "Settings in effect (defaults included):",
+      "",
+      ...stringify(report.config)
+        .trimEnd()
+        .split("\n")
+        .map((l) => `  ${l}`),
+    );
+  }
+  return lines.join("\n");
+}
+
+/** An error on one line, short enough to read. */
+const message = (err: unknown): string => {
+  const text = (err instanceof Error ? err.message : String(err)).replace(/\s+/g, " ").trim();
+  return text.length > 160 ? `${text.slice(0, 157)}...` : text;
+};
+
+async function isDir(path: string): Promise<boolean> {
+  try {
+    return (await stat(path)).isDirectory();
+  } catch {
+    return false;
+  }
+}
+
+async function isFile(path: string): Promise<boolean> {
+  try {
+    return (await stat(path)).isFile();
+  } catch {
+    return false;
+  }
+}
+
+async function isExecutable(path: string): Promise<boolean> {
+  try {
+    await access(path, constants.X_OK);
+    return true;
+  } catch {
+    return false;
+  }
+}

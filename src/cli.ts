@@ -1,7 +1,9 @@
 #!/usr/bin/env node
 import { Command } from "commander";
 import { GitHub, parseIssueRef, parseRepo, resolveToken } from "./github/client.js";
-import { loadEpicTree, refreshEpicTree } from "./github/issues.js";
+import { ensureLabels, loadEpicTree, refreshEpicTree } from "./github/issues.js";
+import { doctor, renderDoctor } from "./project/doctor.js";
+import { initProject } from "./project/init.js";
 import {
   assertSandbox,
   resetSandbox,
@@ -227,6 +229,58 @@ program
     const store = new Store(storePath());
     console.log(renderLedger(store.ledger(Number(opts.limit)), new Date()));
     store.close();
+  });
+
+program
+  .command("init")
+  .description(
+    "Add an .ash folder to a project: an image to work in, a check, and a config to edit",
+  )
+  .argument("[dir]", "the project's checkout", ".")
+  .option("--repo <owner/name>", "also add Ash's labels to this GitHub repository")
+  .action(async (dir: string, opts: { repo?: string }) => {
+    const { readdir } = await import("node:fs/promises");
+    const files = new Set(await readdir(dir));
+    const result = await initProject(dir, files);
+    console.log(
+      result.stack === "unknown"
+        ? "No stack recognised: .ash/check is a placeholder to edit."
+        : `Looks like a ${result.stack} project.${result.others.length ? ` Also found ${result.others.join(", ")}: add what it needs to .ash/Containerfile and .ash/check.` : ""}`,
+    );
+    for (const f of result.written) console.log(`  wrote ${f}`);
+    for (const f of result.kept) console.log(`  kept ${f}, which was already there`);
+    if (opts.repo) {
+      const repo = parseRepo(opts.repo);
+      await ensureLabels(new GitHub(await resolveToken()), repo);
+      console.log(`  added Ash's labels to ${opts.repo}`);
+    }
+    console.log(
+      "\nNext: check .ash/check runs your tests as CI does, commit the .ash folder, then run `ash doctor`.",
+    );
+  });
+
+program
+  .command("doctor")
+  .description(
+    "Check that this machine, GitHub and the project are ready for Ash. Changes nothing.",
+  )
+  .option("--dir <dir>", "the project's checkout", ".")
+  .option("--repo <owner/name>", "the GitHub repository Ash will work on")
+  .action(async (opts: { dir: string; repo?: string }) => {
+    const gh = await resolveToken().then(
+      (t) => new GitHub(t),
+      (err: unknown) => (err instanceof Error ? err : new Error(String(err))),
+    );
+    const report = await doctor({
+      exec,
+      env: process.env,
+      nodeVersion: process.versions.node,
+      dir: opts.dir,
+      gh,
+      ...(opts.repo ? { repo: parseRepo(opts.repo) } : {}),
+    });
+    console.log(renderDoctor(report));
+    if (report.findings.some((f) => f.status === "fail")) process.exitCode = 1;
   });
 
 const sandbox = program.command("sandbox").description("Work with a rehearsal sandbox");
