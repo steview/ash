@@ -38,6 +38,7 @@ export function branchName(t: TicketRef, title: string): string {
 export const names = {
   network: (t: TicketRef) => `ash-${runId(t)}`,
   worker: (t: TicketRef) => `ash-${runId(t)}-worker`,
+  egress: (t: TicketRef) => `ash-${runId(t)}-egress`,
   service: (t: TicketRef, service: string) => `ash-${runId(t)}-${clean(service)}`,
   stackImage: (repo: string, hash: string) => `ash-stack-${clean(repo)}:${hash.slice(0, 12)}`,
   workerImage: (repo: string, hash: string) => `ash-worker-${clean(repo)}:${hash.slice(0, 12)}`,

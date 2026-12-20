@@ -24,4 +24,8 @@ export interface AgentProvider {
   formatLine(line: string): string | undefined;
   /** The model the agent reports using, read from its whole output, if it says. */
   modelUsed(output: string): string | undefined;
+  /** Hosts the agent itself must reach, for Ash's egress allowlist. */
+  readonly hosts: readonly string[];
+  /** Environment that stops the agent's optional network traffic, such as telemetry. */
+  readonly quietEnv: Readonly<Record<string, string>>;
 }

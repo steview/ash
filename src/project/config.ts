@@ -72,6 +72,20 @@ export const ConfigSchema = z
     caches: z.array(z.string().startsWith("/")).default([]),
     /** Extra environment for the worker. Never put secrets here. */
     env: z.record(z.string(), z.string()).default({}),
+    /**
+     * Which hosts workers can reach. Workers sit on a private network whose
+     * only way out is Ash's egress proxy. "enforce" blocks hosts that aren't
+     * allowed, "log" lets them through but lists them, and "off" gives workers
+     * the open network. `allow` adds to Ash's defaults: the agent's own hosts
+     * and the common package registries. "*.example.com" matches subdomains.
+     */
+    egress: z
+      .object({
+        mode: z.enum(["enforce", "log", "off"]).default("enforce"),
+        allow: z.array(z.string().regex(/^(\*\.)?[a-z0-9.-]+$/i)).default([]),
+      })
+      .strict()
+      .default({ mode: "enforce", allow: [] }),
     timeouts: z
       .object({
         /** Longest the agent may run, in minutes. */
