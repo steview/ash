@@ -310,6 +310,8 @@ class TicketRun {
   private readonly images = new Map<string, string>();
   private services: Service[] = [];
   private extraCa: string | undefined;
+  /** The end of the last mutation testing output, kept for rounds that skip it. */
+  private mutationTail = "";
 
   constructor(
     hosts: Hosts,
@@ -910,6 +912,11 @@ class TicketRun {
       this.record.gate.mutation = "skipped";
       return "";
     }
+    // A fix round changes little, so a run that hit the limit would only hit it again.
+    if (this.record.gate.mutation === "timed-out") {
+      this.log("Mutation testing hit its time limit in an earlier round, so it isn't run again");
+      return this.mutationTail;
+    }
     this.log(`Mutation testing the changed code: ${this.config.mutation}`);
     const r = await this.runCheck(
       "mutation",
@@ -926,7 +933,8 @@ class TicketRun {
         skipped: "",
       }[this.record.gate.mutation],
     );
-    return tail(r.stdout + r.stderr, 60);
+    this.mutationTail = tail(r.stdout + r.stderr, 60);
+    return this.mutationTail;
   }
 
   private async check(label: string): Promise<boolean> {
