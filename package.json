@@ -1,21 +1,28 @@
 {
   "name": "@steview/ash",
-  "version": "0.0.0",
+  "version": "0.1.0",
   "description": "A stack-agnostic software factory that turns tickets into reviewed pull requests.",
   "license": "Apache-2.0",
   "author": "Steven Wake",
   "type": "module",
-  "private": true,
   "bin": {
     "ash": "./dist/cli.js"
   },
   "files": [
     "dist",
     "egress",
+    "NOTICE",
     "prompts"
   ],
   "engines": {
     "node": ">=22.13"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/steview/ash.git"
+  },
+  "publishConfig": {
+    "access": "public"
   },
   "packageManager": "pnpm@10.28.0",
   "scripts": {
@@ -25,7 +32,8 @@
     "lint": "eslint . && prettier --check .",
     "format": "prettier --write .",
     "test": "vitest run",
-    "check": "pnpm typecheck && pnpm lint && pnpm test"
+    "check": "pnpm typecheck && pnpm lint && pnpm test",
+    "prepack": "pnpm build"
   },
   "dependencies": {
     "commander": "^15.1.0",

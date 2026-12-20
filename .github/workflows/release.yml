@@ -1,0 +1,54 @@
+name: release
+
+# Push a tag such as v0.1.0 whose version matches package.json to publish
+# @steview/ash to npm and ghcr.io/steview/ash to GitHub's registry.
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  npm:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+          registry-url: https://registry.npmjs.org
+      - run: pnpm install --frozen-lockfile
+      - name: The tag matches package.json
+        run: test "v$(node -p 'require("./package.json").version')" = "$GITHUB_REF_NAME"
+      - run: pnpm check
+      - run: pnpm build
+      - run: npm publish --access public
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+
+  image:
+    needs: npm
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Build and push
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          image="ghcr.io/${GITHUB_REPOSITORY_OWNER}/ash"
+          for attempt in 1 2 3 4 5; do
+            npm view "@steview/ash@${version}" version && break
+            sleep 30
+          done
+          docker build --file Containerfile --build-arg "ASH_VERSION=${version}" \
+            --tag "${image}:${version}" --tag "${image}:latest" .
+          docker push "${image}:${version}"
+          docker push "${image}:latest"
