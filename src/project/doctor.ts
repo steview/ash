@@ -5,6 +5,7 @@ import { repoPath, type GitHub, type RepoRef } from "../github/client.js";
 import { LABEL_DEFINITIONS, LABELS } from "../hosts/labels.js";
 import type { Hosts } from "../hosts/types.js";
 import { runtimeFor } from "../docker/docker.js";
+import { ROUTINE_ID_ENV, ROUTINE_TOKEN_ENV } from "../cloud/cloud.js";
 import type { Exec } from "../util/exec.js";
 import { agentSettings, loadConfig, ROLES, type Config } from "./config.js";
 import { loadServices } from "./services.js";
@@ -71,28 +72,32 @@ export async function doctor(input: DoctorInput): Promise<DoctorReport> {
   let config: Config | undefined;
   if (input.dir) config = await checkProject(input.dir, add);
 
-  const runtime = runtimeFor(config?.sandbox ?? "docker");
-  const label = runtime.name === "podman" ? "Podman" : "Docker";
-  const engine = await input
-    .exec(runtime.bin, ["version", "--format", runtime.versionFormat])
-    .catch(() => undefined);
-  add(
-    engine?.code === 0
-      ? { status: "ok", what: `${label} ${engine.stdout.trim()} is running` }
-      : {
-          status: "fail",
-          what: `${label} isn't reachable`,
-          fix:
-            runtime.name === "podman"
-              ? "install Podman, start `podman machine` if you use one, and check `podman version` works"
-              : "start Docker Engine, OrbStack, Docker Desktop or Colima, and check `docker version` works",
-        },
-  );
+  const cloud = config?.sandbox === "claude-cloud";
+  if (config && cloud) checkCloud(config, input.env, add);
+  if (!cloud) {
+    const runtime = runtimeFor(config?.sandbox === "podman" ? "podman" : "docker");
+    const label = runtime.name === "podman" ? "Podman" : "Docker";
+    const engine = await input
+      .exec(runtime.bin, ["version", "--format", runtime.versionFormat])
+      .catch(() => undefined);
+    add(
+      engine?.code === 0
+        ? { status: "ok", what: `${label} ${engine.stdout.trim()} is running` }
+        : {
+            status: "fail",
+            what: `${label} isn't reachable`,
+            fix:
+              runtime.name === "podman"
+                ? "install Podman, start `podman machine` if you use one, and check `podman version` works"
+                : "start Docker Engine, OrbStack, Docker Desktop or Colima, and check `docker version` works",
+          },
+    );
+  }
 
   const providers = new Set(
     ROLES.map((r) => (config ? agentSettings(config, r).provider : "claude-code")),
   );
-  if (providers.has("claude-code")) {
+  if (providers.has("claude-code") && !cloud) {
     const name = ["CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY"].find((n) => input.env[n]);
     add(
       name
@@ -134,6 +139,31 @@ async function checkHosts(hosts: Hosts | Error, add: (f: Finding) => void): Prom
       });
     }
   }
+}
+
+/** For `sandbox: claude-cloud`: the routine to fire and its token, by name only. */
+function checkCloud(config: Config, env: NodeJS.ProcessEnv, add: (f: Finding) => void): void {
+  add(
+    config.cloud.routine || env[ROUTINE_ID_ENV]
+      ? {
+          status: "ok",
+          what: `Cloud sessions: routine ${config.cloud.routine ?? env[ROUTINE_ID_ENV] ?? ""}`,
+        }
+      : {
+          status: "fail",
+          what: "sandbox is claude-cloud, but no routine is set",
+          fix: `add \`cloud: { routine: trig_… }\` to .ash/config.yml, or set ${ROUTINE_ID_ENV}, from the routine's API trigger`,
+        },
+  );
+  add(
+    env[ROUTINE_TOKEN_ENV]
+      ? { status: "ok", what: `${ROUTINE_TOKEN_ENV} is set` }
+      : {
+          status: "fail",
+          what: `${ROUTINE_TOKEN_ENV} isn't set`,
+          fix: "generate the routine's API token in claude.ai/code/routines and export it in this terminal",
+        },
+  );
 }
 
 async function checkGitHub(

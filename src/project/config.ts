@@ -78,8 +78,22 @@ export const ConfigSchema = z
           .strict(),
       )
       .default([]),
-    /** The container runtime: Docker (also OrbStack, Docker Desktop, Colima) or Podman. */
-    sandbox: z.enum(["docker", "podman"]).default("docker"),
+    /**
+     * Where agents run: containers on this machine through Docker (also
+     * OrbStack, Docker Desktop, Colima) or Podman, or Claude Code cloud
+     * sessions fired through a routine (`claude-cloud`, with `cloud.routine`).
+     */
+    sandbox: z.enum(["docker", "podman", "claude-cloud"]).default("docker"),
+    /** For `sandbox: claude-cloud`: the routine's API trigger id. Its token is ASH_ROUTINE_TOKEN. */
+    cloud: z
+      .object({
+        routine: z
+          .string()
+          .regex(/^trig_[A-Za-z0-9]+$/)
+          .optional(),
+      })
+      .strict()
+      .default({}),
     /** The command that says whether the project is healthy, run from the repo root. */
     check: z.string().min(1).default(".ash/check"),
     /** The stack image definition, relative to the repo root. */

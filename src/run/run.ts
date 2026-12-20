@@ -11,6 +11,15 @@ import {
   summariseEgress,
 } from "../egress/egress.js";
 import { agentFor } from "../agents/index.js";
+import {
+  fireRoutine,
+  payloadText,
+  ResultsBranch,
+  ROUTINE_ID_ENV,
+  ROUTINE_TOKEN_ENV,
+  waitForStep,
+  type CheckReport,
+} from "../cloud/cloud.js";
 import type { AgentProvider } from "../agents/types.js";
 import { EXTRA_CA_FILE, hash, workerContainerfile } from "../docker/images.js";
 import { Docker, runtimeFor, type ContainerSpec, type Mount } from "../docker/docker.js";
@@ -53,6 +62,9 @@ import {
   type Stop,
 } from "./phase.js";
 
+/** The role, "fix" for a fix round, or a cloud run's check-only step such as "check-only". */
+export type AgentRecordRole = Role | "fix" | `${string}-only`;
+
 export interface RunOptions {
   /** Where Ash keeps mirrors and run folders. Default `~/.ash`. */
   home?: string;
@@ -69,6 +81,8 @@ export interface RunOptions {
   echo?: boolean;
   /** With echo, also show all of every check's output as it happens. */
   verbose?: boolean;
+  /** For cloud runs: how often to look for a session's results. Default 20 seconds. */
+  cloudPollMs?: number;
   env?: NodeJS.ProcessEnv;
 }
 
@@ -96,7 +110,7 @@ export interface Gate {
 }
 
 export interface AgentRunRecord {
-  role: Role | "fix";
+  role: AgentRecordRole;
   provider: string;
   model: string | null;
   exit: number | null;
@@ -307,6 +321,16 @@ class TicketRun {
   private readonly forge: Forge;
   private readonly network: string;
   private readonly started: string[] = [];
+  /** Agents run as Claude Code cloud sessions, not containers here. */
+  private readonly cloud: boolean;
+  /** For cloud runs: the results branch, the work branch and the steps fired so far. */
+  private results: ResultsBranch | undefined;
+  private workBranch = "";
+  private steps = 0;
+  /** For cloud runs: run the baseline check at the start of the next session. */
+  private cloudBaseline = false;
+  /** For cloud runs: what sessions reported for each check, by label and commit. */
+  private readonly cloudChecks = new Map<string, CheckReport>();
   private readonly images = new Map<string, string>();
   private services: Service[] = [];
   private extraCa: string | undefined;
@@ -326,7 +350,8 @@ class TicketRun {
     /** The open pull request, when acting on it rather than opening one. */
     private readonly pull?: PullRequest,
   ) {
-    this.docker = new Docker(execFn, runtimeFor(config.sandbox));
+    this.docker = new Docker(execFn, runtimeFor(config.sandbox === "podman" ? "podman" : "docker"));
+    this.cloud = config.sandbox === "claude-cloud";
     this.log = opts.log ?? (() => undefined);
     this.env = opts.env ?? process.env;
     this.dirs = {
@@ -379,6 +404,32 @@ class TicketRun {
       await run(this.execFn, "git", ["config", "--global", "--add", "safe.directory", workspace]);
     }
 
+    if (this.cloud) {
+      await this.setUpCloud();
+    } else {
+      await this.setUpContainers();
+    }
+    await this.writeInput(
+      "ticket.md",
+      `# ${this.tracker.ticketName(this.ticket.number)} ${this.issue.title}\n\n${this.issue.body ?? "(no description)"}\n`,
+    );
+  }
+
+  /** For cloud runs: the results branch, which carries each step's inputs and outputs. */
+  private async setUpCloud(): Promise<void> {
+    const stamp = new Date().toISOString().replace(/\D/g, "").slice(0, 14);
+    const id = `${runId(this.ticket)}-${stamp}`;
+    this.workBranch = `claude/ash-work/${id}`;
+    const dir = join(this.dirs.workspace, "..", "results");
+    await rm(dir, { recursive: true, force: true });
+    this.results = new ResultsBranch(this.execFn, dir, `claude/ash-results/${id}`);
+    await this.results.create(this.forge.cloneUrl);
+    this.log(`Cloud sessions: results come back on ${this.results.branch}`);
+  }
+
+  private async setUpContainers(): Promise<void> {
+    const { workspace } = this.dirs;
+    const user = workerUser();
     this.extraCa = this.env.ASH_EXTRA_CA_CERT
       ? await readFile(this.env.ASH_EXTRA_CA_CERT, "utf8")
       : undefined;
@@ -410,11 +461,6 @@ class TicketRun {
       if (s.ready) await this.docker.waitUntil(name, s.ready);
       this.log(`Started ${s.name}`);
     }
-
-    await this.writeInput(
-      "ticket.md",
-      `# ${this.tracker.ticketName(this.ticket.number)} ${this.issue.title}\n\n${this.issue.body ?? "(no description)"}\n`,
-    );
   }
 
   /**
@@ -461,6 +507,20 @@ class TicketRun {
   }
 
   async tearDown(): Promise<void> {
+    if (this.cloud) {
+      if (this.results) {
+        await this.results.remove().catch(() => undefined);
+        await this.execFn("git", [
+          "-C",
+          this.dirs.workspace,
+          "push",
+          "--quiet",
+          "origin",
+          `:refs/heads/${this.workBranch}`,
+        ]);
+      }
+      return;
+    }
     await this.egressSummary().catch(() => undefined);
     const e = this.record.egress;
     if (e?.blocked.length) {
@@ -517,12 +577,7 @@ class TicketRun {
     const base = this.record.base;
     if (plan) await this.writeInput("plan.md", planText(plan));
     if (feedback) await this.writeInput("feedback.md", feedback);
-
-    this.log(`Checking the base first: ${this.config.check}`);
-    this.record.gate.baseline = await this.check("baseline");
-    this.log(
-      this.record.gate.baseline ? "The base passes the check" : "The base already fails the check",
-    );
+    await this.baselineFirst();
 
     const session = { id: randomUUID(), resume: false };
     await this.runAgent(
@@ -540,6 +595,7 @@ class TicketRun {
       }),
       session,
     );
+    await this.baselineAfter();
     if (await this.stoppedByAgent()) return;
     await this.commitLeftovers();
     this.record.commits = await this.countCommits();
@@ -668,8 +724,17 @@ class TicketRun {
       return;
     }
 
-    this.log(`Checking the base first: ${this.config.check}`);
-    this.record.gate.baseline = await this.check("baseline");
+    if (conflicts.length && this.cloud) {
+      await this.stopFor(
+        {
+          kind: "Information",
+          text: `Merging \`${this.config.base}\` into ${pull.html_url} conflicts in ${conflicts.join(", ")}, and Ash's cloud sessions can't resolve conflicts yet. Please resolve them on the branch \`${this.record.branch}\`.`,
+        },
+        "build",
+      );
+      return;
+    }
+    await this.baselineFirst();
     const session = { id: randomUUID(), resume: false };
     await rm(join(this.dirs.output, "reply.md"), { force: true });
     await this.runAgent(
@@ -687,6 +752,7 @@ class TicketRun {
       }),
       session,
     );
+    await this.baselineAfter();
     if (await this.stoppedByAgent()) return;
     const left = await this.unmerged();
     if (left.length) {
@@ -912,6 +978,11 @@ class TicketRun {
       this.record.gate.mutation = "skipped";
       return "";
     }
+    if (this.cloud && !(await this.cloudReported("mutation"))) {
+      // The session runs it after a passing check, if the project has it; it didn't this time.
+      this.record.gate.mutation = "skipped";
+      return "";
+    }
     // A fix round changes little, so a run that hit the limit would only hit it again.
     if (this.record.gate.mutation === "timed-out") {
       this.log("Mutation testing hit its time limit in an earlier round, so it isn't run again");
@@ -949,6 +1020,7 @@ class TicketRun {
     minutes: number,
     env: Record<string, string> = {},
   ): Promise<ExecResult> {
+    if (this.cloud) return this.cloudCheck(label);
     const image = await this.imageFor(this.agent("build").agent);
     const name = `${names.worker(this.ticket)}-${label}`;
     await this.docker.remove(name);
@@ -987,6 +1059,10 @@ class TicketRun {
     session?: { id: string; resume: boolean },
     label: Role | "fix" = role,
   ): Promise<void> {
+    if (this.cloud) {
+      await this.cloudStep(label, prompt, role === "build" ? "builder" : "reader");
+      return;
+    }
     const { settings, agent } = this.agent(role);
     const image = await this.imageFor(agent);
     const promptFile = `prompt-${label}.md`;
@@ -1028,6 +1104,124 @@ class TicketRun {
     this.log(
       `${roleName(label)}: ${r.timedOut ? "timed out" : `finished (exit ${String(r.code)})`}${model ? `, model ${model}` : ""}`,
     );
+  }
+
+  /**
+   * Runs one step as a Claude Code cloud session: pushes the work and the
+   * step's inputs, fires the routine, and waits for the session to send its
+   * outputs back. A builder's commits come back on the work branch.
+   */
+  private async cloudStep(
+    label: AgentRecordRole,
+    prompt: string,
+    kind: "builder" | "reader" | "check",
+  ): Promise<void> {
+    const builder = kind === "builder";
+    const results = this.results;
+    if (!results) throw new Error("the cloud run wasn't set up");
+    const routine = this.config.cloud.routine ?? this.env[ROUTINE_ID_ENV];
+    const token = this.env[ROUTINE_TOKEN_ENV];
+    if (!routine) {
+      throw new Error(
+        `sandbox: claude-cloud needs cloud.routine in .ash/config.yml, or ${ROUTINE_ID_ENV}`,
+      );
+    }
+    if (!token)
+      throw new Error(`sandbox: claude-cloud needs ${ROUTINE_TOKEN_ENV}, the routine's API token`);
+    this.steps += 1;
+    const step = `${String(this.steps)}-${label.replace(/_/g, "-")}`;
+    await this.git("push", "--quiet", "--force", "origin", `HEAD:refs/heads/${this.workBranch}`);
+    const inputs: Record<string, string> = {
+      "prompt.md": prompt,
+      branch: this.workBranch,
+      base: this.record.base,
+      check: this.config.check,
+      check_minutes: String(this.config.timeouts.check_minutes),
+      mutation: this.config.mutation,
+      mutation_minutes: String(this.config.timeouts.mutation_minutes),
+    };
+    if (builder) inputs.builder = "";
+    if (kind !== "reader") inputs.run_checks = "";
+    if (this.cloudBaseline) {
+      inputs.baseline = "";
+      this.cloudBaseline = false;
+    }
+    const { readdir } = await import("node:fs/promises");
+    for (const name of await readdir(this.dirs.input)) {
+      inputs[name] = await readFile(join(this.dirs.input, name), "utf8");
+    }
+    for (const name of await readdir(this.dirs.output)) {
+      inputs[`out/${name}`] = await readFile(join(this.dirs.output, name), "utf8");
+    }
+    await results.addStep(step, inputs);
+    const startedAt = Date.now();
+    const fired = await fireRoutine(routine, token, payloadText(results.branch, step), {
+      log: this.log,
+    });
+    this.log(`${roleName(label)}: running as a cloud session ${fired.sessionUrl}`);
+    const t = this.config.timeouts;
+    const result = await waitForStep(results, step, {
+      timeoutMs: (t.agent_minutes + t.check_minutes * 2 + t.mutation_minutes + 10) * 60_000,
+      ...(this.opts.cloudPollMs !== undefined ? { everyMs: this.opts.cloudPollMs } : {}),
+    });
+    this.record.agents.push({
+      role: label,
+      provider: "claude-cloud",
+      model: null,
+      exit: result ? 0 : null,
+      seconds: Math.round((Date.now() - startedAt) / 1000),
+    });
+    if (!result) {
+      throw new Error(
+        `${roleName(label)}: the cloud session sent nothing back in time. See ${fired.sessionUrl}`,
+      );
+    }
+    for (const [name, text] of result.out) {
+      const path = join(this.dirs.output, name);
+      await mkdir(join(path, ".."), { recursive: true });
+      await writeFile(path, text);
+    }
+    for (const c of result.checks) this.cloudChecks.set(`${c.label}@${c.sha}`, c);
+    if (builder && result.head) {
+      await this.git("fetch", "--quiet", "origin", `+refs/heads/${this.workBranch}:refs/ash/work`);
+      await this.git("reset", "--quiet", "--hard", result.head);
+    }
+    this.log(`${roleName(label)}: the cloud session finished`);
+  }
+
+  private async cloudReported(label: string): Promise<boolean> {
+    return this.cloudChecks.has(`${label}@${await this.git("rev-parse", "HEAD")}`);
+  }
+
+  /**
+   * A check's result for a cloud run: what a session reported for this
+   * commit, or else a session that runs only the check.
+   */
+  private async cloudCheck(label: string): Promise<ExecResult> {
+    const sha = label === "baseline" ? this.record.base : await this.git("rev-parse", "HEAD");
+    const key = (): string => `${label}@${sha}`;
+    if (!this.cloudChecks.has(key())) {
+      if (label === "baseline") this.cloudBaseline = true;
+      await this.cloudStep(
+        `${label}-only`,
+        "There is nothing to change in this step. Don't edit any file: run the last command now.",
+        label === "baseline" ? "reader" : "check",
+      );
+    }
+    const c = this.cloudChecks.get(key());
+    if (!c) {
+      return {
+        code: 125,
+        stdout: "",
+        stderr: `The cloud session reported no result for ${label}.`,
+        timedOut: false,
+      };
+    }
+    if (this.opts.echo && c.code !== 0) {
+      const print = this.printer(label, (l) => l);
+      for (const line of c.output.split("\n").slice(-CHECK_TAIL_LINES)) print(line);
+    }
+    return { code: c.code, stdout: c.output, stderr: "", timedOut: c.timedOut };
   }
 
   private printer(
@@ -1085,7 +1279,31 @@ class TicketRun {
       check: this.config.check,
       base: `${this.config.base} (${this.record.base.slice(0, 7)})`,
       ...values,
+      // A cloud session works on its own branch; Ash moves the work to the real one.
+      ...(this.cloud && values.branch !== undefined ? { branch: this.workBranch } : {}),
     });
+  }
+
+  /** Checks the base before the agent starts. A cloud run does it at the start of the session. */
+  private async baselineFirst(): Promise<void> {
+    if (this.cloud) {
+      this.cloudBaseline = true;
+      return;
+    }
+    this.log(`Checking the base first: ${this.config.check}`);
+    this.record.gate.baseline = await this.check("baseline");
+    this.log(
+      this.record.gate.baseline ? "The base passes the check" : "The base already fails the check",
+    );
+  }
+
+  /** For a cloud run, reads the baseline the session checked before the agent started. */
+  private async baselineAfter(): Promise<void> {
+    if (!this.cloud || this.record.gate.baseline !== null) return;
+    this.record.gate.baseline = await this.check("baseline");
+    this.log(
+      this.record.gate.baseline ? "The base passes the check" : "The base already fails the check",
+    );
   }
 
   private async writeInput(name: string, text: string): Promise<void> {
