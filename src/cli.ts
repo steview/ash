@@ -3,6 +3,7 @@ import { Command } from "commander";
 import { appBotLogin } from "./github/app.js";
 import { GitHub, parseRepo, resolveToken } from "./github/client.js";
 import { DeliveryFilter, startWebhooks } from "./daemon/webhooks.js";
+import { ROUTINE_PROMPT } from "./cloud/cloud.js";
 import { connect, connectOne } from "./hosts/connect.js";
 import type { Hosts } from "./hosts/types.js";
 import { loadEpicTree, refreshEpicTree } from "./hosts/epic.js";
@@ -370,6 +371,15 @@ program
     });
     console.log(renderDoctor(report));
     if (report.findings.some((f) => f.status === "fail")) process.exitCode = 1;
+  });
+
+program
+  .command("cloud-prompt")
+  .description(
+    "Print the fixed prompt to save on the routine that runs Ash's cloud sessions (sandbox: claude-cloud)",
+  )
+  .action(() => {
+    console.log(ROUTINE_PROMPT);
   });
 
 const sandbox = program.command("sandbox").description("Work with a rehearsal sandbox");
