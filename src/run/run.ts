@@ -7,6 +7,7 @@ import type { AgentProvider } from "../agents/types.js";
 import { EXTRA_CA_FILE, hash, workerContainerfile } from "../docker/images.js";
 import { Docker, type ContainerSpec, type Mount } from "../docker/docker.js";
 import { repoPath, type GitHub } from "../github/client.js";
+import { openPullFor, pullConversation, type PullRequest } from "../github/pulls.js";
 import {
   LABELS,
   addComment,
@@ -31,11 +32,14 @@ import { KeyedMutex } from "../util/mutex.js";
 import {
   decidePhase,
   feedbackSince,
+  latest,
+  MARKERS,
   parseReview,
   parseStop,
   planComment,
   planProblems,
   renderFeedback,
+  renderPullFeedback,
   stopComment,
   type Review,
   type Stop,
@@ -66,6 +70,7 @@ export type Outcome =
   | "stopped"
   | "pr-opened"
   | "draft-pr-opened"
+  | "pr-updated"
   | "no-changes"
   | "tried"
   | "failed";
@@ -90,7 +95,7 @@ export interface AgentRunRecord {
 
 export interface RunRecord {
   ticket: string;
-  phase: "plan" | "build" | "none";
+  phase: "plan" | "build" | "respond" | "none";
   branch: string;
   base: string;
   startedAt: string;
@@ -106,11 +111,6 @@ export interface RunRecord {
   comment: string | null;
   error: string | null;
   folder: string;
-}
-
-interface PullRequest {
-  html_url: string;
-  number: number;
 }
 
 interface Dirs {
@@ -169,11 +169,19 @@ export async function runTicket(
   const configured = await configAt(execFn, mirror, join(folder, "config"), opts.base ?? "HEAD");
   const config: Config = opts.base ? { ...configured, base: opts.base } : configured;
   const comments = await listComments(gh, repo, ticket.number);
+  const inReview = issue.labels.some((l) => l.name === LABELS.review);
+  const pull = inReview ? await openPullFor(gh, repo, ticket.number) : undefined;
+  if (inReview && !pull) {
+    throw new Error(
+      `${record.ticket} is labelled ${LABELS.review} but has no open pull request on an ash/${String(ticket.number)} branch`,
+    );
+  }
   const phase = decidePhase({
     issue,
     comments,
     planReview: config.plan_review,
     skipPlan: opts.skipPlan ?? false,
+    conflicted: pull?.mergeable === false,
   });
   if (phase.kind === "refuse") {
     throw new Error(`Ash won't work on ${record.ticket}: ${phase.reason}`);
@@ -185,8 +193,12 @@ export async function runTicket(
     return record;
   }
   record.phase = phase.kind;
+  if (phase.kind === "respond" && pull) {
+    record.branch = pull.head.ref;
+    record.pullRequest = pull.html_url;
+  }
 
-  const run = new TicketRun(gh, execFn, ticket, issue, config, mirror, folder, record, opts);
+  const run = new TicketRun(gh, execFn, ticket, issue, config, mirror, folder, record, opts, pull);
   const labels = phase.kind === "plan" ? [LABELS.planning] : [LABELS.running];
   try {
     if (opts.publish) {
@@ -199,6 +211,7 @@ export async function runTicket(
     await run.setUp();
     const feedback = renderFeedback(feedbackSince(comments));
     if (phase.kind === "plan") await run.plan(feedback);
+    else if (phase.kind === "respond") await run.respond(phase.plan);
     else await run.build(phase.plan, feedback);
   } catch (err) {
     record.error = err instanceof Error ? err.message : String(err);
@@ -240,6 +253,8 @@ class TicketRun {
     folder: string,
     private readonly record: RunRecord,
     private readonly opts: RunOptions,
+    /** The open pull request, when acting on it rather than opening one. */
+    private readonly pull?: PullRequest,
   ) {
     this.docker = new Docker(execFn);
     this.log = opts.log ?? (() => undefined);
@@ -281,7 +296,7 @@ class TicketRun {
       workspace,
       this.ticket,
       this.record.branch,
-      base,
+      this.pull ? `origin/${this.pull.head.ref}` : base,
     );
     this.log(`Branch ${this.record.branch} from ${this.config.base} at ${base.slice(0, 7)}`);
 
@@ -421,6 +436,19 @@ class TicketRun {
       return;
     }
 
+    const gate = await this.gate(plan, session);
+    if (!gate) return;
+    await this.publish(plan, gate.reviews, gate.checkTail, gate.mutationTail);
+  }
+
+  /**
+   * Checks, mutation tests and reviews the branch, and has the builder fix
+   * what was found, up to the fix-round limit. Undefined if the builder stopped.
+   */
+  private async gate(
+    plan: Comment | undefined,
+    session: { id: string },
+  ): Promise<{ reviews: Review[]; checkTail: string; mutationTail: string } | undefined> {
     let reviews: Review[];
     let mutationTail = "";
     let checkTail: string;
@@ -457,7 +485,7 @@ class TicketRun {
         { id: session.id, resume: true },
         "fix",
       );
-      if (await this.stoppedByAgent()) return;
+      if (await this.stoppedByAgent()) return undefined;
       await this.commitLeftovers();
       this.record.commits = await this.countCommits();
     }
@@ -466,7 +494,173 @@ class TicketRun {
       verdict: r.verdict,
       evidence: r.evidence !== false,
     }));
-    await this.publish(plan, reviews, checkTail, mutationTail);
+    return { reviews, checkTail, mutationTail };
+  }
+
+  /**
+   * Acts on the open pull request: what people said on it since Ash's last
+   * reply, and a merge conflict with the base. Pushes to the same branch,
+   * updates the description and replies on the pull request.
+   */
+  async respond(plan: Comment | undefined): Promise<void> {
+    const pull = this.pull;
+    if (!pull) throw new Error("respond needs the open pull request");
+    if (plan) await this.writeInput("plan.md", planText(plan));
+    const conversation = await pullConversation(this.gh, this.repo, pull.number);
+    const since = latest(conversation.comments, MARKERS.prReply)?.created_at ?? pull.created_at;
+    const feedback = renderPullFeedback(conversation, since);
+    if (feedback) await this.writeInput("pr-feedback.md", feedback);
+
+    const merged = await this.execFn("git", [
+      "-C",
+      this.dirs.workspace,
+      "merge",
+      "--no-edit",
+      this.record.base,
+    ]);
+    const user = workerUser();
+    if (user.handOver) {
+      await run(this.execFn, "chown", ["-R", `${user.uid}:${user.gid}`, this.dirs.workspace]);
+    }
+    const conflicts = await this.unmerged();
+    if (merged.code !== 0 && !conflicts.length) {
+      throw new Error(`git merge of the base failed: ${(merged.stderr || merged.stdout).trim()}`);
+    }
+    if (conflicts.length)
+      this.log(`Merging ${this.config.base} conflicts in ${conflicts.join(", ")}`);
+    if (!feedback && !conflicts.length) {
+      await this.stopFor(
+        {
+          kind: "Information",
+          text: `There are no new comments on ${pull.html_url} since Ash last replied, and it has no merge conflicts, so there was nothing to do. Comment on the pull request, then add ${LABELS.go}.`,
+        },
+        "build",
+      );
+      this.record.outcome = "no-changes";
+      return;
+    }
+
+    this.log(`Checking the base first: ${this.config.check}`);
+    this.record.gate.baseline = await this.check("baseline");
+    const session = { id: randomUUID(), resume: false };
+    await rm(join(this.dirs.output, "reply.md"), { force: true });
+    await this.runAgent(
+      "build",
+      await this.prompt("respond.md", {
+        branch: this.record.branch,
+        pr: pull.html_url,
+        plan_note: plan ? " The plan a person approved is in `/ash/in/plan.md`." : "",
+        conflict_note: conflicts.length
+          ? `Ash merged \`${this.config.base}\` into the branch and it conflicts in: ${conflicts.map((f) => `\`${f}\``).join(", ")}. Resolve every conflict so both sides' intent is kept, \`git add\` the files and finish the merge with \`git commit --no-edit\`.`
+          : "",
+        feedback_note: feedback
+          ? "What people said on the pull request since Ash last replied is in `/ash/in/pr-feedback.md`."
+          : "Nobody has commented since Ash last replied.",
+      }),
+      session,
+    );
+    if (await this.stoppedByAgent()) return;
+    const left = await this.unmerged();
+    if (left.length) {
+      await this.stopFor(
+        {
+          kind: "Information",
+          text: `Ash couldn't resolve the merge conflicts with \`${this.config.base}\` in ${left.join(", ")}. Please resolve them on the branch \`${this.record.branch}\`, then add ${LABELS.go} if there is more to do.`,
+        },
+        "build",
+      );
+      return;
+    }
+    if (await exists(join(this.dirs.workspace, ".git", "MERGE_HEAD"))) {
+      await this.git("commit", "--no-edit");
+    }
+    await this.commitLeftovers();
+    this.record.commits = await this.countCommits();
+    const added = Number(await this.git("rev-list", "--count", `${pull.head.sha}..HEAD`));
+    const reply = (await this.readOutput("reply.md")).trim();
+    if (added === 0) {
+      this.log("No new commits: replying only");
+      this.record.outcome = "no-changes";
+      await this.replyOnPull(pull, reply, undefined);
+      return;
+    }
+    const gate = await this.gate(plan, session);
+    if (!gate) return;
+    this.record.reviews = gate.reviews.map((r) => ({
+      role: r.role,
+      verdict: r.verdict,
+      evidence: r.evidence !== false,
+    }));
+    if (!this.opts.publish) {
+      this.record.outcome = "tried";
+      this.log(
+        `Left ${String(added)} new commits on ${this.record.branch} in ${this.dirs.workspace}`,
+      );
+      return;
+    }
+    await this.git(
+      "push",
+      `--force-with-lease=refs/heads/${this.record.branch}:${pull.head.sha}`,
+      "origin",
+      `HEAD:refs/heads/${this.record.branch}`,
+    );
+    const summary = (await this.readOutput("summary.md")).trim();
+    await this.gh.request("PATCH", `${repoPath(this.repo)}/pulls/${String(pull.number)}`, {
+      body: prBody({
+        ticket: this.ticket,
+        summary,
+        record: this.record,
+        check: this.config.check,
+        checkTail: gate.checkTail,
+        mutationTail: gate.mutationTail,
+        planUrl: plan?.html_url,
+        reviews: gate.reviews,
+      }),
+    });
+    const approved =
+      this.record.gate.check === true && gate.reviews.every((r) => r.verdict === "approve");
+    this.record.outcome = "pr-updated";
+    await this.replyOnPull(pull, reply, approved);
+    this.log(`Updated ${pull.html_url} with ${String(added)} new commits`);
+    if (!approved) {
+      await this.stopFor(
+        {
+          kind: "Gate",
+          text: `Ash pushed its changes to ${pull.html_url}, but the quality gate was not met after ${String(this.record.fixRounds)} fix rounds. The details are in the pull request's description.`,
+        },
+        "build",
+        false,
+      );
+    }
+  }
+
+  /** Files left with merge conflicts. */
+  private async unmerged(): Promise<string[]> {
+    const out = await this.git("diff", "--name-only", "--diff-filter=U");
+    return out.split("\n").filter(Boolean);
+  }
+
+  /** Ash's reply on the pull request, which also marks what it has dealt with. */
+  private async replyOnPull(
+    pull: PullRequest,
+    reply: string,
+    approved: boolean | undefined,
+  ): Promise<void> {
+    if (!this.opts.publish) return;
+    const gateLine =
+      approved === undefined
+        ? "Ash made no code changes this time."
+        : approved
+          ? `Ash pushed new commits and the quality gate was met.${pull.draft ? " This is still a draft: mark it ready for review when you're happy." : ""}`
+          : "Ash pushed new commits, but the quality gate was not met: see the description.";
+    const body = [
+      MARKERS.prReply,
+      reply || "_The agent did not write a reply._",
+      "",
+      gateLine,
+    ].join("\n");
+    const c = await addComment(this.gh, this.repo, pull.number, body);
+    this.record.comment = c.html_url;
   }
 
   /** Pushes the branch and opens the pull request: a draft if the gate wasn't met. */

@@ -1,4 +1,5 @@
-import type { GitHub, RepoRef } from "../github/client.js";
+import { repoPath, type GitHub, type RepoRef } from "../github/client.js";
+import { getPull, isTicketBranch, type PullRequest } from "../github/pulls.js";
 import {
   LABELS,
   blockedBy,
@@ -50,6 +51,8 @@ export class Daemon {
   private readonly inFlight = new Map<number, Promise<void>>();
   /** Why a ticket was last skipped, so the reason is logged once, not every poll. */
   private readonly skipped = new Map<string, string>();
+  /** The pull request head each conflict was last tried at, by ticket. */
+  private readonly conflictTried = new Map<string, string>();
   /**
    * When each ticket's last run finished. GitHub's label search can lag a few
    * seconds behind, so a run's own label changes aren't mistaken for stale ones.
@@ -105,10 +108,14 @@ export class Daemon {
     if (!this.draining) this.startQueued();
   }
 
-  /** Claims each open ticket labelled ash:go that is ready to work. */
+  /**
+   * Claims each open ticket labelled ash:go that is ready to work, and each
+   * ticket whose open pull request has merge conflicts.
+   */
   private async claimReleased(repo: RepoRef): Promise<void> {
     const released = await issuesWithLabel(this.opts.gh, repo, LABELS.go);
     const releasedKeys = new Set(released.map((i) => ticketKey(repo, i.number)));
+    for (const key of await this.claimConflicted(repo)) releasedKeys.add(key);
     for (const issue of released) {
       const key = ticketKey(repo, issue.number);
       const reason = await this.whyNot(repo, issue);
@@ -135,7 +142,6 @@ export class Daemon {
   /** Why a released ticket can't start now, or undefined if it can. */
   private async whyNot(repo: RepoRef, issue: Issue): Promise<string | undefined> {
     if (has(issue, LABELS.epic)) return "it is an epic; release its sub-issues instead";
-    if (has(issue, LABELS.review)) return `it is labelled ${LABELS.review}`;
     const blockers = (await blockedBy(this.opts.gh, repo, issue.number)).filter(
       (b) => b.state === "open",
     );
@@ -143,6 +149,36 @@ export class Daemon {
       return `blocked by ${blockers.map((b) => `#${String(b.number)}`).join(", ")}`;
     }
     return undefined;
+  }
+
+  /**
+   * Claims tickets whose pull request can't merge because of conflicts, once
+   * per head commit, so a failed attempt isn't repeated until the branch moves.
+   * Returns the keys of every ticket queued for a conflict.
+   */
+  private async claimConflicted(repo: RepoRef): Promise<string[]> {
+    const keys: string[] = [];
+    const inReview = await issuesWithLabel(this.opts.gh, repo, LABELS.review);
+    const waiting = inReview.filter(
+      (i) => !has(i, LABELS.go) && !has(i, LABELS.needsHuman) && !has(i, LABELS.running),
+    );
+    if (!waiting.length) return keys;
+    const open = await this.opts.gh.list<PullRequest>(`${repoPath(repo)}/pulls?state=open`);
+    for (const issue of waiting) {
+      const key = ticketKey(repo, issue.number);
+      if (this.settling(key)) continue;
+      const listed = open.find((p) => isTicketBranch(p.head.ref, issue.number));
+      if (!listed) continue;
+      const pull = await getPull(this.opts.gh, repo, listed.number);
+      if (pull.mergeable !== false) continue;
+      keys.push(key);
+      if (this.conflictTried.get(key) === pull.head.sha) continue;
+      if (this.opts.store.claim(key, this.now()) !== undefined) {
+        this.conflictTried.set(key, pull.head.sha);
+        this.log(`${key}: queued: its pull request has merge conflicts`);
+      }
+    }
+    return keys;
   }
 
   /** Starts queued runs while there is room under the cap. */

@@ -10,6 +10,7 @@ import {
   feedbackSince,
   hasEvidence,
   parseReview,
+  renderPullFeedback,
   parseStop,
   planComment,
   planProblems,
@@ -90,12 +91,79 @@ describe("deciding the phase", () => {
     });
   });
 
-  it("refuses closed tickets, pull requests and tickets with a PR open", () => {
+  it("refuses closed tickets and pull requests", () => {
     const refuse = (i: Parameters<typeof decidePhase>[0]["issue"]) =>
       decidePhase({ issue: i, comments: [], planReview: true }).kind;
     expect(refuse({ state: "closed", labels: [] })).toBe("refuse");
     expect(refuse({ ...issue(), pull_request: {} })).toBe("refuse");
-    expect(refuse(issue("ash:pr-open"))).toBe("refuse");
+  });
+
+  it("acts on an open pull request when a person adds ash:go or it conflicts", () => {
+    const posted = plan();
+    const phase = (labels: string[], conflicted = false) =>
+      decidePhase({ issue: issue(...labels), comments: [posted], planReview: true, conflicted });
+    expect(phase(["ash:pr-open"]).kind).toBe("wait");
+    expect(phase(["ash:pr-open", "ash:go"])).toEqual({ kind: "respond", plan: posted });
+    expect(phase(["ash:pr-open"], true).kind).toBe("respond");
+    expect(phase(["ash:pr-open", "ash:needs-human"], true).kind).toBe("wait");
+  });
+});
+
+describe("pull request feedback", () => {
+  const since = "2026-12-19T12:00:00Z";
+  const by = { login: "steview" };
+
+  it("gathers comments, reviews and line comments since Ash last replied, oldest first", () => {
+    const text = renderPullFeedback(
+      {
+        comments: [
+          { id: 1, body: "old", created_at: "2026-12-19T11:00:00Z", html_url: "", user: by },
+          {
+            id: 2,
+            body: `${MARKERS.prReply}\nDone`,
+            created_at: "2026-12-19T12:30:00Z",
+            html_url: "",
+            user: by,
+          },
+          {
+            id: 3,
+            body: "Why a Vec here?",
+            created_at: "2026-12-19T12:20:00Z",
+            html_url: "",
+            user: by,
+          },
+        ],
+        reviews: [
+          {
+            body: "Rename it",
+            state: "CHANGES_REQUESTED",
+            submitted_at: "2026-12-19T12:10:00Z",
+            user: by,
+          },
+          { body: "", state: "COMMENTED", submitted_at: "2026-12-19T12:11:00Z", user: by },
+        ],
+        lineComments: [
+          {
+            body: "Off by one",
+            path: "src/a.rs",
+            line: 7,
+            created_at: "2026-12-19T12:15:00Z",
+            user: by,
+          },
+        ],
+      },
+      since,
+    );
+    expect(text).not.toContain("old");
+    expect(text).not.toContain("Done");
+    expect(text.indexOf("Rename it")).toBeLessThan(text.indexOf("Off by one"));
+    expect(text.indexOf("Off by one")).toBeLessThan(text.indexOf("Why a Vec"));
+    expect(text).toContain("steview asked for changes");
+    expect(text).toContain("steview on `src/a.rs:7`");
+  });
+
+  it("is empty when nothing new was said", () => {
+    expect(renderPullFeedback({ comments: [], reviews: [], lineComments: [] }, since)).toBe("");
   });
 });
 
