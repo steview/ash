@@ -63,6 +63,7 @@ program
     "run this shell command instead of a coding agent (for testing Ash)",
   )
   .option("--quiet", "don't show the agent's output as it works")
+  .option("--verbose", "show all of the check's output as it runs, not only the end when it fails")
   .action(
     async (
       ref: string,
@@ -73,6 +74,7 @@ program
         model?: string;
         script?: string;
         quiet?: boolean;
+        verbose?: boolean;
       },
     ) => {
       const { repo, number } = parseIssueRef(ref);
@@ -91,6 +93,7 @@ program
           ...(opts.base ? { base: opts.base } : {}),
           agentOverride,
           echo: !opts.quiet,
+          verbose: opts.verbose === true,
           log: (line) => {
             console.log(`ash: ${line}`);
           },

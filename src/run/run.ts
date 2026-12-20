@@ -53,8 +53,10 @@ export interface RunOptions {
   /** Build without a reviewed plan, as if the ticket were labelled ash:no-plan. */
   skipPlan?: boolean;
   log?: (line: string) => void;
-  /** Show agent and check output as it happens. */
+  /** Show agent output as it happens, and the end of a check's output when it fails. */
   echo?: boolean;
+  /** With echo, also show all of every check's output as it happens. */
+  verbose?: boolean;
   env?: NodeJS.ProcessEnv;
 }
 
@@ -609,6 +611,9 @@ class TicketRun {
     const image = await this.imageFor(this.agent("build").agent);
     const name = `${names.worker(this.ticket)}-${label}`;
     await this.docker.remove(name);
+    const logFile = join(this.dirs.logs, `${label}.log`);
+    const live = this.opts.echo === true && this.opts.verbose === true;
+    const startedAt = Date.now();
     const r = await this.docker.run(
       {
         ...this.workerSpec(image, { ...env, ASH_ROLE: label }),
@@ -616,12 +621,16 @@ class TicketRun {
         command: ["sh", "-c", command],
       },
       {
-        logFile: join(this.dirs.logs, `${label}.log`),
-        ...(this.opts.echo ? { onLine: this.printer(label, (l) => l) } : {}),
+        logFile,
+        ...(live ? { onLine: this.printer(label, (l) => l) } : {}),
         timeoutMs: minutes * 60_000,
       },
     );
     if (r.timedOut) await this.docker.remove(name);
+    if (this.opts.echo && !live && !passed(r)) {
+      const print = this.printer(label, (l) => l);
+      for (const line of checkReport(r, Date.now() - startedAt, logFile)) print(line);
+    }
     return r;
   }
 
@@ -806,6 +815,27 @@ class TicketRun {
 }
 
 const passed = (r: ExecResult): boolean => r.code === 0 && !r.timedOut;
+
+/** Lines of a check's output shown when it fails and its output wasn't shown live. */
+export const CHECK_TAIL_LINES = 30;
+
+/** What `ash run` prints when a check fails: the last lines and where the rest is. */
+export function checkReport(r: ExecResult, ms: number, logFile: string): string[] {
+  const output = (r.stdout + r.stderr).trimEnd();
+  const lines = output ? output.split("\n") : [];
+  const shown = lines.slice(-CHECK_TAIL_LINES);
+  const how = r.timedOut ? "timed out" : `exited ${String(r.code)}`;
+  return [
+    `${how} after ${duration(ms)}${lines.length > shown.length ? `; the last ${String(shown.length)} of ${String(lines.length)} lines:` : ":"}`,
+    ...(shown.length ? shown : ["(no output)"]),
+    `full output: ${logFile}`,
+  ];
+}
+
+function duration(ms: number): string {
+  const s = Math.round(ms / 1000);
+  return s < 60 ? `${String(s)}s` : `${String(Math.floor(s / 60))}m ${String(s % 60)}s`;
+}
 
 async function exists(path: string): Promise<boolean> {
   try {
