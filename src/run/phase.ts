@@ -146,6 +146,19 @@ export function feedbackSince(comments: readonly Comment[]): Comment[] {
   return comments.slice(last + 1).filter((c) => (c.body ?? "").trim());
 }
 
+/**
+ * When Ash's last word on the ticket was a stop, the question and what people
+ * answered after it, as text for the builder; otherwise "".
+ */
+export function ticketAnswers(comments: readonly Comment[]): string {
+  const answers = feedbackSince(comments);
+  if (!answers.length) return "";
+  const asked = [...comments].reverse().find(isAshComment);
+  if (!asked || !(asked.body ?? "").trimStart().startsWith(MARKERS.stop)) return "";
+  const question = (asked.body ?? "").trimStart().slice(MARKERS.stop.length).trim();
+  return `## What Ash asked (${asked.created_at})\n\n${question}\n\n## What people answered\n\n${renderFeedback(answers)}`;
+}
+
 export function renderFeedback(comments: readonly Comment[]): string {
   if (!comments.length) return "";
   return comments

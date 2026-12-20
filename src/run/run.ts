@@ -57,6 +57,7 @@ import {
   planProblems,
   renderFeedback,
   renderPullFeedback,
+  ticketAnswers,
   stopComment,
   type Review,
   type Stop,
@@ -266,7 +267,7 @@ export async function runTicket(
     await run.setUp();
     const feedback = renderFeedback(feedbackSince(comments));
     if (phase.kind === "plan") await run.plan(feedback);
-    else if (phase.kind === "respond") await run.respond(phase.plan);
+    else if (phase.kind === "respond") await run.respond(phase.plan, ticketAnswers(comments));
     else await run.build(phase.plan, feedback);
   } catch (err) {
     record.error = err instanceof Error ? err.message : String(err);
@@ -686,7 +687,7 @@ class TicketRun {
    * reply, and a merge conflict with the base. Pushes to the same branch,
    * updates the description and replies on the pull request.
    */
-  async respond(plan: Comment | undefined): Promise<void> {
+  async respond(plan: Comment | undefined, answers = ""): Promise<void> {
     const pull = this.pull;
     if (!pull) throw new Error("respond needs the open pull request");
     if (plan) await this.writeInput("plan.md", planText(plan));
@@ -694,6 +695,7 @@ class TicketRun {
     const since = latest(conversation.comments, MARKERS.prReply)?.created_at ?? pull.created_at;
     const feedback = renderPullFeedback(conversation, since);
     if (feedback) await this.writeInput("pr-feedback.md", feedback);
+    if (answers) await this.writeInput("answers.md", answers);
 
     const merged = await this.execFn("git", [
       "-C",
@@ -712,7 +714,7 @@ class TicketRun {
     }
     if (conflicts.length)
       this.log(`Merging ${this.config.base} conflicts in ${conflicts.join(", ")}`);
-    if (!feedback && !conflicts.length) {
+    if (!feedback && !answers && !conflicts.length) {
       await this.stopFor(
         {
           kind: "Information",
@@ -749,6 +751,9 @@ class TicketRun {
         feedback_note: feedback
           ? "What people said on the pull request since Ash last replied is in `/ash/in/pr-feedback.md`."
           : "Nobody has commented since Ash last replied.",
+        answers_note: answers
+          ? "Ash stopped earlier to ask a question on the ticket. The question and what people answered are in `/ash/in/answers.md`: follow the answer."
+          : "",
       }),
       session,
     );
