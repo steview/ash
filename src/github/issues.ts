@@ -30,7 +30,7 @@ export const LABEL_DEFINITIONS: readonly { name: string; color: string; descript
   {
     name: LABELS.go,
     color: "0e8a16",
-    description: "Start, approve the plan, or carry on after an answer",
+    description: "Start, approve the plan, carry on after an answer, or act on PR comments",
   },
   { name: LABELS.noPlan, color: "c2e0c6", description: "Small, fully specified: skip plan review" },
   {

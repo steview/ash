@@ -80,6 +80,8 @@ class FakeGitHub {
   >();
   blockers = new Map<number, number[]>();
   openPrBranches = new Set<string>();
+  /** Branches whose pull request has merge conflicts, with the head commit. */
+  conflicted = new Map<string, string>();
   parent = new Map<number, number>();
   calls: string[] = [];
 
@@ -115,6 +117,8 @@ class FakeGitHub {
       const branch = decodeURIComponent(pulls[1]).split(":")[1] ?? "";
       return (this.openPrBranches.has(branch) ? [{}] : []) as T;
     }
+    const pull = /\/pulls\/(\d+)$/.exec(path);
+    if (pull?.[1]) return this.pull(Number(pull[1])) as T;
     const parent = /\/issues\/(\d+)\/parent$/.exec(path);
     if (parent?.[1]) {
       const p = this.parent.get(Number(parent[1]));
@@ -129,9 +133,23 @@ class FakeGitHub {
     throw new Error(`unexpected GET ${path}`);
   }
 
+  /** Pull requests are numbered 100 + the ticket's number. */
+  private pull(n: number) {
+    const branch = [...this.openPrBranches].find((b) => b.startsWith(`ash/${String(n - 100)}-`));
+    if (!branch) throw new Error(`no pull ${String(n)}`);
+    const sha = this.conflicted.get(branch);
+    return { number: n, head: { ref: branch, sha: sha ?? "abc" }, mergeable: sha === undefined };
+  }
+
   async list<T>(path: string): Promise<T[]> {
     await Promise.resolve();
     this.calls.push(`LIST ${path}`);
+    if (path.endsWith("/pulls?state=open")) {
+      return [...this.openPrBranches].map((b) => {
+        const n = Number(/^ash\/(\d+)/.exec(b)?.[1]);
+        return { number: 100 + n, head: { ref: b, sha: "x" } };
+      }) as T[];
+    }
     const byLabel = /\/issues\?state=(open|closed)&labels=([^&]+)/.exec(path);
     if (byLabel?.[1] && byLabel[2]) {
       const label = decodeURIComponent(byLabel[2]);
@@ -231,14 +249,12 @@ describe("control plane", () => {
     expect(started).toEqual([2, 1]);
   });
 
-  it("doesn't start blocked tickets, epics or tickets with a PR open, and says why once", async () => {
+  it("doesn't start blocked tickets or epics, and says why once", async () => {
     const { gh, daemon, started, lines } = setup(3);
     gh.add(1, []);
     gh.add(2, ["ash:go"]);
     gh.blockers.set(2, [1]);
     gh.add(3, ["ash:go", "ash:epic"]);
-    gh.add(4, ["ash:go", "ash:pr-open"]);
-    gh.openPrBranches.add("ash/4-ticket-4");
     await daemon.poll();
     await daemon.poll();
     expect(started).toEqual([]);
@@ -249,6 +265,40 @@ describe("control plane", () => {
     if (blocker) blocker.state = "closed";
     await daemon.poll();
     expect(started).toEqual([2]);
+  });
+
+  it("acts on an open pull request when a person adds ash:go", async () => {
+    const { gh, daemon, started } = setup(2);
+    gh.add(4, ["ash:pr-open"]);
+    gh.openPrBranches.add("ash/4-ticket-4");
+    await daemon.poll();
+    expect(started).toEqual([]);
+    gh.setLabels(4, ["ash:pr-open", "ash:go"]);
+    await daemon.poll();
+    expect(started).toEqual([4]);
+  });
+
+  it("takes on a pull request's merge conflict once for each head commit", async () => {
+    const { gh, daemon, started, finishers, settle, lines } = setup(2);
+    gh.add(6, ["ash:pr-open"]);
+    gh.add(7, ["ash:pr-open", "ash:needs-human"]);
+    gh.openPrBranches.add("ash/6-ticket-6");
+    gh.openPrBranches.add("ash/7-ticket-7");
+    gh.conflicted.set("ash/6-ticket-6", "head1");
+    gh.conflicted.set("ash/7-ticket-7", "head1");
+    await daemon.poll();
+    expect(started).toEqual([6]);
+    expect(lines).toContain("o/r#6: queued: its pull request has merge conflicts");
+    finishers.get(6)?.({});
+    await settle();
+    // Still conflicted at the same head: not tried again, even after settling.
+    await daemon.poll();
+    expect(started).toEqual([6]);
+    // The branch moved and still conflicts: try again (after the settling window).
+    gh.conflicted.set("ash/6-ticket-6", "head2");
+    (daemon as unknown as { finishedAt: Map<string, number> }).finishedAt.clear();
+    await daemon.poll();
+    expect(started).toEqual([6, 6]);
   });
 
   it("drops a queued ticket when a person removes ash:go", async () => {

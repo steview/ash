@@ -13,6 +13,8 @@ export const MARKERS = {
   /** Ash stopped while building. */
   stop: "<!-- ash:stop -->",
   note: "<!-- ash:note -->",
+  /** Ash's answer on a pull request, after acting on what people said there. */
+  prReply: "<!-- ash:pr-reply -->",
 } as const;
 
 const ASH_MARKER = /^\s*<!-- ash:[a-z-]+ -->/;
@@ -22,6 +24,8 @@ export const isAshComment = (c: Comment): boolean => ASH_MARKER.test(c.body ?? "
 export type Phase =
   | { kind: "plan" }
   | { kind: "build"; plan: Comment | undefined }
+  /** Act on the open pull request: people's comments since Ash's last reply, or a merge conflict. */
+  | { kind: "respond"; plan: Comment | undefined }
   | { kind: "wait"; reason: string }
   | { kind: "refuse"; reason: string };
 
@@ -32,6 +36,8 @@ export interface PhaseInput {
   planReview: boolean;
   /** The person running Ash by hand asked to skip the plan. */
   skipPlan?: boolean;
+  /** The ticket's open pull request has merge conflicts. */
+  conflicted?: boolean;
 }
 
 const has = (issue: PhaseInput["issue"], label: string): boolean =>
@@ -50,9 +56,6 @@ export function decidePhase(input: PhaseInput): Phase {
   const { issue, comments } = input;
   if (issue.pull_request) return { kind: "refuse", reason: "it is a pull request" };
   if (issue.state !== "open") return { kind: "refuse", reason: "it is closed" };
-  if (has(issue, LABELS.review)) {
-    return { kind: "refuse", reason: `it is labelled ${LABELS.review}: a pull request is open` };
-  }
   const go = has(issue, LABELS.go);
   if (has(issue, LABELS.needsHuman) && !go) {
     return {
@@ -61,6 +64,13 @@ export function decidePhase(input: PhaseInput): Phase {
     };
   }
   const plan = latest(comments, MARKERS.plan);
+  if (has(issue, LABELS.review)) {
+    if (go || input.conflicted) return { kind: "respond", plan };
+    return {
+      kind: "wait",
+      reason: `a pull request is open: comment on it, then add ${LABELS.go} for Ash to act on the comments`,
+    };
+  }
   const needsPlan = input.planReview && !input.skipPlan && !has(issue, LABELS.noPlan);
   if (!needsPlan) return { kind: "build", plan };
   if (!plan) return { kind: "plan" };
@@ -74,6 +84,57 @@ export function decidePhase(input: PhaseInput): Phase {
     };
   }
   return { kind: "build", plan };
+}
+
+/** What people said on a pull request since a time, as text for the builder. */
+export function renderPullFeedback(
+  conversation: {
+    comments: readonly Comment[];
+    reviews: readonly {
+      body: string | null;
+      state: string;
+      submitted_at?: string | null;
+      user: { login: string } | null;
+    }[];
+    lineComments: readonly {
+      body: string;
+      path: string;
+      line?: number | null;
+      original_line?: number | null;
+      created_at: string;
+      user: { login: string } | null;
+    }[];
+  },
+  since: string,
+): string {
+  const who = (u: { login: string } | null): string => u?.login ?? "someone";
+  const items: { at: string; text: string }[] = [];
+  for (const c of conversation.comments) {
+    if (c.created_at <= since || isAshComment(c) || !(c.body ?? "").trim()) continue;
+    items.push({
+      at: c.created_at,
+      text: `### ${who(c.user)} commented\n\n${(c.body ?? "").trim()}`,
+    });
+  }
+  for (const r of conversation.reviews) {
+    const at = r.submitted_at ?? "";
+    if (at <= since || !(r.body ?? "").trim()) continue;
+    const verb = r.state === "CHANGES_REQUESTED" ? "asked for changes" : "reviewed";
+    items.push({ at, text: `### ${who(r.user)} ${verb}\n\n${(r.body ?? "").trim()}` });
+  }
+  for (const c of conversation.lineComments) {
+    if (c.created_at <= since || !c.body.trim()) continue;
+    const line = c.line ?? c.original_line;
+    const where = line ? `${c.path}:${String(line)}` : c.path;
+    items.push({
+      at: c.created_at,
+      text: `### ${who(c.user)} on \`${where}\`\n\n${c.body.trim()}`,
+    });
+  }
+  return items
+    .sort((a, b) => a.at.localeCompare(b.at))
+    .map((i) => i.text)
+    .join("\n\n");
 }
 
 /** What people wrote since Ash's last comment, oldest first. */

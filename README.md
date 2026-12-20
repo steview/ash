@@ -36,6 +36,8 @@ Ash finds a GitHub token in `GITHUB_TOKEN`, then `GH_TOKEN`, then `gh auth token
 6. **Fix.** If the check fails or a reviewer asks for changes, the builder carries on in the same session and fixes it, up to `review.max_fix_rounds` times (default 2).
 7. **Pull request.** Ash pushes the branch and opens a pull request with the summary, the plan, the gate results and both reviews, and labels the ticket `ash:pr-open`. If the gate still isn't met, the pull request is a draft and the ticket is labelled `ash:needs-human`.
 
+8. **After the pull request opens.** Comment on the pull request as you would for a person: general comments, a review, or comments on lines. Then add `ash:go` to the ticket. Ash merges the base into the branch, the builder works through the comments since Ash's last reply, and the change goes through the gate again. Ash pushes the new commits to the same branch, updates the description and replies on the pull request, taking each comment in turn. If the pull request has merge conflicts, `ash serve` does the same by itself, once for each head commit, so a failed attempt isn't repeated until the branch moves.
+
 Any agent can stop instead of guessing by writing `/ash/out/stop.md` starting with `Decision:`, `Information:` or `Access:`. Ash posts the question on the ticket and labels it `ash:needs-human`; a person answers and adds `ash:go`. Each role can use its own agent and model through `roles` in `.ash/config.yml`, and the output shows what each agent is doing.
 
 A project's `.ash/` folder holds `Containerfile`, `check`, and optionally `services.yml` and `config.yml`, which only lists what differs from the defaults. See [steview/ash-sandbox](https://github.com/steview/ash-sandbox/tree/main/.ash) for an example.
@@ -46,7 +48,7 @@ Claude Code signs in with `CLAUDE_CODE_OAUTH_TOKEN` (from `claude setup-token`, 
 
 `ash serve` runs the workflow without anyone typing `ash run`. Every 30 seconds it reads GitHub and:
 
-- **Claims** each open ticket labelled `ash:go` that isn't blocked, an epic, or already in review. A claim is a row in a local SQLite database (`~/.ash/ash.db`) that allows one active run per ticket, so a ticket can never run twice at once.
+- **Claims** each open ticket labelled `ash:go` that isn't blocked or an epic, and each ticket whose pull request has merge conflicts. A claim is a row in a local SQLite database (`~/.ash/ash.db`) that allows one active run per ticket, so a ticket can never run twice at once.
 - **Starts** claimed tickets oldest first, never more than `--max-runs` at once (default 2). Each run moves the ticket on by one phase, as `ash run` does.
 - **Records** every run in a ledger from real clocks and outcomes. `ash ledger` prints it.
 - **Tidies** labels that no longer match what is happening: a "working" label with no run, "PR open" when the pull request was closed, and Ash's labels on closed tickets. A ticket whose run failed loses `ash:go`, so it isn't retried in a loop.
