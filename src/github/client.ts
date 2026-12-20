@@ -16,16 +16,18 @@ export class GitHubError extends Error {
 /** A small GitHub REST client. Only the calls Ash needs, with no hidden retries. */
 export class GitHub {
   constructor(
-    private readonly token: string,
+    /** A token, or a function that returns the current one, such as a GitHub App's. */
+    private readonly token: string | (() => Promise<string>),
     private readonly baseUrl = "https://api.github.com",
   ) {}
 
   async request<T>(method: string, path: string, body?: unknown): Promise<T> {
+    const token = typeof this.token === "string" ? this.token : await this.token();
     const res = await fetch(`${this.baseUrl}${path}`, {
       method,
       headers: {
         accept: "application/vnd.github+json",
-        authorization: `Bearer ${this.token}`,
+        authorization: `Bearer ${token}`,
         "x-github-api-version": "2022-11-28",
         "user-agent": "ash",
         ...(body === undefined ? {} : { "content-type": "application/json" }),
