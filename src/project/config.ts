@@ -62,6 +62,8 @@ export const ConfigSchema = z
      * with ASH_BASE set to the base commit. Runs only if the file exists.
      */
     mutation: z.string().min(1).default(".ash/mutate"),
+    /** The container runtime: Docker (also OrbStack, Docker Desktop, Colima) or Podman. */
+    sandbox: z.enum(["docker", "podman"]).default("docker"),
     /** The command that says whether the project is healthy, run from the repo root. */
     check: z.string().min(1).default(".ash/check"),
     /** The stack image definition, relative to the repo root. */

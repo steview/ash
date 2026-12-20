@@ -13,7 +13,7 @@ import {
 import { agentFor } from "../agents/index.js";
 import type { AgentProvider } from "../agents/types.js";
 import { EXTRA_CA_FILE, hash, workerContainerfile } from "../docker/images.js";
-import { Docker, type ContainerSpec, type Mount } from "../docker/docker.js";
+import { Docker, runtimeFor, type ContainerSpec, type Mount } from "../docker/docker.js";
 import { repoPath, type GitHub } from "../github/client.js";
 import { openPullFor, pullConversation, type PullRequest } from "../github/pulls.js";
 import {
@@ -287,7 +287,7 @@ class TicketRun {
     /** The open pull request, when acting on it rather than opening one. */
     private readonly pull?: PullRequest,
   ) {
-    this.docker = new Docker(execFn);
+    this.docker = new Docker(execFn, runtimeFor(config.sandbox));
     this.log = opts.log ?? (() => undefined);
     this.env = opts.env ?? process.env;
     this.dirs = {
@@ -392,7 +392,7 @@ class TicketRun {
     await this.docker.start({
       name,
       image: PROXY_IMAGE,
-      network: "bridge",
+      network: this.docker.runtime.outboundNetwork,
       env: {
         ASH_EGRESS_ALLOW: allow.join(","),
         ASH_EGRESS_MODE: this.config.egress.mode,

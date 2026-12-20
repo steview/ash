@@ -29,15 +29,61 @@ export interface ContainerSpec {
   readonly command?: readonly string[];
 }
 
+/** The container runtimes Ash can drive through their Docker-compatible command lines. */
+export type RuntimeName = "docker" | "podman";
+
+/** What differs between runtimes. */
+export interface Runtime {
+  readonly name: RuntimeName;
+  readonly bin: string;
+  /** The network with a route out, for the egress proxy. */
+  readonly outboundNetwork: string;
+  /** Extra arguments for every container Ash runs. */
+  readonly runArgs: readonly string[];
+  /** A Go template for `version --format` that prints the engine's version. */
+  readonly versionFormat: string;
+}
+
 /**
- * The Docker sandbox, through the `docker` command line. It works the same with
- * Docker Desktop, OrbStack, Colima and Podman's Docker-compatible CLI.
+ * The runtime's settings. Rootless Podman maps container users to other host
+ * ids, so it keeps the host user's id inside the container instead: files the
+ * worker writes in bind-mounted folders then belong to the person running Ash.
+ */
+export function runtimeFor(
+  name: RuntimeName,
+  rootless = (process.getuid?.() ?? 1000) !== 0,
+): Runtime {
+  if (name === "podman") {
+    return {
+      name,
+      bin: "podman",
+      outboundNetwork: "podman",
+      runArgs: rootless ? ["--userns=keep-id"] : [],
+      versionFormat: "{{.Client.Version}}",
+    };
+  }
+  return {
+    name,
+    bin: "docker",
+    outboundNetwork: "bridge",
+    runArgs: [],
+    versionFormat: "{{.Server.Version}}",
+  };
+}
+
+/**
+ * The container sandbox, through the `docker` command line or one compatible
+ * with it. Docker Desktop, OrbStack and Colima use Docker's; Podman uses its own.
  */
 export class Docker {
+  private readonly bin: string;
+
   constructor(
     private readonly execFn: Exec,
-    private readonly bin = "docker",
-  ) {}
+    readonly runtime: Runtime = runtimeFor("docker"),
+  ) {
+    this.bin = runtime.bin;
+  }
 
   private docker(args: readonly string[], opts?: ExecOptions): Promise<string> {
     return run(this.execFn, this.bin, args, opts);
@@ -128,7 +174,14 @@ export class Docker {
 
   /** Starts a container in the background. */
   async start(spec: ContainerSpec): Promise<void> {
-    await this.docker(["run", "--detach", "--label", "ash=run", ...containerArgs(spec)]);
+    await this.docker([
+      "run",
+      "--detach",
+      "--label",
+      "ash=run",
+      ...this.runtime.runArgs,
+      ...containerArgs(spec),
+    ]);
   }
 
   /** Runs a container to completion and returns how it ended. */
@@ -150,7 +203,7 @@ export class Docker {
     try {
       const r = await this.execFn(
         this.bin,
-        ["run", "--rm", "--label", "ash=run", ...containerArgs(spec)],
+        ["run", "--rm", "--label", "ash=run", ...this.runtime.runArgs, ...containerArgs(spec)],
         rest,
       );
       return { ...r, timedOut: state.timedOut || r.timedOut };

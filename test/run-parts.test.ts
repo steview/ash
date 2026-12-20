@@ -334,3 +334,38 @@ describe("container timeouts", () => {
     expect(calls.some((c) => c.join(" ") === "docker rm --force --volumes slow")).toBe(true);
   });
 });
+
+describe("container runtimes", () => {
+  it("drives Podman like Docker, keeping the host user's id when rootless", async () => {
+    const { runtimeFor, Docker } = await import("../src/docker/docker.js");
+    expect(runtimeFor("docker")).toMatchObject({
+      bin: "docker",
+      outboundNetwork: "bridge",
+      runArgs: [],
+    });
+    expect(runtimeFor("podman", true)).toMatchObject({
+      bin: "podman",
+      outboundNetwork: "podman",
+      runArgs: ["--userns=keep-id"],
+    });
+    expect(runtimeFor("podman", false).runArgs).toEqual([]);
+    const calls: string[][] = [];
+    const podman = new Docker(
+      async (cmd, args) => {
+        await Promise.resolve();
+        calls.push([cmd, ...args]);
+        return { code: 0, stdout: "", stderr: "", timedOut: false };
+      },
+      runtimeFor("podman", true),
+    );
+    await podman.start({ name: "n", image: "i" });
+    expect(calls[0]?.slice(0, 6)).toEqual([
+      "podman",
+      "run",
+      "--detach",
+      "--label",
+      "ash=run",
+      "--userns=keep-id",
+    ]);
+  });
+});

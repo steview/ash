@@ -110,9 +110,9 @@ describe("ash doctor", () => {
       report.findings.filter((f) => f.status === s).map((f) => f.what);
     expect(byStatus("fail")).toEqual([
       "Node 20.11.1 is too old",
-      "Docker isn't reachable",
       "o/r: the token can't push",
       ".ash/check isn't executable",
+      "Docker isn't reachable",
       "No Claude Code credentials",
     ]);
     expect(byStatus("warn")).toEqual([
