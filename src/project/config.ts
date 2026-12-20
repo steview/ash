@@ -62,6 +62,22 @@ export const ConfigSchema = z
      * with ASH_BASE set to the base commit. Runs only if the file exists.
      */
     mutation: z.string().min(1).default(".ash/mutate"),
+    /**
+     * Where to tell people when a run ends, besides GitHub. Each target names
+     * the environment variable that holds its URL, because webhook URLs are secrets.
+     */
+    notify: z
+      .array(
+        z
+          .object({
+            type: z.enum(["slack", "webhook"]),
+            url_env: z.string().regex(/^[A-Z_][A-Z0-9_]*$/),
+            /** Which outcomes to send. Empty means all of them. */
+            on: z.array(z.string()).default([]),
+          })
+          .strict(),
+      )
+      .default([]),
     /** The container runtime: Docker (also OrbStack, Docker Desktop, Colima) or Podman. */
     sandbox: z.enum(["docker", "podman"]).default("docker"),
     /** The command that says whether the project is healthy, run from the repo root. */

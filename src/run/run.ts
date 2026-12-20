@@ -38,6 +38,7 @@ import {
 import { loadServices, workerEnvFromServices, type Service } from "../project/services.js";
 import { run, type Exec, type ExecResult } from "../util/exec.js";
 import { KeyedMutex } from "../util/mutex.js";
+import { notifyRun } from "../notify/notify.js";
 import {
   decidePhase,
   feedbackSince,
@@ -257,6 +258,22 @@ export async function runTicket(
     record.endedAt = new Date().toISOString();
     await mkdir(folder, { recursive: true });
     await writeFile(join(folder, "run.json"), `${JSON.stringify(record, null, 2)}\n`);
+    if (opts.publish) {
+      const lines = await notifyRun(
+        config,
+        {
+          ticket: record.ticket,
+          title: issue.title,
+          outcome: record.outcome,
+          pullRequest: record.pullRequest,
+          comment: record.comment,
+          error: record.error,
+          stop: record.stop,
+        },
+        opts.env ?? process.env,
+      );
+      for (const line of lines) log(line);
+    }
   }
   return record;
 }
