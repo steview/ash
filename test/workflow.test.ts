@@ -8,6 +8,7 @@ import {
   MARKERS,
   decidePhase,
   feedbackSince,
+  hasEvidence,
   parseReview,
   parseStop,
   planComment,
@@ -150,8 +151,22 @@ describe("reviews", () => {
       role: "code_review",
       verdict: "approve",
       text: "Looks good",
+      evidence: false,
     });
     expect(parseReview("r", "**VERDICT:** Changes\n- fix x").verdict).toBe("changes");
+  });
+
+  it("finds evidence only in an Evidence section that points at code", () => {
+    const good =
+      "## Findings\nNone.\n\n## Evidence\n- AC 1: src/parse.ts:42, test `parses_empty`\n";
+    expect(hasEvidence(good)).toBe(true);
+    expect(hasEvidence("**Evidence**\n- lib.rs:7 covered by it_works")).toBe(true);
+    expect(hasEvidence("## Findings\n- src/parse.ts:42 is wrong\n## Evidence\nLooks fine")).toBe(
+      false,
+    );
+    expect(hasEvidence("## Evidence\nRan the tests at 12:30, all good")).toBe(false);
+    expect(hasEvidence("Looks good, see src/a.ts:1")).toBe(false);
+    expect(parseReview("r", `VERDICT: approve\n${good}`).evidence).toBe(true);
   });
 
   it("counts a missing or unclear verdict as asking for changes", () => {
@@ -180,6 +195,14 @@ describe("roles", () => {
     expect(agentSettings(c, "plan")).toMatchObject({ provider: "claude-code", model: "opus" });
     expect(agentSettings(c, "build")).toMatchObject({ provider: "claude-code", model: "sonnet" });
     expect(agentSettings(c, "code_review")).toMatchObject({ provider: "script", script: "true" });
+  });
+
+  it("gives Claude Code reviewers the strongest model unless their role names one", () => {
+    const c = parseConfig("agent:\n  model: sonnet\nroles:\n  code_review: { model: haiku }\n");
+    expect(agentSettings(c, "correctness_review").model).toBe("opus");
+    expect(agentSettings(c, "code_review").model).toBe("haiku");
+    expect(agentSettings(c, "build").model).toBe("sonnet");
+    expect(agentSettings(parseConfig(""), "code_review").model).toBe("opus");
   });
 });
 

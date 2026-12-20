@@ -6,9 +6,17 @@ You are a reviewer: do not change, commit or delete anything. Ash throws away an
 
 Your only question is whether the change does what the ticket asks, correctly:
 
-- Go through the ticket line by line, including every acceptance criterion. Is each one met? Point to the code and the test that show it.
+- Go through the ticket line by line, including every acceptance criterion. For each one, find the code that meets it and the test that proves it. A criterion with no test that would fail without it is not met.
 - Is anything asked for missing, or anything done that wasn't asked for?
-- Does the behaviour hold at the edges: empty input, limits, errors, concurrency where it matters?
-- Run the project's check, `{{check}}`, and any test that helps you decide. Running things is fine; changing them is not.
+- Does the behaviour hold at the edges: empty input, limits, errors, concurrency where it matters? Try the ones the tests don't cover.
+- Run the project's check, `{{check}}`, and any test or command that helps you decide. Running things is fine; changing them is not.
 
-Write `/ash/out/review-correctness_review.md`. Its first line is exactly `VERDICT: approve` or `VERDICT: changes`. Approve only when every part of the ticket is met. Then list each gap with what the ticket says, what the code does, and what to change, most important first.
+Don't approve out of politeness. If a criterion is only partly met, or met without a test, ask for changes.
+
+Write `/ash/out/review-correctness_review.md` in this shape:
+
+1. The first line is exactly `VERDICT: approve` or `VERDICT: changes`. Approve only when every part of the ticket is met.
+2. `## Findings`: each gap with what the ticket says, what the code does and what to change, most important first. Write "None." if there are none.
+3. `## Evidence`: one line for each acceptance criterion, giving the criterion, the file and line of the code that meets it (as `path/to/file:42`) and the name of the test that proves it. Then say what you ran and what it printed.
+
+Ash doesn't accept an approval without an Evidence section that points at code.
