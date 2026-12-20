@@ -17,6 +17,7 @@ pnpm ash sandbox reset sandbox/pantry/scenario.yml --yes
 pnpm ash run owner/repo#30              # move a ticket on: post a plan, or build it and open a PR
 pnpm ash run owner/repo#30 --no-plan    # build straight away, without a reviewed plan
 pnpm ash run owner/repo#30 --no-pr      # don't write to GitHub: print the plan, or keep the branch here
+pnpm ash run owner/repo#30 --verbose    # show all check output live, not only the end when it fails
 pnpm ash serve --repo owner/repo        # the control plane: start tickets labelled ash:go
 pnpm ash ledger                         # every run the control plane has recorded
 ```
