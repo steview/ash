@@ -15,6 +15,7 @@ import {
   planComment,
   planProblems,
   stopComment,
+  ticketAnswers,
 } from "../src/run/phase.js";
 import { findings, planText } from "../src/run/run.js";
 import { exec } from "../src/util/exec.js";
@@ -328,5 +329,25 @@ describe("exec", () => {
       onLine: (l) => lines.push(l),
     });
     expect(lines).toEqual(["a", "bc", "d"]);
+  });
+});
+
+describe("answers on the ticket", () => {
+  it("gives the question and the answers after Ash stopped", () => {
+    const text = ticketAnswers([
+      comment(`${MARKERS.plan}\nThe plan`, "ash-bot"),
+      comment(`${MARKERS.stop}\n### Ash needs a decision\n\nRound or reject?`, "ash-bot"),
+      comment("Reject with a 422."),
+    ]);
+    expect(text).toContain("Round or reject?");
+    expect(text).toContain("Reject with a 422.");
+    expect(text).not.toContain(MARKERS.stop);
+  });
+
+  it("gives nothing when nobody answered, or Ash's last word wasn't a stop", () => {
+    expect(ticketAnswers([comment(`${MARKERS.stop}\nRound or reject?`, "ash-bot")])).toBe("");
+    expect(
+      ticketAnswers([comment(`${MARKERS.plan}\nThe plan`, "ash-bot"), comment("Looks good")]),
+    ).toBe("");
   });
 });

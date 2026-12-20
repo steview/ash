@@ -199,6 +199,7 @@ describe("prompt and pull request text", () => {
       output: "review-code_review.md",
       pr: "https://x/pull/1",
       conflict_note: "",
+      answers_note: "",
     };
     for (const name of [
       "plan",

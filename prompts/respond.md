@@ -6,6 +6,8 @@ You are carrying on with a ticket whose pull request is open: {{pr}}. The code i
 
 {{feedback_note}}
 
+{{answers_note}}
+
 You are inside a disposable container. You cannot reach GitHub and must not try: Ash pushes your commits and posts your reply.
 
 ## How to work
