@@ -1,0 +1,140 @@
+import { chmod, mkdir, mkdtemp, readFile, stat, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { describe, expect, it } from "vitest";
+import type { GitHub } from "../src/github/client.js";
+import { LABEL_DEFINITIONS } from "../src/github/issues.js";
+import { doctor, renderDoctor } from "../src/project/doctor.js";
+import { detectStacks, initProject } from "../src/project/init.js";
+import type { Exec } from "../src/util/exec.js";
+
+const temp = (): Promise<string> => mkdtemp(join(tmpdir(), "ash-init-"));
+
+describe("ash init", () => {
+  it("recognises stacks by their root files, in a fixed order", () => {
+    expect(detectStacks(new Set(["go.mod"])).map((s) => s.name)).toEqual(["Go"]);
+    expect(detectStacks(new Set(["Cargo.toml", "package.json"])).map((s) => s.name)).toEqual([
+      "Node",
+      "Rust",
+    ]);
+    expect(detectStacks(new Set(["README.md"]))).toEqual([]);
+  });
+
+  it("writes an executable check that suits the package manager, and keeps existing files", async () => {
+    const dir = await temp();
+    const files = new Set(["package.json", "pnpm-lock.yaml"]);
+    const first = await initProject(dir, files);
+    expect(first).toMatchObject({
+      stack: "Node",
+      written: [".ash/Containerfile", ".ash/check", ".ash/config.yml"],
+    });
+    const check = join(dir, ".ash", "check");
+    expect(await readFile(check, "utf8")).toContain("pnpm test");
+    expect((await stat(check)).mode & 0o111).not.toBe(0);
+    await writeFile(check, "#!/bin/sh\nmake test\n");
+    const second = await initProject(dir, files);
+    expect(second.written).toEqual([]);
+    expect(second.kept).toContain(".ash/check");
+    expect(await readFile(check, "utf8")).toContain("make test");
+  });
+
+  it("leaves a placeholder check that fails when it can't tell the stack", async () => {
+    const dir = await temp();
+    expect((await initProject(dir, new Set())).stack).toBe("unknown");
+    expect(await readFile(join(dir, ".ash", "check"), "utf8")).toContain("exit 1");
+  });
+});
+
+describe("ash doctor", () => {
+  const exec =
+    (docker: boolean): Exec =>
+    async (cmd) => {
+      await Promise.resolve();
+      if (cmd === "git")
+        return { code: 0, stdout: "git version 2.47.0\n", stderr: "", timedOut: false };
+      return docker
+        ? { code: 0, stdout: "28.0.1\n", stderr: "", timedOut: false }
+        : { code: 1, stdout: "", stderr: "Cannot connect", timedOut: false };
+    };
+  const gh = (labels: string[], push = true) =>
+    ({
+      get: async (path: string) => {
+        await Promise.resolve();
+        return path === "/user"
+          ? { login: "someone" }
+          : { permissions: { push }, has_issues: true };
+      },
+      list: async () => {
+        await Promise.resolve();
+        return labels.map((name) => ({ name }));
+      },
+    }) as unknown as GitHub;
+  const allLabels = LABEL_DEFINITIONS.map((l) => l.name);
+  const repo = { owner: "o", name: "r" };
+
+  async function project(): Promise<string> {
+    const dir = await temp();
+    await initProject(dir, new Set(["go.mod"]));
+    return dir;
+  }
+
+  it("passes a ready machine and project, and prints every setting", async () => {
+    const report = await doctor({
+      exec: exec(true),
+      env: { CLAUDE_CODE_OAUTH_TOKEN: "sk-secret-value" },
+      nodeVersion: "22.13.0",
+      dir: await project(),
+      gh: gh(allLabels),
+      repo,
+    });
+    expect(report.findings.filter((f) => f.status !== "ok")).toEqual([]);
+    const text = renderDoctor(report);
+    expect(text).toContain("✓ Docker 28.0.1 is running");
+    expect(text).toContain("CLAUDE_CODE_OAUTH_TOKEN");
+    expect(text).not.toContain("sk-secret-value");
+    expect(text).toContain("max_fix_rounds: 2");
+  });
+
+  it("says what is wrong and how to fix it", async () => {
+    const dir = await project();
+    await chmod(join(dir, ".ash", "check"), 0o644);
+    const report = await doctor({
+      exec: exec(false),
+      env: {},
+      nodeVersion: "20.11.1",
+      dir,
+      gh: gh(allLabels.slice(1), false),
+      repo,
+    });
+    const byStatus = (s: string) =>
+      report.findings.filter((f) => f.status === s).map((f) => f.what);
+    expect(byStatus("fail")).toEqual([
+      "Node 20.11.1 is too old",
+      "Docker isn't reachable",
+      "o/r: the token can't push",
+      ".ash/check isn't executable",
+      "No Claude Code credentials",
+    ]);
+    expect(byStatus("warn")).toEqual([
+      `o/r: 1 of Ash's labels are missing (${allLabels[0] ?? ""})`,
+    ]);
+    expect(renderDoctor(report)).toContain("fix: run `chmod +x .ash/check` and commit it");
+  });
+
+  it("points at ash init when the project has no .ash folder", async () => {
+    const dir = await temp();
+    await mkdir(join(dir, "src"));
+    const report = await doctor({
+      exec: exec(true),
+      env: { ANTHROPIC_API_KEY: "k" },
+      nodeVersion: "24.0.0",
+      dir,
+      gh: new Error("No GitHub token"),
+    });
+    expect(report.findings.map((f) => [f.status, f.fix])).toContainEqual([
+      "fail",
+      "run `ash init` in the project's checkout",
+    ]);
+    expect(report.config).toBeUndefined();
+  });
+});
