@@ -196,8 +196,16 @@ describe("prompt and pull request text", () => {
       plan_word: "",
       feedback_note: "",
       mutation_note: "",
+      output: "review-code_review.md",
     };
-    for (const name of ["plan", "build", "fix", "review-code", "review-correctness"]) {
+    for (const name of [
+      "plan",
+      "build",
+      "fix",
+      "review-code",
+      "review-correctness",
+      "review-evidence",
+    ]) {
       const text = await readFile(new URL(`../prompts/${name}.md`, import.meta.url), "utf8");
       expect(() => fill(text, values), name).not.toThrow();
     }
@@ -244,11 +252,16 @@ describe("prompt and pull request text", () => {
     expect(body).toContain("quality gate was met");
     expect(body).toContain("[approved plan](https://example.test/plan)");
     expect(body).toContain("| `.ash/check` on this branch | passed |");
-    expect(body).toContain("| Code quality review | approved |");
+    expect(body).toContain("| Code quality review | approved, with evidence |");
     expect(body).toContain(
       "builder: claude-code (opus); code quality review: claude-code (sonnet)",
     );
     expect(body).toContain("1 commit.");
+  });
+
+  it("flags an approval that came without evidence", () => {
+    const body = prBody({ ...base, reviews: [{ ...approve, evidence: false }] });
+    expect(body).toContain("| Code quality review | approved, **but without evidence**");
   });
 
   it("explains why a draft needs a person", () => {

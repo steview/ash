@@ -171,6 +171,22 @@ export interface Review {
   role: string;
   verdict: Verdict;
   text: string;
+  /** Whether the review has an Evidence section that points at code. Unset is treated as yes. */
+  evidence?: boolean;
+}
+
+/**
+ * Whether a review backs itself up: an `Evidence` heading followed by at
+ * least one reference to a file and line, such as `src/parse.ts:42`.
+ */
+export function hasEvidence(text: string): boolean {
+  const lines = text.split("\n");
+  const start = lines.findIndex((l) => /^\s*(#{1,6}\s*|\*\*)evidence\b/i.test(l));
+  if (start < 0) return false;
+  const rest = lines.slice(start + 1);
+  const end = rest.findIndex((l) => /^\s*#{1,2}\s/.test(l));
+  const section = (end < 0 ? rest : rest.slice(0, end)).join("\n");
+  return /[\w-]*[./][\w./-]*:\d+/.test(section);
 }
 
 /** Reads a reviewer's file. Its first line is `VERDICT: approve` or `VERDICT: changes`. */
@@ -187,6 +203,6 @@ export function parseReview(role: string, text: string): Review {
     };
   }
   const verdict = match[1].toLowerCase() === "approve" ? "approve" : "changes";
-  const rest = trimmed.slice(trimmed.indexOf("\n") + 1);
-  return { role, verdict, text: trimmed.includes("\n") ? rest.trim() : "" };
+  const rest = trimmed.includes("\n") ? trimmed.slice(trimmed.indexOf("\n") + 1).trim() : "";
+  return { role, verdict, text: rest, evidence: hasEvidence(rest) };
 }

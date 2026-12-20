@@ -89,15 +89,27 @@ export const ConfigSchema = z
 export type Config = z.infer<typeof ConfigSchema>;
 export type AgentSettings = z.infer<typeof AgentSchema>;
 
-/** The agent settings for one role: the role's own, falling back to `agent`. */
+/** The model reviewers use with Claude Code unless their role names one. */
+export const REVIEWER_MODEL = "opus";
+
+/**
+ * The agent settings for one role: the role's own, falling back to `agent`.
+ * Reviewers on Claude Code use the strongest model unless their role names
+ * another, because a lenient review costs more than a slower one.
+ */
 export function agentSettings(config: Config, role: Role): AgentSettings {
   const r = config.roles[role] ?? {};
-  return {
+  const settings: AgentSettings = {
     ...config.agent,
     ...(r.provider ? { provider: r.provider } : {}),
     ...(r.model ? { model: r.model } : {}),
     ...(r.script ? { script: r.script } : {}),
   };
+  const reviewer = role === "code_review" || role === "correctness_review";
+  if (reviewer && !r.model && settings.provider === "claude-code") {
+    settings.model = REVIEWER_MODEL;
+  }
+  return settings;
 }
 
 /** Parses config text. Empty text gives the defaults. */

@@ -95,7 +95,7 @@ export interface RunRecord {
   endedAt: string;
   agents: AgentRunRecord[];
   gate: Gate;
-  reviews: { role: string; verdict: string }[];
+  reviews: { role: string; verdict: string; evidence: boolean }[];
   fixRounds: number;
   commits: number;
   outcome: Outcome;
@@ -459,7 +459,11 @@ class TicketRun {
       await this.commitLeftovers();
       this.record.commits = await this.countCommits();
     }
-    this.record.reviews = reviews.map((r) => ({ role: r.role, verdict: r.verdict }));
+    this.record.reviews = reviews.map((r) => ({
+      role: r.role,
+      verdict: r.verdict,
+      evidence: r.evidence !== false,
+    }));
     await this.publish(plan, reviews, checkTail, mutationTail);
   }
 
@@ -543,13 +547,22 @@ class TicketRun {
     ] as const) {
       const out = `review-${role}.md`;
       await rm(join(this.dirs.output, out), { force: true });
-      await this.runAgent(role, await this.prompt(file, values));
-      const changed = await this.discardChanges(head, roleName(role));
-      const review = parseReview(role, await this.readOutput(out));
+      const session = { id: randomUUID(), resume: false };
+      await this.runAgent(role, await this.prompt(file, values), session);
+      let changed = await this.discardChanges(head, roleName(role));
+      let review = parseReview(role, await this.readOutput(out));
+      if (review.verdict === "approve" && !review.evidence) {
+        this.log(`${roleName(role)}: approved without evidence, so Ash asks once more`);
+        await this.runAgent(
+          role,
+          await this.prompt("review-evidence.md", { ...values, output: out }),
+          { id: session.id, resume: true },
+        );
+        changed = (await this.discardChanges(head, roleName(role))) || changed;
+        review = parseReview(role, await this.readOutput(out));
+      }
       if (changed) review.text += "\n\n_Ash discarded changes this reviewer made to the code._";
-      this.log(
-        `${roleName(role)}: ${review.verdict === "approve" ? "approved" : "asked for changes"}`,
-      );
+      this.log(`${roleName(role)}: ${verdictWords(review)}`);
       reviews.push(review);
     }
     return reviews;
@@ -980,6 +993,20 @@ function details(summary: string, body: string): string {
   return `<details><summary>${summary}</summary>\n\n${body}\n\n</details>`;
 }
 
+/** How a log line says what a reviewer decided. */
+export function verdictWords(r: Review): string {
+  if (r.verdict === "changes") return "asked for changes";
+  return r.evidence === false ? "approved, without evidence" : "approved";
+}
+
+/** How the pull request's gate table says what a reviewer decided. */
+function verdictCell(r: Review): string {
+  if (r.verdict === "changes") return "**asked for changes**";
+  return r.evidence === false
+    ? "approved, **but without evidence**: check this part yourself"
+    : "approved, with evidence";
+}
+
 export function prBody(p: {
   ticket: TicketRef;
   summary: string;
@@ -1011,10 +1038,7 @@ export function prBody(p: {
     `| \`${p.check}\` on the base | ${yesNo(r.gate.baseline)} |`,
     `| \`${p.check}\` on this branch | ${yesNo(r.gate.check)} |`,
     `| Mutation testing on the changed code | ${MUTATION_WORDS[r.gate.mutation]} |`,
-    ...p.reviews.map(
-      (x) =>
-        `| ${roleName(x.role)} | ${x.verdict === "approve" ? "approved" : "**asked for changes**"} |`,
-    ),
+    ...p.reviews.map((x) => `| ${roleName(x.role)} | ${verdictCell(x)} |`),
     `| Fix rounds | ${String(r.fixRounds)} |`,
     "",
   ];
