@@ -83,6 +83,8 @@ export interface Gate {
   /** The check on the finished branch. */
   check: boolean | null;
   mutation: MutationStatus;
+  /** Why the check on the branch tells nothing about the change, when it can't. */
+  unverified?: string;
 }
 
 export interface AgentRunRecord {
@@ -459,15 +461,23 @@ class TicketRun {
         this.config.check,
         this.config.timeouts.check_minutes,
       );
-      this.record.gate.check = passed(check);
+      const ok = passed(check);
+      const problem = ok ? undefined : unverifiable(check, this.record.gate.baseline);
+      this.record.gate.check = ok;
+      if (problem) this.record.gate.unverified = problem;
+      else delete this.record.gate.unverified;
       checkTail = tail(check.stdout + check.stderr, 40);
-      this.log(this.record.gate.check ? "Check passed" : "Check failed");
+      this.log(
+        ok ? "Check passed" : problem ? `Ash can't verify the change: ${problem}` : "Check failed",
+      );
+      // A check that can't tell anything isn't the builder's to fix: review the code anyway.
+      const checkSettled = ok || problem !== undefined;
       reviews = [];
-      if (this.record.gate.check) {
-        mutationTail = await this.mutation();
+      if (checkSettled) {
+        if (ok) mutationTail = await this.mutation();
         reviews = await this.review(plan !== undefined, mutationTail);
       }
-      const approved = this.record.gate.check && reviews.every((r) => r.verdict === "approve");
+      const approved = checkSettled && reviews.every((r) => r.verdict === "approve");
       if (approved || this.record.fixRounds >= this.config.review.max_fix_rounds) break;
 
       this.record.fixRounds += 1;
@@ -476,7 +486,7 @@ class TicketRun {
       );
       await this.writeInput(
         "findings.md",
-        findings(this.config.check, this.record.gate.check, checkTail, reviews),
+        findings(this.config.check, checkSettled, checkTail, reviews),
       );
       await rm(join(this.dirs.output, "stop.md"), { force: true });
       await this.runAgent(
@@ -620,13 +630,18 @@ class TicketRun {
     const approved =
       this.record.gate.check === true && gate.reviews.every((r) => r.verdict === "approve");
     this.record.outcome = "pr-updated";
+    if (this.record.gate.unverified) {
+      await setLabels(this.gh, this.repo, pull.number, { add: [LABELS.unverified] });
+    }
     await this.replyOnPull(pull, reply, approved);
     this.log(`Updated ${pull.html_url} with ${String(added)} new commits`);
     if (!approved) {
       await this.stopFor(
         {
           kind: "Gate",
-          text: `Ash pushed its changes to ${pull.html_url}, but the quality gate was not met after ${String(this.record.fixRounds)} fix rounds. The details are in the pull request's description.`,
+          text: this.record.gate.unverified
+            ? `Ash pushed its changes to ${pull.html_url}, but couldn't verify them, because ${this.record.gate.unverified}. The details are in the pull request's description.`
+            : `Ash pushed its changes to ${pull.html_url}, but the quality gate was not met after ${String(this.record.fixRounds)} fix rounds. The details are in the pull request's description.`,
         },
         "build",
         false,
@@ -683,7 +698,7 @@ class TicketRun {
     await this.git("push", "--force", "origin", `HEAD:refs/heads/${this.record.branch}`);
     const summary = (await this.readOutput("summary.md")).trim();
     const pr = await this.gh.request<PullRequest>("POST", `${repoPath(this.repo)}/pulls`, {
-      title: `(#${String(this.ticket.number)}) ${this.issue.title}`,
+      title: `${this.record.gate.unverified ? "[unverified] " : ""}(#${String(this.ticket.number)}) ${this.issue.title}`,
       head: this.record.branch,
       base: this.config.base,
       draft: !approved,
@@ -700,6 +715,9 @@ class TicketRun {
     });
     this.record.pullRequest = pr.html_url;
     await setLabels(this.gh, this.repo, this.ticket.number, { add: [LABELS.review] });
+    if (this.record.gate.unverified) {
+      await setLabels(this.gh, this.repo, pr.number, { add: [LABELS.unverified] });
+    }
     if (approved) {
       this.record.outcome = "pr-opened";
       this.log(`Opened ${pr.html_url}`);
@@ -707,12 +725,14 @@ class TicketRun {
     }
     this.record.outcome = "draft-pr-opened";
     this.log(`Opened draft ${pr.html_url}: the gate was not met`);
-    const why = !this.record.gate.check
-      ? `\`${this.config.check}\` still fails`
-      : `reviewers still ask for changes: ${reviews
-          .filter((r) => r.verdict !== "approve")
-          .map((r) => roleName(r.role))
-          .join(", ")}`;
+    const why = this.record.gate.unverified
+      ? `Ash couldn't verify the change, because ${this.record.gate.unverified}`
+      : !this.record.gate.check
+        ? `\`${this.config.check}\` still fails`
+        : `reviewers still ask for changes: ${reviews
+            .filter((r) => r.verdict !== "approve")
+            .map((r) => roleName(r.role))
+            .join(", ")}`;
     await this.stopFor(
       {
         kind: "Gate",
@@ -1060,6 +1080,21 @@ export function roleName(role: string): string {
 }
 
 /** What the builder must fix: a failing check, or the reviewers' findings. */
+/**
+ * Why a failing check says nothing about the change, or undefined if it is a
+ * real failure: the command couldn't start, or the base already failed it.
+ */
+export function unverifiable(r: ExecResult, baseline: boolean | null): string | undefined {
+  if (r.timedOut) {
+    return baseline === false ? "the check also failed on the base, and timed out here" : undefined;
+  }
+  if (r.code === 125) return "the check's container couldn't start";
+  if (r.code === 126) return "the check isn't executable";
+  if (r.code === 127) return "the check command wasn't found";
+  if (baseline === false) return "the check already fails on the base, before any change";
+  return undefined;
+}
+
 export function findings(
   check: string,
   checkPassed: boolean | null,
@@ -1253,7 +1288,9 @@ export function prBody(p: {
     "",
     approved
       ? "**Ash's quality gate was met.**"
-      : "**Ash's quality gate was not met, so this is a draft and needs a person.**",
+      : r.gate.unverified
+        ? `**Unverified: Ash couldn't verify this change, because ${r.gate.unverified}. It is a draft until a person runs the check.**`
+        : "**Ash's quality gate was not met, so this is a draft and needs a person.**",
     "",
     p.planUrl ? `Built from the [approved plan](${p.planUrl}).` : "Built without a reviewed plan.",
     "",

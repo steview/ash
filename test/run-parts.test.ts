@@ -267,6 +267,25 @@ describe("prompt and pull request text", () => {
     expect(body).toContain("| Code quality review | approved, **but without evidence**");
   });
 
+  it("says plainly when the change is unverified", () => {
+    const body = prBody({
+      ...base,
+      record: {
+        ...record,
+        gate: {
+          baseline: false,
+          check: false,
+          mutation: "skipped",
+          unverified: "the check already fails on the base, before any change",
+        },
+      },
+    });
+    expect(body).toContain(
+      "**Unverified: Ash couldn't verify this change, because the check already fails on the base",
+    );
+    expect(body).not.toContain("quality gate was met");
+  });
+
   it("explains why a draft needs a person", () => {
     const body = prBody({
       ...base,
