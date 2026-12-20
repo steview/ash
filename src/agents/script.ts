@@ -17,5 +17,7 @@ export function scriptAgent(script: string): AgentProvider {
     credentials: () => ({}),
     formatLine: (line) => (line.trim() ? line : undefined),
     modelUsed: () => undefined,
+    hosts: [],
+    quietEnv: {},
   };
 }

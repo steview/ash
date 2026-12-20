@@ -44,6 +44,8 @@ Any agent can stop instead of guessing by writing `/ash/out/stop.md` starting wi
 
 A project's `.ash/` folder holds `Containerfile`, `check`, and optionally `services.yml` and `config.yml`, which only lists what differs from the defaults. See [steview/ash-sandbox](https://github.com/steview/ash-sandbox/tree/main/.ash) for an example.
 
+**Network.** Workers run on a private network with no route out. The only way out is Ash's egress proxy, a small container running [`egress/proxy.js`](egress/proxy.js), which lets through only the allowed hosts. Those are the agent's own (for Claude Code, `api.anthropic.com`, `platform.claude.com` and `claude.ai`), the common package registries and GitHub's download hosts, and anything in `egress.allow` in `.ash/config.yml` (`*.example.com` matches subdomains). Services are reached directly. `egress.mode` is `enforce` by default. Set it to `log` to let everything through but list unlisted hosts, or to `off` to give workers the open network. Every decision is in the run folder's `logs/egress.log`, and the pull request's gate table says what was blocked.
+
 Claude Code signs in with `CLAUDE_CODE_OAUTH_TOKEN` (from `claude setup-token`, for your own subscription) or `ANTHROPIC_API_KEY`. Credentials are passed to the container by name, never on a command line. On networks whose proxy inspects TLS, set `ASH_EXTRA_CA_CERT` to the proxy's certificate file.
 
 ### The control plane

@@ -93,8 +93,33 @@ export class Docker {
     ]);
   }
 
-  async createNetwork(name: string): Promise<void> {
-    await this.docker(["network", "create", "--label", "ash=run", name]);
+  /** A network for one run. An internal one has no route out: only a proxy on it can reach further. */
+  async createNetwork(name: string, internal = false): Promise<void> {
+    await this.docker([
+      "network",
+      "create",
+      "--label",
+      "ash=run",
+      ...(internal ? ["--internal"] : []),
+      name,
+    ]);
+  }
+
+  /** Attaches a running container to another network as well. */
+  async connect(network: string, container: string, alias?: string): Promise<void> {
+    await this.docker([
+      "network",
+      "connect",
+      ...(alias ? ["--alias", alias] : []),
+      network,
+      container,
+    ]);
+  }
+
+  /** A container's output so far. */
+  async logs(name: string): Promise<string> {
+    const r = await this.execFn(this.bin, ["logs", name]);
+    return r.stdout + r.stderr;
   }
 
   async removeNetwork(name: string): Promise<void> {

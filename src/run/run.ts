@@ -2,6 +2,14 @@ import { randomUUID } from "node:crypto";
 import { access, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import {
+  allowList,
+  PROXY_ALIAS,
+  PROXY_IMAGE,
+  PROXY_PORT,
+  proxyEnv,
+  summariseEgress,
+} from "../egress/egress.js";
 import { agentFor } from "../agents/index.js";
 import type { AgentProvider } from "../agents/types.js";
 import { EXTRA_CA_FILE, hash, workerContainerfile } from "../docker/images.js";
@@ -21,6 +29,7 @@ import {
 import { branchName, names, runId, type TicketRef } from "../naming.js";
 import {
   agentSettings,
+  ROLES,
   loadConfig,
   type AgentSettings,
   type Config,
@@ -113,6 +122,8 @@ export interface RunRecord {
   comment: string | null;
   error: string | null;
   folder: string;
+  /** What the egress proxy saw, when it ran. */
+  egress?: { mode: string; blocked: string[]; unlisted: string[] };
 }
 
 interface Dirs {
@@ -124,6 +135,24 @@ interface Dirs {
 }
 
 const PROMPTS = new URL("../../prompts/", import.meta.url);
+const EGRESS_SCRIPT = new URL("../../egress/proxy.js", import.meta.url);
+
+/**
+ * The proxy the egress proxy should go through, from Ash's own environment.
+ * One on this machine's loopback can't be reached from a container, so it is skipped.
+ */
+export function upstreamProxy(env: NodeJS.ProcessEnv): { url?: string; skipped?: string } {
+  const url = env.HTTPS_PROXY ?? env.https_proxy ?? env.HTTP_PROXY ?? env.http_proxy;
+  if (!url) return {};
+  try {
+    const host = new URL(url).hostname;
+    if (host === "localhost" || host.startsWith("127.") || host === "[::1]")
+      return { skipped: url };
+  } catch {
+    return { skipped: url };
+  }
+  return { url };
+}
 
 /** Runs of tickets in the same repository share its mirror and images: one at a time there. */
 const perRepo = new KeyedMutex();
@@ -322,8 +351,11 @@ class TicketRun {
         `${user.uid}:${user.gid}`,
       );
     }
+    const egress = this.config.egress.mode !== "off";
+    await this.docker.remove(names.egress(this.ticket));
     await this.docker.removeNetwork(this.network);
-    await this.docker.createNetwork(this.network);
+    await this.docker.createNetwork(this.network, egress);
+    if (egress) await this.startEgress();
     for (const s of this.services) {
       const name = names.service(this.ticket, s.name);
       await this.docker.remove(name);
@@ -345,7 +377,58 @@ class TicketRun {
     );
   }
 
+  /**
+   * Starts the run's egress proxy: on the default network, so it can reach
+   * the internet, and on the run's private network as `ash-egress`, the only
+   * way out for workers there.
+   */
+  private async startEgress(): Promise<void> {
+    const name = names.egress(this.ticket);
+    const agentHosts = ROLES.flatMap((r) => this.agent(r).agent.hosts);
+    const allow = allowList(agentHosts, this.config.egress.allow);
+    const upstream = upstreamProxy(this.env);
+    if (upstream.skipped)
+      this.log(`Egress: not chaining to ${upstream.skipped}, which only this machine can reach`);
+    await this.docker.start({
+      name,
+      image: PROXY_IMAGE,
+      network: "bridge",
+      env: {
+        ASH_EGRESS_ALLOW: allow.join(","),
+        ASH_EGRESS_MODE: this.config.egress.mode,
+        ASH_EGRESS_PORT: String(PROXY_PORT),
+        ASH_EGRESS_START: "1",
+        ...(upstream.url ? { ASH_EGRESS_UPSTREAM: upstream.url } : {}),
+      },
+      // The source goes in as an argument, not a mount, so it works when Ash
+      // itself runs in a container and the host can't see Ash's files.
+      command: ["node", "--input-type=module", "--eval", await readFile(EGRESS_SCRIPT, "utf8")],
+    });
+    this.started.push(name);
+    await this.docker.connect(this.network, name, PROXY_ALIAS);
+    this.log(
+      `Egress: ${this.config.egress.mode === "enforce" ? "workers can reach" : "logging hosts outside"} ${String(allow.length)} allowed hosts`,
+    );
+  }
+
+  /** What the egress proxy blocked, or let through unlisted, so far. Kept in the record and the logs. */
+  private async egressSummary(): Promise<void> {
+    if (this.config.egress.mode === "off") return;
+    const log = await this.docker.logs(names.egress(this.ticket));
+    await writeFile(join(this.dirs.logs, "egress.log"), log);
+    const { blocked, unlisted } = summariseEgress(log);
+    this.record.egress = { mode: this.config.egress.mode, blocked, unlisted };
+  }
+
   async tearDown(): Promise<void> {
+    await this.egressSummary().catch(() => undefined);
+    const e = this.record.egress;
+    if (e?.blocked.length) {
+      this.log(
+        `Egress blocked ${e.blocked.join(", ")}. If the work needs them, add them to egress.allow in .ash/config.yml.`,
+      );
+    }
+    if (e?.unlisted.length) this.log(`Egress let through unlisted hosts: ${e.unlisted.join(", ")}`);
     for (const name of this.started) await this.docker.remove(name);
     await this.docker.removeNetwork(this.network);
   }
@@ -873,7 +956,7 @@ class TicketRun {
     const startedAt = Date.now();
     const r = await this.docker.run(
       {
-        ...this.workerSpec(image, { ASH_ROLE: label }),
+        ...this.workerSpec(image, { ...agent.quietEnv, ASH_ROLE: label }),
         name,
         secretEnv: Object.keys(credentials),
         command: agent.command({
@@ -922,6 +1005,7 @@ class TicketRun {
       network: this.network,
       env: {
         ...workerEnvFromServices(this.services),
+        ...(this.config.egress.mode === "off" ? {} : proxyEnv(this.services.map((s) => s.name))),
         ...this.config.env,
         ASH_TICKET: this.record.ticket,
         ...env,
@@ -1266,6 +1350,19 @@ function verdictCell(r: Review): string {
     : "approved, with evidence";
 }
 
+/** How the pull request's gate table describes what the egress proxy saw. */
+function egressCell(e: NonNullable<RunRecord["egress"]>): string {
+  if (e.blocked.length) {
+    return `allowlist enforced; **blocked ${e.blocked.join(", ")}**: add to \`egress.allow\` if needed`;
+  }
+  if (e.mode === "log") {
+    return e.unlisted.length
+      ? `allowlist logged only; reached unlisted ${e.unlisted.join(", ")}`
+      : "allowlist logged only; nothing unlisted";
+  }
+  return "allowlist enforced; nothing blocked";
+}
+
 export function prBody(p: {
   ticket: TicketRef;
   summary: string;
@@ -1301,6 +1398,7 @@ export function prBody(p: {
     `| Mutation testing on the changed code | ${MUTATION_WORDS[r.gate.mutation]} |`,
     ...p.reviews.map((x) => `| ${roleName(x.role)} | ${verdictCell(x)} |`),
     `| Fix rounds | ${String(r.fixRounds)} |`,
+    ...(r.egress ? [`| Network | ${egressCell(r.egress)} |`] : []),
     "",
   ];
   if (r.gate.check === false)

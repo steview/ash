@@ -40,5 +40,8 @@ export function claudeCode(version: string): AgentProvider {
     },
     formatLine: formatClaudeLine,
     modelUsed: claudeModelUsed,
+    // The API, and sign-in for subscription tokens. See Claude Code's network-config docs.
+    hosts: ["api.anthropic.com", "platform.claude.com", "claude.ai"],
+    quietEnv: { CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1" },
   };
 }
