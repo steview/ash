@@ -79,3 +79,7 @@ It only runs on a repository with the `ash-sandbox` topic, and only with `--yes`
 ## Licence
 
 [Apache 2.0](LICENSE).
+
+## Releasing
+
+Set `version` in `package.json`, merge, then push a matching tag such as `v0.1.0`. The release workflow checks, builds and publishes `@steview/ash` to npm (it needs an `NPM_TOKEN` repository secret: an npm automation token), then builds `Containerfile` and pushes `ghcr.io/steview/ash:<version>` and `:latest` with the workflow's own token. The image runs the control plane against the host's Docker. Workers are the host's containers, so Ash's folder must have the same path inside and out: `docker run -v /var/run/docker.sock:/var/run/docker.sock -v /srv/ash:/srv/ash -e ASH_HOME=/srv/ash ghcr.io/steview/ash serve --repo owner/name`.

@@ -169,7 +169,7 @@ export async function runTicket(
   opts: RunOptions,
 ): Promise<RunRecord> {
   const log = opts.log ?? (() => undefined);
-  const ashHome = opts.home ?? join(homedir(), ".ash");
+  const ashHome = opts.home ?? process.env.ASH_HOME ?? join(homedir(), ".ash");
   const folder = join(ashHome, "runs", runId(ticket));
   const repo = { owner: ticket.owner, name: ticket.repo };
 
