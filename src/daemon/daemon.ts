@@ -1,38 +1,30 @@
-import { repoPath, type GitHub, type RepoRef } from "../github/client.js";
-import { getPull, isTicketBranch, type PullRequest } from "../github/pulls.js";
-import {
-  LABELS,
-  blockedBy,
-  hasOpenPullRequest,
-  issuesWithLabel,
-  parentIssue,
-  refreshEpicTree,
-  setLabels,
-  type Issue,
-} from "../github/issues.js";
-import { branchName, type TicketRef } from "../naming.js";
+import { refreshEpicTree } from "../hosts/epic.js";
+import { LABELS } from "../hosts/labels.js";
+import { isTicketBranch, type Hosts, type Issue } from "../hosts/types.js";
+import type { TicketRef } from "../naming.js";
 import type { RunRecord } from "../run/run.js";
 import type { Store } from "./store.js";
 
 export interface DaemonOptions {
-  gh: GitHub;
   store: Store;
-  repos: readonly RepoRef[];
+  /** The projects to watch: each one's tracker and forge. */
+  projects: readonly Hosts[];
   /** Most runs at once, across every repository. */
   maxRuns: number;
   /** Runs one ticket by one phase. */
-  runTicket: (ticket: TicketRef) => Promise<RunRecord>;
+  runTicket: (ticket: TicketRef, hosts: Hosts) => Promise<RunRecord>;
   /** Redraw every epic's tree after this many polls. */
   treeEvery?: number;
   now?: () => Date;
   log?: (line: string) => void;
 }
 
-export const ticketKey = (repo: RepoRef, n: number): string =>
-  `${repo.owner}/${repo.name}#${String(n)}`;
+/** A ticket's key in the ledger: its project's code path and its number, `owner/name#12`. */
+export const ticketKey = (hosts: Hosts, n: number): string => `${hosts.forge.path}#${String(n)}`;
 
 export function parseTicketKey(key: string): TicketRef {
-  const m = /^([^/]+)\/([^#]+)#(\d+)$/.exec(key);
+  // GitLab paths can have subgroups: the owner is everything before the last slash.
+  const m = /^(.+)\/([^/#]+)#(\d+)$/.exec(key);
   if (!m?.[1] || !m[2] || !m[3]) throw new Error(`bad ticket key ${key}`);
   return { owner: m[1], repo: m[2], number: Number(m[3]) };
 }
@@ -92,7 +84,7 @@ export class Daemon {
   /** One poll. Errors for one repository don't stop the others. */
   async poll(): Promise<void> {
     this.polls += 1;
-    for (const repo of this.opts.repos) {
+    for (const repo of this.opts.projects) {
       try {
         if (!this.draining) await this.claimReleased(repo);
         await this.reconcile(repo);
@@ -101,7 +93,7 @@ export class Daemon {
         }
       } catch (err) {
         this.log(
-          `${repo.owner}/${repo.name}: poll failed: ${err instanceof Error ? err.message : String(err)}`,
+          `${repo.forge.path}: poll failed: ${err instanceof Error ? err.message : String(err)}`,
         );
       }
     }
@@ -112,8 +104,8 @@ export class Daemon {
    * Claims each open ticket labelled ash:go that is ready to work, and each
    * ticket whose open pull request has merge conflicts.
    */
-  private async claimReleased(repo: RepoRef): Promise<void> {
-    const released = await issuesWithLabel(this.opts.gh, repo, LABELS.go);
+  private async claimReleased(repo: Hosts): Promise<void> {
+    const released = await repo.tracker.issuesWithLabel(LABELS.go);
     const releasedKeys = new Set(released.map((i) => ticketKey(repo, i.number)));
     for (const key of await this.claimConflicted(repo)) releasedKeys.add(key);
     for (const issue of released) {
@@ -131,7 +123,7 @@ export class Daemon {
     }
     // A person took ash:go off a ticket that hadn't started yet: drop it from the queue.
     for (const run of this.opts.store.active()) {
-      if (run.state !== "queued" || !run.ticket.startsWith(`${repo.owner}/${repo.name}#`)) continue;
+      if (run.state !== "queued" || !run.ticket.startsWith(`${repo.forge.path}#`)) continue;
       if (!releasedKeys.has(run.ticket)) {
         this.opts.store.cancel(run.id, this.now(), "ash:go was removed before it started");
         this.log(`${run.ticket}: dropped from the queue: ash:go was removed`);
@@ -140,13 +132,11 @@ export class Daemon {
   }
 
   /** Why a released ticket can't start now, or undefined if it can. */
-  private async whyNot(repo: RepoRef, issue: Issue): Promise<string | undefined> {
+  private async whyNot(repo: Hosts, issue: Issue): Promise<string | undefined> {
     if (has(issue, LABELS.epic)) return "it is an epic; release its sub-issues instead";
-    const blockers = (await blockedBy(this.opts.gh, repo, issue.number)).filter(
-      (b) => b.state === "open",
-    );
+    const blockers = (await repo.tracker.blockedBy(issue.number)).filter((b) => b.state === "open");
     if (blockers.length) {
-      return `blocked by ${blockers.map((b) => `#${String(b.number)}`).join(", ")}`;
+      return `blocked by ${blockers.map((b) => repo.tracker.ticketName(b.number)).join(", ")}`;
     }
     return undefined;
   }
@@ -156,20 +146,21 @@ export class Daemon {
    * per head commit, so a failed attempt isn't repeated until the branch moves.
    * Returns the keys of every ticket queued for a conflict.
    */
-  private async claimConflicted(repo: RepoRef): Promise<string[]> {
+  private async claimConflicted(repo: Hosts): Promise<string[]> {
     const keys: string[] = [];
-    const inReview = await issuesWithLabel(this.opts.gh, repo, LABELS.review);
+    const inReview = await repo.tracker.issuesWithLabel(LABELS.review);
     const waiting = inReview.filter(
       (i) => !has(i, LABELS.go) && !has(i, LABELS.needsHuman) && !has(i, LABELS.running),
     );
     if (!waiting.length) return keys;
-    const open = await this.opts.gh.list<PullRequest>(`${repoPath(repo)}/pulls?state=open`);
+    const open = await repo.forge.openPulls();
     for (const issue of waiting) {
       const key = ticketKey(repo, issue.number);
       if (this.settling(key)) continue;
-      const listed = open.find((p) => isTicketBranch(p.head.ref, issue.number));
+      const branchKey = repo.tracker.branchKey(issue.number);
+      const listed = open.find((p) => isTicketBranch(p.head.ref, branchKey));
       if (!listed) continue;
-      const pull = await getPull(this.opts.gh, repo, listed.number);
+      const pull = await repo.forge.getPull(listed.number);
       if (pull.mergeable !== false) continue;
       keys.push(key);
       if (this.conflictTried.get(key) === pull.head.sha) continue;
@@ -185,20 +176,26 @@ export class Daemon {
   private startQueued(): void {
     for (const run of this.opts.store.startUpTo(this.opts.maxRuns, this.now())) {
       const ticket = parseTicketKey(run.ticket);
+      const hosts = this.opts.projects.find(
+        (p) => p.forge.path === `${ticket.owner}/${ticket.repo}`,
+      );
+      if (!hosts) {
+        this.opts.store.cancel(run.id, this.now(), "its project is no longer watched");
+        continue;
+      }
       this.log(
         `${run.ticket}: starting (${String(this.inFlight.size + 1)} of at most ${String(this.opts.maxRuns)})`,
       );
-      const work = this.execute(run.id, run.ticket, ticket).finally(() => {
+      const work = this.execute(run.id, run.ticket, ticket, hosts).finally(() => {
         this.inFlight.delete(run.id);
       });
       this.inFlight.set(run.id, work);
     }
   }
 
-  private async execute(id: number, key: string, ticket: TicketRef): Promise<void> {
-    const repo = { owner: ticket.owner, name: ticket.repo };
+  private async execute(id: number, key: string, ticket: TicketRef, repo: Hosts): Promise<void> {
     try {
-      const record = await this.opts.runTicket(ticket);
+      const record = await this.opts.runTicket(ticket, repo);
       this.opts.store.finish(id, this.now(), {
         phase: record.phase,
         outcome: record.outcome,
@@ -212,9 +209,7 @@ export class Daemon {
       this.opts.store.finish(id, this.now(), { outcome: "failed", error: message });
       this.log(`${key}: failed: ${message}`);
       // Never leave ash:go on a ticket that just failed, or the next poll starts it again.
-      await setLabels(this.opts.gh, repo, ticket.number, { remove: [LABELS.go] }).catch(
-        () => undefined,
-      );
+      await repo.tracker.setLabels(ticket.number, { remove: [LABELS.go] }).catch(() => undefined);
     }
     this.finishedAt.set(key, this.now().getTime());
     await this.redrawTreeOf(repo, ticket.number);
@@ -229,7 +224,7 @@ export class Daemon {
    * Makes labels match reality: no "working" label without a run, no
    * "PR open" label without an open pull request, nothing left on closed tickets.
    */
-  private async reconcile(repo: RepoRef): Promise<void> {
+  private async reconcile(repo: Hosts): Promise<void> {
     const runningHere = new Set(
       this.opts.store
         .active()
@@ -237,20 +232,19 @@ export class Daemon {
         .map((r) => r.ticket),
     );
     for (const label of [LABELS.running, LABELS.planning]) {
-      for (const issue of await issuesWithLabel(this.opts.gh, repo, label)) {
+      for (const issue of await repo.tracker.issuesWithLabel(label)) {
         const key = ticketKey(repo, issue.number);
         if (runningHere.has(key) || this.settling(key)) continue;
-        await setLabels(this.opts.gh, repo, issue.number, { remove: [label] });
+        await repo.tracker.setLabels(issue.number, { remove: [label] });
         this.log(`${key}: removed stale ${label}`);
       }
     }
-    for (const issue of await issuesWithLabel(this.opts.gh, repo, LABELS.review)) {
-      const branch = branchName(
-        { owner: repo.owner, repo: repo.name, number: issue.number },
-        issue.title,
-      );
-      if (await hasOpenPullRequest(this.opts.gh, repo, branch)) continue;
-      await setLabels(this.opts.gh, repo, issue.number, {
+    const inReview = await repo.tracker.issuesWithLabel(LABELS.review);
+    const open = inReview.length ? await repo.forge.openPulls() : [];
+    for (const issue of inReview) {
+      const branchKey = repo.tracker.branchKey(issue.number);
+      if (open.some((p) => isTicketBranch(p.head.ref, branchKey))) continue;
+      await repo.tracker.setLabels(issue.number, {
         remove: [LABELS.review, LABELS.needsHuman],
       });
       this.log(
@@ -259,25 +253,25 @@ export class Daemon {
     }
     const finished = [LABELS.review, LABELS.needsHuman, LABELS.planReview, LABELS.go];
     for (const label of finished) {
-      for (const issue of await issuesWithLabel(this.opts.gh, repo, label, "closed")) {
-        await setLabels(this.opts.gh, repo, issue.number, { remove: finished });
+      for (const issue of await repo.tracker.issuesWithLabel(label, "closed")) {
+        await repo.tracker.setLabels(issue.number, { remove: finished });
         this.log(`${ticketKey(repo, issue.number)}: closed; removed Ash's labels`);
       }
     }
   }
 
-  private async redrawTrees(repo: RepoRef): Promise<void> {
-    for (const epic of await issuesWithLabel(this.opts.gh, repo, LABELS.epic)) {
-      await refreshEpicTree(this.opts.gh, repo, epic.number);
+  private async redrawTrees(repo: Hosts): Promise<void> {
+    for (const epic of await repo.tracker.issuesWithLabel(LABELS.epic)) {
+      await refreshEpicTree(repo.tracker, epic.number);
     }
   }
 
-  private async redrawTreeOf(repo: RepoRef, n: number): Promise<void> {
+  private async redrawTreeOf(repo: Hosts, n: number): Promise<void> {
     try {
-      const epic = await parentIssue(this.opts.gh, repo, n);
-      if (epic) await refreshEpicTree(this.opts.gh, repo, epic.number);
+      const epic = await repo.tracker.parentIssue(n);
+      if (epic) await refreshEpicTree(repo.tracker, epic.number);
     } catch (err) {
-      this.log(`could not redraw the tree for #${String(n)}: ${String(err)}`);
+      this.log(`could not redraw the tree for ${repo.tracker.ticketName(n)}: ${String(err)}`);
     }
   }
 }

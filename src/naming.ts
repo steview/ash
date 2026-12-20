@@ -7,6 +7,8 @@ export interface TicketRef {
   readonly owner: string;
   readonly repo: string;
   readonly number: number;
+  /** What branch and run names use for the ticket, such as `ash-12` for Linear. Default its number. */
+  readonly key?: string;
 }
 
 const clean = (text: string): string =>
@@ -26,13 +28,14 @@ export function slug(title: string, max = 40): string {
 
 /** The run's id, used for container, network and folder names: `owner-repo-12`. */
 export function runId(t: TicketRef): string {
-  return `${clean(t.owner)}-${clean(t.repo)}-${String(t.number)}`;
+  return `${clean(t.owner)}-${clean(t.repo)}-${clean(t.key ?? String(t.number))}`;
 }
 
 /** The branch a run works on: `ash/12-add-serving-sizes`. */
 export function branchName(t: TicketRef, title: string): string {
   const s = slug(title);
-  return s ? `ash/${String(t.number)}-${s}` : `ash/${String(t.number)}`;
+  const key = t.key ?? String(t.number);
+  return s ? `ash/${key}-${s}` : `ash/${key}`;
 }
 
 export const names = {

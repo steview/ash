@@ -2,8 +2,8 @@
  * The pure parts of the workflow: which phase a ticket is in, what people
  * said since Ash last spoke, and how Ash reads what its agents wrote.
  */
-import type { Comment, Issue } from "../github/issues.js";
-import { LABELS } from "../github/issues.js";
+import { LABELS } from "../hosts/labels.js";
+import type { Comment, Issue } from "../hosts/types.js";
 
 /** Hidden markers at the start of Ash's own comments, so it can find them again. */
 export const MARKERS = {

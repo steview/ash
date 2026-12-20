@@ -19,10 +19,29 @@ pnpm ash run owner/repo#30 --no-plan    # build straight away, without a reviewe
 pnpm ash run owner/repo#30 --no-pr      # don't write to GitHub: print the plan, or keep the branch here
 pnpm ash run owner/repo#30 --verbose    # show all check output live, not only the end when it fails
 pnpm ash serve --repo owner/repo        # the control plane: start tickets labelled ash:go
+pnpm ash run linear:ASH-12 --repo gitlab:group/app  # a Linear ticket, with its code on GitLab
 pnpm ash ledger                         # every run the control plane has recorded
 ```
 
 Ash finds a GitHub token in `GITHUB_TOKEN`, then `GH_TOKEN`, then `gh auth token`.
+
+### Where tickets and code live
+
+Tickets live in a tracker and code in a forge. GitHub and GitLab are both; Linear is a tracker, paired with a GitHub or GitLab project for the code. Name a project on the command line as:
+
+| Project                        | Code                       | Tickets           | Sign-in                                                                                        |
+| ------------------------------ | -------------------------- | ----------------- | ---------------------------------------------------------------------------------------------- |
+| `owner/name`                   | GitHub                     | GitHub issues     | as above                                                                                       |
+| `gitlab:group/name`            | GitLab (subgroups allowed) | GitLab issues     | `GITLAB_TOKEN`, an access token with the `api` scope; `GITLAB_URL` for a self-managed instance |
+| `owner/name@linear:ASH`        | GitHub                     | Linear team `ASH` | `LINEAR_API_KEY`, a personal API key, as well as the forge's                                   |
+| `gitlab:group/name@linear:ASH` | GitLab                     | Linear team `ASH` | both                                                                                           |
+
+A ticket adds its number: `owner/name#12`, `gitlab:group/name#12`. A Linear ticket can also be named as Linear names it, with the code's project in `--repo`: `ash run linear:ASH-12 --repo owner/name`. Everything else works the same way: the same labels (created in the tracker on first use), the same markers on Ash's comments, and merge requests stand in for pull requests on GitLab. A few things differ:
+
+- **GitLab.** A draft is marked by its title (`Draft: …`). Comments on lines of the diff reach the builder; GitLab's approvals have no text, so there are no review summaries. Blocking links need GitLab Premium, and sub-issues aren't read, so on the free tier nothing counts as blocked and epics have no tree.
+- **Linear.** Ash's hidden comment markers show as a small `[ash:plan]` line, because Linear's editor doesn't keep HTML. Blocking comes from Linear's "blocks" relations and epics from sub-issues, both within the team. The pull request says `Closes ASH-12`, which Linear's GitHub and GitLab integrations use to link it and close the ticket on merge. Without an integration the ticket stays open after the merge, and the control plane takes its "PR open" label off.
+
+Git signs in to GitLab with the token through an extra header in its environment, never in a remote URL. Webhooks are GitHub's only: watch other projects by polling.
 
 ### Running a ticket
 
@@ -40,7 +59,7 @@ Ash finds a GitHub token in `GITHUB_TOKEN`, then `GH_TOKEN`, then `gh auth token
 
 Any agent can stop instead of guessing by writing `/ash/out/stop.md` starting with `Decision:`, `Information:` or `Access:`. Ash posts the question on the ticket and labels it `ash:needs-human`; a person answers and adds `ash:go`. Each role can use its own agent and model through `roles` in `.ash/config.yml`, and the output shows what each agent is doing.
 
-`ash init` in a project's checkout writes a starting `.ash/` folder for the stack it finds (Node, Python, Go, Rust or Ruby, or a placeholder) and never overwrites a file that is there; `--repo owner/name` also adds Ash's labels. `ash doctor --repo owner/name` checks Node, git, Docker, the GitHub token and its access, the labels, the agent's credentials (by name only) and the `.ash/` folder, says how to fix each problem, and prints every setting in effect. It changes nothing.
+`ash init` in a project's checkout writes a starting `.ash/` folder for the stack it finds (Node, Python, Go, Rust or Ruby, or a placeholder) and never overwrites a file that is there; `--repo owner/name` (or any project name, above) also adds Ash's labels. `ash doctor --repo owner/name` checks Node, git, Docker, the GitHub token and its access (or that a GitLab or Linear project can be read with its token), the labels, the agent's credentials (by name only) and the `.ash/` folder, says how to fix each problem, and prints every setting in effect. It changes nothing.
 
 A project's `.ash/` folder holds `Containerfile`, `check`, and optionally `services.yml` and `config.yml`, which only lists what differs from the defaults. See [steview/ash-sandbox](https://github.com/steview/ash-sandbox/tree/main/.ash) for an example.
 
@@ -54,7 +73,7 @@ Claude Code signs in with `CLAUDE_CODE_OAUTH_TOKEN` (from `claude setup-token`, 
 
 ### The control plane
 
-`ash serve` runs the workflow without anyone typing `ash run`. Every 30 seconds it reads GitHub and:
+`ash serve` runs the workflow without anyone typing `ash run`. Every 30 seconds it reads each project's tracker and forge and:
 
 - **Claims** each open ticket labelled `ash:go` that isn't blocked or an epic, and each ticket whose pull request has merge conflicts. A claim is a row in a local SQLite database (`~/.ash/ash.db`) that allows one active run per ticket, so a ticket can never run twice at once.
 - **Starts** claimed tickets oldest first, never more than `--max-runs` at once (default 2). Each run moves the ticket on by one phase, as `ash run` does.

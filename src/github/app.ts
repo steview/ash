@@ -1,3 +1,4 @@
+import { basicAuth, withGitHeader } from "../util/git-auth.js";
 import { createSign } from "node:crypto";
 import type { Exec } from "../util/exec.js";
 import { GitHubError, type RepoRef } from "./client.js";
@@ -94,19 +95,9 @@ export function installationTokens(
  * the environment as an extra header: never on a command line or in a remote URL.
  */
 export function withGitToken(execFn: Exec, token: () => Promise<string>): Exec {
-  return async (cmd, args, opts = {}) => {
-    if (cmd !== "git") return execFn(cmd, args, opts);
-    const basic = Buffer.from(`x-access-token:${await token()}`).toString("base64");
-    return execFn(cmd, args, {
-      ...opts,
-      env: {
-        ...(opts.env ?? process.env),
-        GIT_CONFIG_COUNT: "1",
-        GIT_CONFIG_KEY_0: "http.https://github.com/.extraheader",
-        GIT_CONFIG_VALUE_0: `AUTHORIZATION: basic ${basic}`,
-      },
-    });
-  };
+  return withGitHeader(execFn, "https://github.com/", async () =>
+    basicAuth("x-access-token", await token()),
+  );
 }
 
 /** The App's bot login, such as "ash-factory[bot]", which marks its own events. */

@@ -1,12 +1,7 @@
+import { GitHubHost } from "../github/host.js";
+import { refreshEpicTree } from "../hosts/epic.js";
 import { repoPath, type GitHub, type RepoRef } from "../github/client.js";
-import {
-  blockedBy,
-  ensureLabels,
-  LABELS,
-  refreshEpicTree,
-  subIssues,
-  type Issue,
-} from "../github/issues.js";
+import { blockedBy, ensureLabels, LABELS, subIssues, type Issue } from "../github/issues.js";
 import type { Tree } from "../tree/graph.js";
 import { creationOrder, type Scenario } from "./scenario.js";
 
@@ -126,7 +121,7 @@ export async function resetTickets(
     log(`Created #${String(issue.number)} ${t.title}`);
   }
 
-  const tree = await refreshEpicTree(gh, repo, epic.number);
+  const tree = await refreshEpicTree(new GitHubHost(gh, repo), epic.number);
   log(`Drew the dependency tree on epic #${String(epic.number)}`);
 
   return { closedIssues: open.length, epicNumber: epic.number, tree };
