@@ -1,6 +1,14 @@
 #!/usr/bin/env node
 import { Command } from "commander";
-import { GitHub, parseIssueRef, parseRepo, resolveToken } from "./github/client.js";
+import {
+  appBotLogin,
+  appCredentialsFromEnv,
+  installationTokens,
+  withGitToken,
+  type AppCredentials,
+} from "./github/app.js";
+import { GitHub, parseIssueRef, parseRepo, resolveToken, type RepoRef } from "./github/client.js";
+import { DeliveryFilter, startWebhooks } from "./daemon/webhooks.js";
 import { ensureLabels, loadEpicTree, refreshEpicTree } from "./github/issues.js";
 import { doctor, renderDoctor } from "./project/doctor.js";
 import { initProject } from "./project/init.js";
@@ -19,9 +27,30 @@ import { Daemon, parseTicketKey } from "./daemon/daemon.js";
 import { names } from "./naming.js";
 import { Store } from "./daemon/store.js";
 import { renderLedger } from "./daemon/ledger.js";
+import { readFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { renderMermaid, renderText } from "./tree/render.js";
+
+/**
+ * How Ash signs in to GitHub: as a GitHub App when ASH_GITHUB_APP_ID and
+ * ASH_GITHUB_APP_PRIVATE_KEY_FILE are set, otherwise with a personal token.
+ * With an App, git gets the installation token too.
+ */
+async function githubAuth(
+  repos: readonly RepoRef[],
+  baseExec: Exec,
+): Promise<{ gh: GitHub; exec: Exec; app?: AppCredentials }> {
+  const app = await appCredentialsFromEnv(process.env, (p) => readFile(p, "utf8"));
+  if (!app) return { gh: new GitHub(await resolveToken()), exec: baseExec };
+  const owners = new Set(repos.map((r) => r.owner.toLowerCase()));
+  const first = repos[0];
+  if (!first || owners.size > 1) {
+    throw new Error("With a GitHub App, every --repo must belong to the same owner.");
+  }
+  const token = installationTokens(app, first);
+  return { gh: new GitHub(token), exec: withGitToken(baseExec, token), app };
+}
 
 const program = new Command()
   .name("ash")
@@ -80,14 +109,15 @@ program
       },
     ) => {
       const { repo, number } = parseIssueRef(ref);
-      const gh = new GitHub(await resolveToken());
+      const auth = await githubAuth([repo], exec);
+      const gh = auth.gh;
       const agentOverride = {
         ...(opts.model ? { model: opts.model } : {}),
         ...(opts.script ? { provider: "script" as const, script: opts.script } : {}),
       };
       const record = await runTicket(
         gh,
-        exec,
+        auth.exec,
         { owner: repo.owner, repo: repo.name, number },
         {
           publish: opts.pr,
@@ -138,7 +168,14 @@ program
   )
   .requiredOption("--repo <owner/name...>", "repositories to watch (repeat or list several)")
   .option("--max-runs <n>", "most runs at once, across all repositories", "2")
-  .option("--interval <seconds>", "how often to poll GitHub", "30")
+  .option(
+    "--interval <seconds>",
+    "how often to poll GitHub (default 30, or 300 with --webhook-port)",
+  )
+  .option(
+    "--webhook-port <port>",
+    "also listen for GitHub webhooks on this port, signed with ASH_WEBHOOK_SECRET; each one triggers a poll",
+  )
   .option("--model <model>", "use this model for every role instead of the project's settings")
   .option(
     "--script <command>",
@@ -148,24 +185,27 @@ program
     async (opts: {
       repo: string[];
       maxRuns: string;
-      interval: string;
+      interval?: string;
+      webhookPort?: string;
       model?: string;
       script?: string;
     }) => {
       const repos = opts.repo.map(parseRepo);
       const maxRuns = Number(opts.maxRuns);
-      const intervalMs = Number(opts.interval) * 1000;
+      const interval = opts.interval ?? (opts.webhookPort ? "300" : "30");
+      const intervalMs = Number(interval) * 1000;
       if (!Number.isInteger(maxRuns) || maxRuns < 1)
         throw new Error("--max-runs must be 1 or more");
       if (!(intervalMs >= 5000)) throw new Error("--interval must be at least 5 seconds");
-      const gh = new GitHub(await resolveToken());
+      const auth = await githubAuth(repos, exec);
+      const gh = auth.gh;
       const store = new Store(storePath());
       const stamp = (): string => new Date().toTimeString().slice(0, 8);
       const log = (line: string): void => {
         console.log(`${stamp()} ${line}`);
       };
       // Runs get their own process group, so Ctrl-C stops Ash's polling without killing them.
-      const detachedExec: Exec = (cmd, args, o) => exec(cmd, args, { ...o, detached: true });
+      const detachedExec: Exec = (cmd, args, o) => auth.exec(cmd, args, { ...o, detached: true });
       const agentOverride = {
         ...(opts.model ? { model: opts.model } : {}),
         ...(opts.script ? { provider: "script" as const, script: opts.script } : {}),
@@ -189,10 +229,32 @@ program
       for (const ticket of daemon.recover()) {
         await removeRunContainers(exec, ticket);
       }
+      const state = { stopping: false, wake: false };
+      if (opts.webhookPort) {
+        const secret = process.env.ASH_WEBHOOK_SECRET;
+        if (!secret)
+          throw new Error("--webhook-port needs ASH_WEBHOOK_SECRET, the secret set on the webhook");
+        const self = auth.app ? await appBotLogin(auth.app) : undefined;
+        startWebhooks({
+          port: Number(opts.webhookPort),
+          secret,
+          filter: new DeliveryFilter(
+            new Set(repos.map((r) => `${r.owner}/${r.name}`.toLowerCase())),
+            self,
+          ),
+          wake: (d) => {
+            log(`webhook: ${d.event} on ${d.repo ?? "?"} from ${d.sender ?? "?"}: polling now`);
+            state.wake = true;
+          },
+          log,
+        }).unref();
+        log(
+          `Listening for GitHub webhooks on port ${opts.webhookPort}${self ? ` (ignoring ${self}'s own)` : ""}`,
+        );
+      }
       log(
-        `Watching ${repos.map((r) => `${r.owner}/${r.name}`).join(", ")}: up to ${String(maxRuns)} at once, polling every ${opts.interval}s. Ctrl-C to stop.`,
+        `Watching ${repos.map((r) => `${r.owner}/${r.name}`).join(", ")}${auth.app ? " as a GitHub App" : ""}: up to ${String(maxRuns)} at once, polling every ${interval}s. Ctrl-C to stop.`,
       );
-      const state = { stopping: false };
       const stopped = (): boolean => state.stopping;
       // pnpm passes Ctrl-C on as well, so one press can arrive twice: ignore a repeat within a second.
       let firstStopAt = 0;
@@ -211,10 +273,14 @@ program
             : "Stopping.",
         );
       });
+      const woken = (): boolean => state.wake;
       while (!stopped()) {
+        state.wake = false;
         await daemon.poll();
         const until = Date.now() + intervalMs;
-        while (!stopped() && Date.now() < until) await new Promise((r) => setTimeout(r, 250));
+        while (!stopped() && !woken() && Date.now() < until) {
+          await new Promise((r) => setTimeout(r, 250));
+        }
       }
       await daemon.idle();
       store.close();
