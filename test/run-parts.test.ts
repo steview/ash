@@ -273,3 +273,29 @@ describe("prompt and pull request text", () => {
     expect(body).toContain("2 commits");
   });
 });
+
+describe("container timeouts", () => {
+  it("removes the container itself when a run goes over its time", async () => {
+    const { Docker } = await import("../src/docker/docker.js");
+    const calls: string[][] = [];
+    let finish: (() => void) | undefined;
+    const fake = (cmd: string, args: readonly string[]) => {
+      calls.push([cmd, ...args]);
+      if (args[0] === "run") {
+        return new Promise<{ code: number; stdout: string; stderr: string; timedOut: boolean }>(
+          (resolve) => {
+            finish = () => {
+              resolve({ code: 137, stdout: "", stderr: "", timedOut: false });
+            };
+          },
+        );
+      }
+      if (args[0] === "rm") finish?.();
+      return Promise.resolve({ code: 0, stdout: "", stderr: "", timedOut: false });
+    };
+    const docker = new Docker(fake);
+    const r = await docker.run({ name: "slow", image: "img" }, { timeoutMs: 10 });
+    expect(r.timedOut).toBe(true);
+    expect(calls.some((c) => c.join(" ") === "docker rm --force --volumes slow")).toBe(true);
+  });
+});

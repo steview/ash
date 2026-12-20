@@ -107,12 +107,31 @@ export class Docker {
   }
 
   /** Runs a container to completion and returns how it ended. */
-  run(spec: ContainerSpec, opts?: ExecOptions): Promise<ExecResult> {
-    return this.execFn(
-      this.bin,
-      ["run", "--rm", "--label", "ash=run", ...containerArgs(spec)],
-      opts,
-    );
+  /**
+   * Runs a container to completion and returns how it ended. A timeout
+   * removes the container itself: stopping only the `docker run` client can
+   * leave the container working on long after the limit.
+   */
+  async run(spec: ContainerSpec, opts: ExecOptions = {}): Promise<ExecResult> {
+    const { timeoutMs, ...rest } = opts;
+    const state = { timedOut: false };
+    const timer =
+      timeoutMs === undefined
+        ? undefined
+        : setTimeout(() => {
+            state.timedOut = true;
+            void this.remove(spec.name);
+          }, timeoutMs);
+    try {
+      const r = await this.execFn(
+        this.bin,
+        ["run", "--rm", "--label", "ash=run", ...containerArgs(spec)],
+        rest,
+      );
+      return { ...r, timedOut: state.timedOut || r.timedOut };
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
   }
 
   async remove(name: string): Promise<void> {
