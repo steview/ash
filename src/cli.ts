@@ -138,11 +138,14 @@ program
     },
   );
 
-/** Removes the containers and network an abandoned run left behind. */
+/**
+ * Removes the containers and network an abandoned run left behind, in
+ * whichever runtimes are installed.
+ */
 async function removeRunContainers(execFn: Exec, key: string): Promise<void> {
   const prefix = names.network(parseTicketKey(key));
-  const ids = (
-    await execFn("docker", [
+  for (const bin of ["docker", "podman"]) {
+    const listed = await execFn(bin, [
       "ps",
       "--all",
       "--quiet",
@@ -150,13 +153,13 @@ async function removeRunContainers(execFn: Exec, key: string): Promise<void> {
       "label=ash=run",
       "--filter",
       `name=^${prefix}-`,
-    ])
-  ).stdout
-    .split("\n")
-    .filter(Boolean);
-  if (ids.length) await execFn("docker", ["rm", "--force", "--volumes", ...ids]);
-  await execFn("docker", ["network", "rm", prefix]);
-  if (ids.length) console.log(`Removed ${String(ids.length)} container(s) left by ${key}`);
+    ]).catch(() => undefined);
+    if (!listed || listed.code !== 0) continue;
+    const ids = listed.stdout.split("\n").filter(Boolean);
+    if (ids.length) await execFn(bin, ["rm", "--force", "--volumes", ...ids]);
+    await execFn(bin, ["network", "rm", prefix]);
+    if (ids.length) console.log(`Removed ${String(ids.length)} container(s) left by ${key}`);
+  }
 }
 
 const storePath = (): string => join(process.env.ASH_HOME ?? join(homedir(), ".ash"), "ash.db");

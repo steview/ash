@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { stringify } from "yaml";
 import { repoPath, type GitHub, type RepoRef } from "../github/client.js";
 import { LABEL_DEFINITIONS } from "../github/issues.js";
+import { runtimeFor } from "../docker/docker.js";
 import type { Exec } from "../util/exec.js";
 import { agentSettings, loadConfig, ROLES, type Config } from "./config.js";
 import { loadServices } from "./services.js";
@@ -58,21 +59,28 @@ export async function doctor(input: DoctorInput): Promise<DoctorReport> {
       : { status: "fail", what: "git isn't installed", fix: "install git" },
   );
 
-  const docker = await input.exec("docker", ["version", "--format", "{{.Server.Version}}"]);
-  add(
-    docker.code === 0
-      ? { status: "ok", what: `Docker ${docker.stdout.trim()} is running` }
-      : {
-          status: "fail",
-          what: "Docker isn't reachable",
-          fix: "start Docker Engine, OrbStack, Docker Desktop or Colima, and check `docker version` works",
-        },
-  );
-
   await checkGitHub(input, add);
 
   let config: Config | undefined;
   if (input.dir) config = await checkProject(input.dir, add);
+
+  const runtime = runtimeFor(config?.sandbox ?? "docker");
+  const label = runtime.name === "podman" ? "Podman" : "Docker";
+  const engine = await input
+    .exec(runtime.bin, ["version", "--format", runtime.versionFormat])
+    .catch(() => undefined);
+  add(
+    engine?.code === 0
+      ? { status: "ok", what: `${label} ${engine.stdout.trim()} is running` }
+      : {
+          status: "fail",
+          what: `${label} isn't reachable`,
+          fix:
+            runtime.name === "podman"
+              ? "install Podman, start `podman machine` if you use one, and check `podman version` works"
+              : "start Docker Engine, OrbStack, Docker Desktop or Colima, and check `docker version` works",
+        },
+  );
 
   const providers = new Set(
     ROLES.map((r) => (config ? agentSettings(config, r).provider : "claude-code")),
