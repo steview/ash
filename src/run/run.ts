@@ -697,6 +697,12 @@ class TicketRun {
     if (feedback) await this.writeInput("pr-feedback.md", feedback);
     if (answers) await this.writeInput("answers.md", answers);
 
+    // Check the base itself, before its merge: the merged tree can hold conflict markers.
+    if (!this.cloud) {
+      await this.git("checkout", "--quiet", "--detach", this.record.base);
+      await this.baselineFirst();
+      await this.git("checkout", "--quiet", this.record.branch);
+    }
     const merged = await this.execFn("git", [
       "-C",
       this.dirs.workspace,
@@ -736,7 +742,7 @@ class TicketRun {
       );
       return;
     }
-    await this.baselineFirst();
+    if (this.cloud) await this.baselineFirst();
     const session = { id: randomUUID(), resume: false };
     await rm(join(this.dirs.output, "reply.md"), { force: true });
     await this.runAgent(
