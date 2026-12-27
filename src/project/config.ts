@@ -3,6 +3,10 @@ import { join } from "node:path";
 import { parse } from "yaml";
 import { z } from "zod";
 
+/** The version of each coding agent Ash installs unless a project names another. */
+const AGENT_VERSIONS = { "claude-code": "2.1.353", opencode: "2.6.7", script: "none" } as const;
+const PROVIDERS = ["claude-code", "opencode", "script"] as const;
+
 /**
  * A project's `.ash/config.yml`. Every field has a default, so a project
  * that writes nothing still works: the file only holds what it changes.
@@ -10,21 +14,27 @@ import { z } from "zod";
 const AgentSchema = z
   .object({
     /** Which coding agent runs. */
-    provider: z.enum(["claude-code", "script"]).default("claude-code"),
-    /** The model, in the agent's own naming. Unset means the agent's default. */
+    provider: z.enum(PROVIDERS).default("claude-code"),
+    /** The model, in the agent's own naming. Unset means the agent's default; OpenCode needs one. */
     model: z.string().min(1).optional(),
-    /** Agent version to install in the worker image. */
-    version: z.string().min(1).default("2.1.353"),
+    /** Agent version to install in the worker image. Unset means the one Ash is tested with. */
+    version: z.string().min(1).optional(),
     /** For the "script" agent: a shell command run in place of a coding agent. */
     script: z.string().min(1).optional(),
   })
-  .strict();
+  .strict()
+  .transform((a) => ({ ...a, version: a.version ?? AGENT_VERSIONS[a.provider] }));
 
-/** A role's settings: any it leaves out come from `agent`. */
+/**
+ * A role's settings: any it leaves out come from `agent`. A role that names a
+ * different provider doesn't take `agent`'s model or version, which mean
+ * nothing to another agent.
+ */
 const RoleSchema = z
   .object({
-    provider: z.enum(["claude-code", "script"]).optional(),
+    provider: z.enum(PROVIDERS).optional(),
     model: z.string().min(1).optional(),
+    version: z.string().min(1).optional(),
     script: z.string().min(1).optional(),
   })
   .strict();
@@ -37,7 +47,7 @@ export const ConfigSchema = z
     /** The branch Ash works from and opens pull requests against. */
     base: z.string().min(1).default("main"),
     /** The coding agent for every role, unless a role says otherwise. */
-    agent: AgentSchema.default({ provider: "claude-code", version: "2.1.353" }),
+    agent: AgentSchema.default({ provider: "claude-code", version: AGENT_VERSIONS["claude-code"] }),
     /** Per-role agent and model: plan, build, code_review, correctness_review. */
     roles: z
       .object({
@@ -146,8 +156,14 @@ export const REVIEWER_MODEL = "opus";
 export function agentSettings(config: Config, role: Role): AgentSettings {
   const r = config.roles[role] ?? {};
   const settings: AgentSettings = {
-    ...config.agent,
-    ...(r.provider ? { provider: r.provider } : {}),
+    ...(r.provider && r.provider !== config.agent.provider
+      ? {
+          provider: r.provider,
+          version: AGENT_VERSIONS[r.provider],
+          ...(config.agent.script ? { script: config.agent.script } : {}),
+        }
+      : config.agent),
+    ...(r.version ? { version: r.version } : {}),
     ...(r.model ? { model: r.model } : {}),
     ...(r.script ? { script: r.script } : {}),
   };

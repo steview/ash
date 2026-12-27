@@ -1,4 +1,5 @@
 import { claudeModelUsed, formatClaudeLine } from "./claude-stream.js";
+import { npmAgentLayer } from "./npm.js";
 import type { AgentProvider } from "./types.js";
 
 /**
@@ -9,14 +10,7 @@ import type { AgentProvider } from "./types.js";
 export function claudeCode(version: string): AgentProvider {
   return {
     name: "claude-code",
-    imageLayer: () =>
-      [
-        "COPY --from=docker.io/library/node:24-trixie-slim /usr/local/bin/node /usr/local/bin/node",
-        "COPY --from=docker.io/library/node:24-trixie-slim /usr/local/lib/node_modules /usr/local/lib/node_modules",
-        "RUN ln -sf ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm \\",
-        `  && npm install --global @anthropic-ai/claude-code@${version} \\`,
-        "  && npm cache clean --force",
-      ].join("\n"),
+    imageLayer: () => npmAgentLayer(`@anthropic-ai/claude-code@${version}`),
     command: ({ promptPath, model, session }) => [
       "claude",
       "--print",

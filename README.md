@@ -67,9 +67,23 @@ A project's `.ash/` folder holds `Containerfile`, `check`, and optionally `servi
 
 **Runtimes.** Ash drives Docker by default, which also covers OrbStack, Docker Desktop and Colima. Set `sandbox: podman` in `.ash/config.yml` to use Podman instead. Rootless Podman runs containers with `--userns=keep-id`, so files workers write still belong to you.
 
-**Network.** Workers run on a private network with no route out. The only way out is Ash's egress proxy, a small container running [`egress/proxy.js`](egress/proxy.js), which lets through only the allowed hosts. Those are the agent's own (for Claude Code, `api.anthropic.com`, `platform.claude.com` and `claude.ai`), the common package registries and GitHub's download hosts, and anything in `egress.allow` in `.ash/config.yml` (`*.example.com` matches subdomains). Services are reached directly. `egress.mode` is `enforce` by default. Set it to `log` to let everything through but list unlisted hosts, or to `off` to give workers the open network. Every decision is in the run folder's `logs/egress.log`, and the pull request's gate table says what was blocked.
+**Network.** Workers run on a private network with no route out. The only way out is Ash's egress proxy, a small container running [`egress/proxy.js`](egress/proxy.js), which lets through only the allowed hosts. Those are the agent's own (for Claude Code, `api.anthropic.com`, `platform.claude.com` and `claude.ai`; for OpenCode, `opencode.ai` and `models.opencode.ai`), the common package registries and GitHub's download hosts, and anything in `egress.allow` in `.ash/config.yml` (`*.example.com` matches subdomains). Services are reached directly. `egress.mode` is `enforce` by default. Set it to `log` to let everything through but list unlisted hosts, or to `off` to give workers the open network. Every decision is in the run folder's `logs/egress.log`, and the pull request's gate table says what was blocked.
 
 Claude Code signs in with `CLAUDE_CODE_OAUTH_TOKEN` (from `claude setup-token`, for your own subscription) or `ANTHROPIC_API_KEY`. Credentials are passed to the container by name, never on a command line. On networks whose proxy inspects TLS, set `ASH_EXTRA_CA_CERT` to the proxy's certificate file.
+
+### Coding agents
+
+Claude Code is the default. `agent` in `.ash/config.yml` changes it for every role, and `roles` for one, so one agent can build and another review:
+
+```yaml
+agent: { provider: opencode, model: opencode/deepseek-v4.1-flash-free }
+roles:
+  correctness_review: { provider: claude-code, model: opus }
+```
+
+**OpenCode (not yet proven on a whole ticket).** Ash installs [OpenCode](https://opencode.ai) 2 and runs it against OpenCode's own gateway, so a model is always named `opencode/<model>`. The gateway has free models that need no account; `OPENCODE_API_KEY`, a key from its Console, opens the paid ones. Ash insists on a named model, because some of the free ones keep or train on the code they are sent. [OpenCode's list](https://opencode.ai/docs/zen) says which, and `ash doctor` warns about them. Ash also turns off OpenCode's helper agents, which could pick a different model. On 27 December 2026, `deepseek-v4.1-flash-free` and `hy4-flash-free` were the ones stated to keep nothing. Free models come and go, and share a usage limit OpenCode doesn't publish. If OpenCode stops on that limit, the run fails and says so on the ticket; add `ash:go` to try again later.
+
+A role that names a different provider takes neither the model nor the version set in `agent`. `version` pins an agent's version; otherwise Ash installs the one it is tested with.
 
 ### Claude cloud sessions
 
