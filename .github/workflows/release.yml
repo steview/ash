@@ -9,6 +9,8 @@ on:
 permissions:
   contents: read
   packages: write
+  # npm trusted publishing: npm trusts this workflow, by its file name, instead of a token.
+  id-token: write
 
 jobs:
   npm:
@@ -26,9 +28,9 @@ jobs:
         run: test "v$(node -p 'require("./package.json").version')" = "$GITHUB_REF_NAME"
       - run: pnpm check
       - run: pnpm build
+      # Trusted publishing needs npm 11.5.1 or later.
+      - run: npm install --global npm@11
       - run: npm publish --access public
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
 
   image:
     needs: npm
