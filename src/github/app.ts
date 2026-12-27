@@ -119,3 +119,25 @@ export async function appBotLogin(
   if (!res.ok) throw new GitHubError(res.status, "GET", "/app", text.slice(0, 500));
   return `${(JSON.parse(text) as { slug: string }).slug}[bot]`;
 }
+
+/** What the App may do on one repository's installation, such as { contents: "write" }. */
+export async function installationPermissions(
+  creds: AppCredentials,
+  repo: RepoRef,
+  opts: { fetch?: Fetch; now?: () => number; baseUrl?: string } = {},
+): Promise<Record<string, string>> {
+  const f = opts.fetch ?? fetch;
+  const now = opts.now ?? (() => Date.now());
+  const path = `/repos/${repo.owner}/${repo.name}/installation`;
+  const res = await f(`${opts.baseUrl ?? "https://api.github.com"}${path}`, {
+    headers: {
+      accept: "application/vnd.github+json",
+      authorization: `Bearer ${appJwt(creds, Math.floor(now() / 1000))}`,
+      "x-github-api-version": "2022-11-28",
+      "user-agent": "ash",
+    },
+  });
+  const text = await res.text();
+  if (!res.ok) throw new GitHubError(res.status, "GET", path, text.slice(0, 500));
+  return (JSON.parse(text) as { permissions?: Record<string, string> }).permissions ?? {};
+}
