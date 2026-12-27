@@ -28,6 +28,11 @@ export interface DoctorInput {
   gh?: GitHub | Error;
   repo?: RepoRef;
   /**
+   * Set when Ash signs in to GitHub as an App: its bot login, and what its
+   * installation on `repo` may do. `gh` then holds installation tokens.
+   */
+  app?: { bot: string; permissions?: Record<string, string> };
+  /**
    * A project on GitLab or with tickets in Linear, signed in, or the reason
    * it couldn't be. GitHub projects are checked through `gh` and `repo`.
    */
@@ -208,30 +213,39 @@ async function checkGitHub(
     return;
   }
   const gh = input.gh;
-  try {
-    const user = await gh.get<{ login: string }>("/user");
-    add({ status: "ok", what: `GitHub: signed in as ${user.login}` });
-  } catch (err) {
-    add({
-      status: "fail",
-      what: `GitHub refused the token: ${message(err)}`,
-      fix: "run `gh auth login`, or set GITHUB_TOKEN to a working token",
-    });
-    return;
-  }
+  if (input.app) {
+    add({ status: "ok", what: `GitHub: signs in as the App ${input.app.bot}` });
+  } else
+    try {
+      const user = await gh.get<{ login: string }>("/user");
+      add({ status: "ok", what: `GitHub: signed in as ${user.login}` });
+    } catch (err) {
+      add({
+        status: "fail",
+        what: `GitHub refused the token: ${message(err)}`,
+        fix: "run `gh auth login`, or set GITHUB_TOKEN to a working token",
+      });
+      return;
+    }
   if (!input.repo) return;
   const name = `${input.repo.owner}/${input.repo.name}`;
   try {
     const repo = await gh.get<{ permissions?: { push?: boolean }; has_issues?: boolean }>(
       repoPath(input.repo),
     );
+    const canPush = input.app
+      ? input.app.permissions?.contents === "write"
+      : repo.permissions?.push === true;
+    const who = input.app ? "the App" : "the token";
     add(
-      repo.permissions?.push
-        ? { status: "ok", what: `${name}: the token can push` }
+      canPush
+        ? { status: "ok", what: `${name}: ${who} can push` }
         : {
             status: "fail",
-            what: `${name}: the token can't push`,
-            fix: "use a token with write access to the repository",
+            what: `${name}: ${who} can't push`,
+            fix: input.app
+              ? "give the App read and write access to Contents, and accept the new permissions on its installation"
+              : "use a token with write access to the repository",
           },
     );
     if (repo.has_issues === false) {

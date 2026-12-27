@@ -121,6 +121,43 @@ describe("ash doctor", () => {
     expect(renderDoctor(report)).toContain("fix: run `chmod +x .ash/check` and commit it");
   });
 
+  it("checks a GitHub App by its installation, not by /user", async () => {
+    const appGh = (contents: string) => ({
+      gh: {
+        get: async (path: string) => {
+          await Promise.resolve();
+          if (path === "/user") throw new Error("installation tokens can't read /user");
+          return { has_issues: true };
+        },
+        list: async () => {
+          await Promise.resolve();
+          return allLabels.map((name) => ({ name }));
+        },
+      } as unknown as GitHub,
+      app: { bot: "ash-steview[bot]", permissions: { contents } },
+    });
+    const ok = await doctor({
+      exec: exec(true),
+      env: {},
+      nodeVersion: "22.13.0",
+      repo,
+      ...appGh("write"),
+    });
+    const what = ok.findings.map((f) => `${f.status} ${f.what}`);
+    expect(what).toContain("ok GitHub: signs in as the App ash-steview[bot]");
+    expect(what).toContain("ok o/r: the App can push");
+    const readOnly = await doctor({
+      exec: exec(true),
+      env: {},
+      nodeVersion: "22.13.0",
+      repo,
+      ...appGh("read"),
+    });
+    expect(readOnly.findings.map((f) => `${f.status} ${f.what}`)).toContain(
+      "fail o/r: the App can't push",
+    );
+  });
+
   it("points at ash init when the project has no .ash folder", async () => {
     const dir = await temp();
     await mkdir(join(dir, "src"));

@@ -1,6 +1,11 @@
 #!/usr/bin/env node
 import { Command } from "commander";
-import { appBotLogin } from "./github/app.js";
+import {
+  appBotLogin,
+  appCredentialsFromEnv,
+  installationPermissions,
+  installationTokens,
+} from "./github/app.js";
 import { GitHub, parseRepo, resolveToken } from "./github/client.js";
 import { DeliveryFilter, startWebhooks } from "./daemon/webhooks.js";
 import { ROUTINE_PROMPT } from "./cloud/cloud.js";
@@ -25,6 +30,7 @@ import { Daemon, parseTicketKey } from "./daemon/daemon.js";
 import { names } from "./naming.js";
 import { Store } from "./daemon/store.js";
 import { renderLedger } from "./daemon/ledger.js";
+import { readFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { renderMermaid, renderText } from "./tree/render.js";
@@ -347,12 +353,26 @@ program
   .action(async (opts: { dir: string; repo?: string }) => {
     const project = opts.repo ? parseProject(opts.repo) : undefined;
     const onGitHub = !project || project.forge === "github";
-    const gh = onGitHub
-      ? await resolveToken().then(
-          (t) => new GitHub(t),
-          (err: unknown) => (err instanceof Error ? err : new Error(String(err))),
-        )
-      : undefined;
+    const asError = (err: unknown): Error => (err instanceof Error ? err : new Error(String(err)));
+    const repo = project && onGitHub ? parseRepo(project.path) : undefined;
+    let gh: GitHub | Error | undefined;
+    let app: { bot: string; permissions?: Record<string, string> } | undefined;
+    if (onGitHub) {
+      try {
+        const creds = await appCredentialsFromEnv(process.env, (p) => readFile(p, "utf8"));
+        if (creds) {
+          app = { bot: await appBotLogin(creds) };
+          if (repo) {
+            app.permissions = await installationPermissions(creds, repo);
+            gh = new GitHub(installationTokens(creds, repo));
+          }
+        } else {
+          gh = new GitHub(await resolveToken());
+        }
+      } catch (err) {
+        gh = asError(err);
+      }
+    }
     const hosts =
       project && (project.forge !== "github" || project.linearTeam)
         ? await connectOne(project, exec).then(
@@ -367,7 +387,8 @@ program
       dir: opts.dir,
       ...(gh ? { gh } : {}),
       ...(hosts ? { hosts } : {}),
-      ...(project && onGitHub ? { repo: parseRepo(project.path) } : {}),
+      ...(repo ? { repo } : {}),
+      ...(app && gh && !(gh instanceof Error) ? { app } : {}),
     });
     console.log(renderDoctor(report));
     if (report.findings.some((f) => f.status === "fail")) process.exitCode = 1;
