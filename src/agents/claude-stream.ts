@@ -1,3 +1,5 @@
+import { short } from "./text.js";
+
 /**
  * Claude Code's `--output-format stream-json` prints one JSON event per line.
  * These helpers turn that into short, readable progress lines.
@@ -19,13 +21,6 @@ interface StreamEvent {
   duration_ms?: number;
   num_turns?: number;
   is_error?: boolean;
-}
-
-const MAX = 160;
-
-function short(text: string): string {
-  const one = text.replace(/\s+/g, " ").trim();
-  return one.length > MAX ? `${one.slice(0, MAX - 1)}…` : one;
 }
 
 function parse(line: string): StreamEvent | undefined {

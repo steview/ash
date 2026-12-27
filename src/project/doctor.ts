@@ -5,6 +5,7 @@ import { repoPath, type GitHub, type RepoRef } from "../github/client.js";
 import { LABEL_DEFINITIONS, LABELS } from "../hosts/labels.js";
 import type { Hosts } from "../hosts/types.js";
 import { runtimeFor } from "../docker/docker.js";
+import { mayKeepCode, openCodeModelProblem } from "../agents/opencode.js";
 import { ROUTINE_ID_ENV, ROUTINE_TOKEN_ENV } from "../cloud/cloud.js";
 import type { Exec } from "../util/exec.js";
 import { agentSettings, loadConfig, ROLES, type Config } from "./config.js";
@@ -109,7 +110,35 @@ export async function doctor(input: DoctorInput): Promise<DoctorReport> {
           },
     );
   }
+  if (config && !cloud) checkOpenCode(config, input.env, add);
   return config ? { findings, config } : { findings };
+}
+
+/** For roles that run OpenCode: its key, by name only, and each model. */
+function checkOpenCode(config: Config, env: NodeJS.ProcessEnv, add: (f: Finding) => void): void {
+  const roles = ROLES.map((r) => agentSettings(config, r)).filter((s) => s.provider === "opencode");
+  if (!roles.length) return;
+  add({
+    status: "ok",
+    what: env.OPENCODE_API_KEY
+      ? "OpenCode credentials are set (OPENCODE_API_KEY)"
+      : "OpenCode has no OPENCODE_API_KEY, so only its free models work",
+  });
+  for (const model of new Set(roles.map((s) => s.model))) {
+    const problem = openCodeModelProblem(model);
+    if (problem)
+      add({
+        status: "fail",
+        what: problem,
+        fix: "set the agent's or role's model in .ash/config.yml",
+      });
+    else if (model && mayKeepCode(model))
+      add({
+        status: "warn",
+        what: `${model} is free, and its provider may keep or learn from your code`,
+        fix: "check it on https://opencode.ai/docs/zen, or use a model that keeps nothing",
+      });
+  }
 }
 
 /** Reads from a GitLab or Linear project, as a run would, to show the sign-in works. */

@@ -1115,6 +1115,9 @@ class TicketRun {
     this.log(
       `${roleName(label)}: ${r.timedOut ? "timed out" : `finished (exit ${String(r.code)})`}${model ? `, model ${model}` : ""}`,
     );
+    const failure = r.timedOut || r.code === 0 ? undefined : agent.failure?.(r.stdout);
+    if (failure)
+      throw new Error(`${roleName(label)}: ${agent.name} stopped with an error: ${failure}`);
   }
 
   /**
@@ -1266,7 +1269,8 @@ class TicketRun {
 
   /** The worker image for an agent: the project's stack, the agent and Ash's layer. */
   private async imageFor(agent: AgentProvider): Promise<string> {
-    const known = this.images.get(agent.name);
+    const layer = agent.imageLayer();
+    const known = this.images.get(layer);
     if (known) return known;
     const image = await perRepo.run(this.forge.cloneUrl, () =>
       buildImages(
@@ -1280,7 +1284,7 @@ class TicketRun {
         this.extraCa,
       ),
     );
-    this.images.set(agent.name, image);
+    this.images.set(layer, image);
     return image;
   }
 
