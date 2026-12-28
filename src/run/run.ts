@@ -447,6 +447,10 @@ class TicketRun {
     await this.docker.remove(names.egress(this.ticket));
     await this.docker.removeNetwork(this.network);
     await this.docker.createNetwork(this.network, egress);
+    if (egress && this.docker.runtime.ownOutboundNetwork) {
+      await this.docker.removeNetwork(this.outboundNetwork);
+      await this.docker.createNetwork(this.outboundNetwork);
+    }
     if (egress) await this.startEgress();
     for (const s of this.services) {
       const name = names.service(this.ticket, s.name);
@@ -493,7 +497,9 @@ class TicketRun {
     await this.docker.start({
       name,
       image: PROXY_IMAGE,
-      network: this.docker.runtime.outboundNetwork,
+      network: this.docker.runtime.ownOutboundNetwork
+        ? this.outboundNetwork
+        : this.docker.runtime.outboundNetwork,
       env: {
         ASH_EGRESS_ALLOW: allow.join(","),
         ASH_EGRESS_MODE: this.config.egress.mode,
@@ -546,6 +552,13 @@ class TicketRun {
     if (e?.unlisted.length) this.log(`Egress let through unlisted hosts: ${e.unlisted.join(", ")}`);
     for (const name of this.started) await this.docker.remove(name);
     await this.docker.removeNetwork(this.network);
+    if (this.docker.runtime.ownOutboundNetwork)
+      await this.docker.removeNetwork(this.outboundNetwork);
+  }
+
+  /** The egress proxy's own way out, on runtimes that need one per run. */
+  private get outboundNetwork(): string {
+    return `${this.network}-out`;
   }
 
   /** Investigates and posts a plan for review, or stops with a question. */

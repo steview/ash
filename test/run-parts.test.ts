@@ -352,6 +352,8 @@ describe("container runtimes", () => {
     await podman.start({ name: "worker", image: "w" });
     expect(calls[0]).not.toContain("--userns=keep-id");
     expect(calls[1]).toContain("--userns=keep-id");
+    await podman.prepareVolume("cache", "w", "501:20");
+    expect(calls[2]).toContain("--userns=keep-id");
   });
 
   it("drives Podman like Docker, keeping the host user's id when rootless", async () => {
@@ -359,11 +361,13 @@ describe("container runtimes", () => {
     expect(runtimeFor("docker")).toMatchObject({
       bin: "docker",
       outboundNetwork: "bridge",
+      ownOutboundNetwork: false,
       runArgs: [],
     });
     expect(runtimeFor("podman", true)).toMatchObject({
       bin: "podman",
       outboundNetwork: "podman",
+      ownOutboundNetwork: true,
       runArgs: ["--userns=keep-id"],
     });
     expect(runtimeFor("podman", false).runArgs).toEqual([]);

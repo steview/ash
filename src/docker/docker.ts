@@ -44,6 +44,13 @@ export interface Runtime {
   readonly bin: string;
   /** The network with a route out, for the egress proxy. */
   readonly outboundNetwork: string;
+  /**
+   * Give each run's egress proxy a network of its own for the way out instead.
+   * On Podman's default network, once the proxy also joins the run's internal
+   * network, that network's DNS answers first and can't resolve public names;
+   * a network Ash creates resolves both.
+   */
+  readonly ownOutboundNetwork: boolean;
   /** Extra arguments for every container Ash runs. */
   readonly runArgs: readonly string[];
   /** A Go template for `version --format` that prints the engine's version. */
@@ -64,6 +71,7 @@ export function runtimeFor(
       name,
       bin: "podman",
       outboundNetwork: "podman",
+      ownOutboundNetwork: true,
       runArgs: rootless ? ["--userns=keep-id"] : [],
       versionFormat: "{{.Client.Version}}",
     };
@@ -72,6 +80,7 @@ export function runtimeFor(
     name,
     bin: "docker",
     outboundNetwork: "bridge",
+    ownOutboundNetwork: false,
     runArgs: [],
     versionFormat: "{{.Server.Version}}",
   };
@@ -128,11 +137,16 @@ export class Docker {
     }
   }
 
-  /** Creates a named volume if needed and makes it writable by the given user. */
+  /**
+   * Creates a named volume if needed and makes it writable by the given user.
+   * It uses the same user mapping as workers: under rootless Podman's
+   * keep-id, an owner set without it is a different id to the worker.
+   */
   async prepareVolume(volume: string, image: string, owner: string): Promise<void> {
     await this.docker([
       "run",
       "--rm",
+      ...this.runtime.runArgs,
       "--user",
       "root",
       "--mount",
