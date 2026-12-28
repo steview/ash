@@ -28,6 +28,7 @@ import type { Tree } from "./tree/graph.js";
 import { exec, type Exec } from "./util/exec.js";
 import { Daemon, parseTicketKey } from "./daemon/daemon.js";
 import { names } from "./naming.js";
+import { parseStatusPort, startStatusPage, type StatusPage } from "./daemon/status-page.js";
 import { Store } from "./daemon/store.js";
 import { renderLedger, renderLimits } from "./daemon/ledger.js";
 import { parsePauseAt } from "./daemon/guard.js";
@@ -241,6 +242,11 @@ program
     "--webhook-port <port>",
     "also listen for GitHub webhooks on this port, signed with ASH_WEBHOOK_SECRET; each one triggers a poll",
   )
+  .option(
+    "--status-port <port>",
+    "show a status page on this port, to this machine only; or off",
+    "4274",
+  )
   .option("--model <model>", "use this model for every role instead of the project's settings")
   .option(
     "--script <command>",
@@ -249,6 +255,7 @@ program
   .action(
     async (opts: {
       repo: string[];
+      statusPort: string;
       maxRuns: string;
       pauseAt: string;
       interval?: string;
@@ -259,6 +266,7 @@ program
       const specs = opts.repo.map(parseProject);
       const maxRuns = Number(opts.maxRuns);
       const pauseAt = parsePauseAt(opts.pauseAt);
+      const statusPort = parseStatusPort(opts.statusPort);
       const interval = opts.interval ?? (opts.webhookPort ? "300" : "30");
       const intervalMs = Number(interval) * 1000;
       if (!Number.isInteger(maxRuns) || maxRuns < 1)
@@ -276,8 +284,15 @@ program
         ...(opts.model ? { model: opts.model } : {}),
         ...(opts.script ? { provider: "script" as const, script: opts.script } : {}),
       };
+      /** The last thing each running ticket said, for the status page. */
+      const activity = new Map<string, string>();
+      const tell = (key: string, line: string): void => {
+        activity.set(key, line);
+        log(`${key}: ${line}`);
+      };
       const daemon = new Daemon({
         store,
+        watchWaiting: statusPort !== undefined,
         projects: auth.projects,
         maxRuns,
         pauseAt,
@@ -289,7 +304,7 @@ program
             echo: false,
             onUsage,
             log: (line) => {
-              log(`${ticket.owner}/${ticket.repo}#${String(ticket.number)}: ${line}`);
+              tell(`${ticket.owner}/${ticket.repo}#${String(ticket.number)}`, line);
             },
           }),
         learn: (pull, hosts, onUsage) =>
@@ -299,7 +314,7 @@ program
             echo: false,
             onUsage,
             log: (line) => {
-              log(`${pull.owner}/${pull.repo}!${String(pull.number)}: ${line}`);
+              tell(`${pull.owner}/${pull.repo}!${String(pull.number)}`, line);
             },
           }),
       });
@@ -332,6 +347,30 @@ program
       log(
         `Watching ${specs.map(projectName).join(", ")}${auth.app ? " as a GitHub App" : ""}: up to ${String(maxRuns)} at once, polling every ${interval}s. Ctrl-C to stop.`,
       );
+      let page: StatusPage | undefined;
+      if (statusPort !== undefined) {
+        page = await startStatusPage({
+          port: statusPort,
+          read: () => {
+            const now = new Date();
+            const active = store.active();
+            for (const key of activity.keys()) {
+              if (!active.some((r) => r.ticket === key)) activity.delete(key);
+            }
+            return {
+              now,
+              projects: specs.map(projectName),
+              maxRuns,
+              daemon: daemon.status(),
+              active,
+              finished: store.finished(20),
+              limits: store.limits(now),
+              activity,
+            };
+          },
+          log,
+        });
+      }
       const stopped = (): boolean => state.stopping;
       // pnpm passes Ctrl-C on as well, so one press can arrive twice: ignore a repeat within a second.
       let firstStopAt = 0;
@@ -360,6 +399,7 @@ program
         }
       }
       await daemon.idle();
+      page?.close();
       store.close();
     },
   );

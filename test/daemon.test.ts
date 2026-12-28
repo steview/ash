@@ -155,8 +155,13 @@ class FakeGitHub {
     this.calls.push(`LIST ${path}`);
     if (path.endsWith("/pulls?state=open")) {
       return [...this.openPrBranches].map((b) => {
-        const n = Number(/^ash\/(\d+)/.exec(b)?.[1]);
-        return { number: 100 + n, head: { ref: b, sha: "x" } };
+        const n = Number(/^ash\/(\d+)/.exec(b)?.[1] ?? 899);
+        return {
+          number: 100 + n,
+          title: `Pull for ${b}`,
+          html_url: `https://x/pull/${b}`,
+          head: { ref: b, sha: "x" },
+        };
       }) as T[];
     }
     const byLabel = /\/issues\?state=(open|closed)&labels=([^&]+)/.exec(path);
@@ -228,7 +233,7 @@ class FakeGitHub {
 
 const repo = { owner: "o", name: "r" };
 
-function setup(maxRuns = 1) {
+function setup(maxRuns = 1, watchWaiting = false) {
   const gh = new FakeGitHub();
   const host = new GitHubHost(gh as unknown as GitHub, repo);
   const hosts = { tracker: host, forge: host };
@@ -244,6 +249,7 @@ function setup(maxRuns = 1) {
     projects: [hosts],
     maxRuns,
     treeEvery: 1000,
+    watchWaiting,
     pauseAt: 0.9,
     now: () => clock.now,
     log: (l) => lines.push(l),
@@ -584,5 +590,77 @@ describe("learning from finished pull requests", () => {
     const s = new Store(":memory:");
     expect(s.claim("o/r#1", t0)).toBeDefined();
     expect(s.claim("o/r!1", t0)).toBeDefined();
+  });
+});
+
+describe("what is waiting for a person", () => {
+  it("lists plans, questions, pull requests and proposed rules, but not what a person has answered", async () => {
+    const { gh, daemon } = setup(1, true);
+    gh.add(1, ["ash:plan-review"]);
+    gh.add(2, ["ash:needs-human", "ash:pr-open"]);
+    gh.add(3, ["ash:pr-open"]);
+    gh.add(4, ["ash:needs-human", "ash:go"]);
+    gh.add(5, []);
+    gh.openPrBranches.add("ash/2-two").add("ash/3-three").add("ash/rules");
+    await daemon.poll();
+    const waiting = daemon.status().waiting;
+    expect(waiting.map((w) => w.key).sort()).toEqual(["o/r!999", "o/r#1", "o/r#2", "o/r#3"]);
+    const by = (key: string) => waiting.find((w) => w.key === key);
+    expect(by("o/r#1")?.why).toContain("Read the plan");
+    expect(by("o/r#2")?.why).toContain("Ash stopped");
+    expect(by("o/r#3")?.url).toBe("https://x/pull/ash/3-three");
+    expect(by("o/r!999")?.why).toContain("rules");
+  });
+
+  it("drops a ticket as soon as Ash picks it up, and looks again within a minute", async () => {
+    const { gh, daemon, clock } = setup(1, true);
+    gh.add(1, ["ash:plan-review"]);
+    await daemon.poll();
+    expect(daemon.status().waiting).toHaveLength(1);
+    gh.setLabels(1, ["ash:plan-review", "ash:go"]);
+    await daemon.poll();
+    expect(daemon.status().waiting).toEqual([]);
+    gh.add(2, ["ash:needs-human"]);
+    clock.now = new Date(clock.now.getTime() + 60_000);
+    await daemon.poll();
+    expect(daemon.status().waiting.map((w) => w.key)).toEqual(["o/r#2"]);
+  });
+
+  it("asks for nothing extra when there is no status page", async () => {
+    const { gh, daemon } = setup(1);
+    await daemon.poll();
+    expect(gh.calls.filter((c) => c.includes("state=open&labels=ash%3Aplan-review"))).toEqual([]);
+  });
+
+  it("says why a released ticket can't start, until it can", async () => {
+    const { gh, daemon, started } = setup(1, true);
+    gh.add(1, []);
+    gh.add(2, ["ash:go"]);
+    gh.blockers.set(2, [1]);
+    await daemon.poll();
+    expect(daemon.status().held).toMatchObject([{ key: "o/r#2", why: "blocked by #1" }]);
+    const blocker = gh.issues.get(1);
+    if (blocker) blocker.state = "closed";
+    await daemon.poll();
+    expect(started).toEqual([2]);
+    expect(daemon.status().held).toEqual([]);
+  });
+
+  it("keeps a project's last poll error until a poll works", async () => {
+    const { gh, daemon } = setup(1, true);
+    const list = gh.list.bind(gh);
+    gh.list = () => Promise.reject(new Error("GitHub is down"));
+    await daemon.poll();
+    expect(daemon.status().problems).toEqual(["o/r: poll failed: GitHub is down"]);
+    gh.list = list;
+    await daemon.poll();
+    expect(daemon.status().problems).toEqual([]);
+  });
+
+  it("keeps each run's title and address in the ledger", async () => {
+    const { gh, daemon, store } = setup(1);
+    gh.add(1, ["ash:go"]);
+    await daemon.poll();
+    expect(store.active()).toMatchObject([{ title: "Ticket 1", url: "https://x/1" }]);
   });
 });

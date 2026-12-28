@@ -2,7 +2,8 @@ import { limitName, percent } from "../agents/usage.js";
 import { clock } from "./guard.js";
 import type { LedgerRow, LimitReading } from "./store.js";
 
-function duration(from: string | null, to: string | null, now: Date): string {
+/** How long something took, or has taken so far. */
+export function duration(from: string | null, to: string | null, now: Date): string {
   if (!from) return "";
   const ms = (to ? new Date(to) : now).getTime() - new Date(from).getTime();
   const secs = Math.max(0, Math.round(ms / 1000));
