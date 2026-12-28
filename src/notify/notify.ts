@@ -22,6 +22,7 @@ const WORDS: Record<string, string> = {
   "pr-updated": "updated its pull request",
   stopped: "stopped and needs a person",
   "no-changes": "made no changes",
+  "rules-proposed": "proposed rules it learnt from a review",
   failed: "failed",
 };
 

@@ -111,6 +111,11 @@ interface GlMergeRequest {
   source_branch: string;
   target_branch: string;
   sha: string;
+  source_project_id?: number;
+  target_project_id?: number;
+  state?: string;
+  closed_at?: string | null;
+  merged_at?: string | null;
   diff_refs?: { base_sha?: string | null } | null;
   has_conflicts?: boolean;
   detailed_merge_status?: string;
@@ -151,6 +156,8 @@ export function toPull(m: GlMergeRequest): PullRequest {
       : STILL_CHECKING.has(m.detailed_merge_status ?? "")
         ? null
         : true,
+    closed_at: m.closed_at ?? m.merged_at ?? null,
+    merged_at: m.merged_at ?? null,
   };
 }
 
@@ -291,6 +298,16 @@ export class GitLabHost implements Tracker, Forge {
   async openPulls(): Promise<PullRequest[]> {
     const mrs = await this.gl.list<GlMergeRequest>(`${this.project}/merge_requests?state=opened`);
     return mrs.map(toPull);
+  }
+
+  async closedPulls(): Promise<PullRequest[]> {
+    const mrs = await this.gl.get<GlMergeRequest[]>(
+      `${this.project}/merge_requests?state=all&order_by=updated_at&sort=desc&per_page=100`,
+    );
+    return mrs
+      .filter((m) => m.state === "merged" || m.state === "closed")
+      .filter((m) => m.source_project_id === m.target_project_id)
+      .map(toPull);
   }
 
   async getPull(n: number): Promise<PullRequest> {

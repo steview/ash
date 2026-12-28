@@ -26,6 +26,9 @@ export function slug(title: string, max = 40): string {
   return (lastDash > 10 ? cut.slice(0, lastDash) : s.slice(0, max)).replace(/-+$/, "");
 }
 
+/** What names a run that learns from a pull request, so it can't clash with a ticket's. */
+export const learnKey = (pull: number): string => `learn-${String(pull)}`;
+
 /** The run's id, used for container, network and folder names: `owner-repo-12`. */
 export function runId(t: TicketRef): string {
   return `${clean(t.owner)}-${clean(t.repo)}-${clean(t.key ?? String(t.number))}`;

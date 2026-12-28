@@ -34,7 +34,20 @@ import {
   type PullRequest,
   type Tracker,
 } from "../hosts/types.js";
-import { branchName, names, runId, type TicketRef } from "../naming.js";
+import {
+  finishRules,
+  parsePushes,
+  peopleSaid,
+  peoplesRanges,
+  pushesMarker,
+  RULES_BRANCH,
+  RULES_PATH,
+  rulesChange,
+  rulesPullBody,
+  ticketOfBranch,
+  type Push,
+} from "../learn/rules.js";
+import { branchName, learnKey, names, runId, type TicketRef } from "../naming.js";
 import {
   agentSettings,
   ROLES,
@@ -99,6 +112,8 @@ export type Outcome =
   | "pr-updated"
   | "no-changes"
   | "tried"
+  | "rules-proposed"
+  | "nothing-learnt"
   | "failed";
 
 /**
@@ -131,7 +146,7 @@ export interface AgentRunRecord {
 
 export interface RunRecord {
   ticket: string;
-  phase: "plan" | "build" | "respond" | "none";
+  phase: "plan" | "build" | "respond" | "learn" | "none";
   branch: string;
   base: string;
   startedAt: string;
@@ -200,25 +215,11 @@ export async function runTicket(
   const { tracker, forge } = hosts;
 
   const issue = await tracker.getIssue(ticket.number);
-  const record: RunRecord = {
-    ticket: ticketLabel(hosts, ticket.number),
-    phase: "none",
-    branch: branchName(ticket, issue.title),
-    base: "",
-    startedAt: new Date().toISOString(),
-    endedAt: "",
-    agents: [],
-    gate: { baseline: null, check: null, mutation: "skipped" },
-    reviews: [],
-    fixRounds: 0,
-    commits: 0,
-    outcome: "failed",
-    stop: null,
-    pullRequest: null,
-    comment: null,
-    error: null,
+  const record = newRecord(
+    ticketLabel(hosts, ticket.number),
+    branchName(ticket, issue.title),
     folder,
-  };
+  );
   log(`Ticket: ${record.ticket} "${issue.title}"`);
 
   const mirror = await perRepo.run(forge.cloneUrl, () => updateMirror(execFn, ashHome, forge));
@@ -313,6 +314,161 @@ export async function runTicket(
   return record;
 }
 
+/** Learning in the same repository shares one branch and one proposal: one at a time there. */
+const learning = new KeyedMutex();
+
+/**
+ * Works out what a finished pull request of Ash's teaches: what people said on
+ * it, and what they pushed to it themselves. Anything worth a rule goes in the
+ * project's rules file, as a pull request for its owner to accept.
+ */
+export function learnFromPull(
+  hosts: Hosts,
+  execFn: Exec,
+  repo: Pick<TicketRef, "owner" | "repo">,
+  n: number,
+  opts: RunOptions,
+): Promise<RunRecord> {
+  return learning.run(hosts.forge.cloneUrl, () => learnOne(hosts, execFn, repo, n, opts));
+}
+
+async function learnOne(
+  hosts: Hosts,
+  execFn: Exec,
+  repo: Pick<TicketRef, "owner" | "repo">,
+  n: number,
+  opts: RunOptions,
+): Promise<RunRecord> {
+  const { tracker, forge } = hosts;
+  const log = opts.log ?? (() => undefined);
+  const name = `${forge.path}${forge.kind === "gitlab" ? "!" : "#"}${String(n)}`;
+  const pull = await forge.getPull(n);
+  const number = ticketOfBranch(pull.head.ref);
+  if (number === undefined) throw new Error(`Ash didn't open ${name}: there's no ticket behind it`);
+  if (!pull.closed_at) throw new Error(`${name} is still open: Ash learns once people finish it`);
+
+  const ref: TicketRef = { owner: repo.owner, repo: repo.repo, number, key: learnKey(n) };
+  const ashHome = opts.home ?? process.env.ASH_HOME ?? join(homedir(), ".ash");
+  const folder = join(ashHome, "runs", runId(ref));
+  const issue = await tracker.getIssue(number);
+  const record = newRecord(name, RULES_BRANCH, folder);
+  record.phase = "learn";
+  log(`Learning from ${name} "${pull.title}"`);
+
+  const mirror = await perRepo.run(forge.cloneUrl, () => updateMirror(execFn, ashHome, forge));
+  const configured = await configAt(execFn, mirror, join(folder, "config"), opts.base ?? "HEAD");
+  const config: Config = opts.base ? { ...configured, base: opts.base } : configured;
+  const nothing = (why: string): RunRecord => {
+    log(`Nothing to learn: ${why}`);
+    record.outcome = "nothing-learnt";
+    record.endedAt = new Date().toISOString();
+    return record;
+  };
+  if (!config.learn) return nothing("the project sets learn: false");
+  const said = peopleSaid(
+    await forge.conversation(n),
+    await tracker.listComments(number),
+    pull.created_at,
+  );
+  const pushed = await peoplesCommits(execFn, mirror, pull);
+  if (!said && !pushed) return nothing("nobody commented on it or pushed to it");
+
+  const proposal = (await forge.openPulls()).find((p) => p.head.ref === RULES_BRANCH);
+  const run = new TicketRun(
+    hosts,
+    execFn,
+    ref,
+    issue,
+    config,
+    mirror,
+    folder,
+    record,
+    opts,
+    proposal,
+  );
+  try {
+    await run.setUp();
+    await run.learn(pull, { said, pushed });
+  } catch (err) {
+    record.error = err instanceof Error ? err.message : String(err);
+    record.outcome = "failed";
+    throw err;
+  } finally {
+    await run.tearDown();
+    record.endedAt = new Date().toISOString();
+    await mkdir(folder, { recursive: true });
+    await writeFile(join(folder, "run.json"), `${JSON.stringify(record, null, 2)}\n`);
+    if (opts.publish && record.outcome !== "nothing-learnt") {
+      const { outcome, pullRequest, comment, error, stop } = record;
+      const summary = {
+        ticket: name,
+        title: pull.title,
+        outcome,
+        pullRequest,
+        comment,
+        error,
+        stop,
+      };
+      for (const line of await notifyRun(config, summary, opts.env ?? process.env)) log(line);
+    }
+  }
+  return record;
+}
+
+/** The most of a diff an agent is given to learn from, in characters. */
+const DIFF_LIMIT = 100_000;
+
+const cut = (text: string): string =>
+  text.length > DIFF_LIMIT ? `${text.slice(0, DIFF_LIMIT)}\n… (cut: the rest is left out)\n` : text;
+
+/**
+ * The commits people pushed to a pull request themselves, with their diffs.
+ * Leaves out merges of the base, and Ash's own commits if someone rebased them.
+ */
+async function peoplesCommits(execFn: Exec, mirror: string, pull: PullRequest): Promise<string> {
+  const parts: string[] = [];
+  for (const { from, to } of peoplesRanges(parsePushes(pull.body), pull.head.sha)) {
+    const r = await execFn("git", [
+      "-C",
+      mirror,
+      "log",
+      "--reverse",
+      "--no-merges",
+      "--cherry-pick",
+      "--right-only",
+      "--format=### %an pushed: %s%n%n%b",
+      "--patch",
+      `${from}...${to}`,
+      ...(pull.base.sha ? [`^${pull.base.sha}`] : []),
+    ]);
+    // A commit the forge no longer serves can't be read: learn from the rest.
+    if (r.code === 0 && r.stdout.trim()) parts.push(r.stdout.trim());
+  }
+  return cut(parts.join("\n\n"));
+}
+
+function newRecord(ticket: string, branch: string, folder: string): RunRecord {
+  return {
+    ticket,
+    phase: "none",
+    branch,
+    base: "",
+    startedAt: new Date().toISOString(),
+    endedAt: "",
+    agents: [],
+    gate: { baseline: null, check: null, mutation: "skipped" },
+    reviews: [],
+    fixRounds: 0,
+    commits: 0,
+    outcome: "failed",
+    stop: null,
+    pullRequest: null,
+    comment: null,
+    error: null,
+    folder,
+  };
+}
+
 /**
  * How a run names its ticket: `owner/name#12` when tickets live with the code,
  * `ASH-12 (owner/name)` when they live elsewhere, such as in Linear.
@@ -345,6 +501,8 @@ class TicketRun {
   private readonly cloudChecks = new Map<string, CheckReport>();
   private readonly images = new Map<string, string>();
   private services: Service[] = [];
+  /** The project has rules from people's reviews, given to agents as `/ash/in/rules.md`. */
+  private hasRules = false;
   private extraCa: string | undefined;
   /** The end of the last mutation testing output, kept for rounds that skip it. */
   private mutationTail = "";
@@ -427,6 +585,11 @@ class TicketRun {
       "ticket.md",
       `# ${this.tracker.ticketName(this.ticket.number)} ${this.issue.title}\n\n${this.issue.body ?? "(no description)"}\n`,
     );
+    // From the base, not the branch, so a change can't alter the rules it is judged by.
+    // Learning starts from the open proposal instead, which may hold rules not accepted yet.
+    const rules = await this.fileAt(this.record.phase === "learn" ? "HEAD" : base, RULES_PATH);
+    this.hasRules = rules.trim() !== "";
+    if (this.hasRules) await this.writeInput("rules.md", rules);
   }
 
   /** For cloud runs: the results branch, which carries each step's inputs and outputs. */
@@ -447,7 +610,9 @@ class TicketRun {
     this.extraCa = this.env.ASH_EXTRA_CA_CERT
       ? await readFile(this.env.ASH_EXTRA_CA_CERT, "utf8")
       : undefined;
-    this.services = await loadServices(workspace, this.config.services);
+    // Learning only reads, so it needs no database or other service.
+    this.services =
+      this.record.phase === "learn" ? [] : await loadServices(workspace, this.config.services);
     const image = await this.imageFor(this.agent("build").agent);
     for (const path of this.config.caches) {
       await this.docker.prepareVolume(
@@ -862,6 +1027,10 @@ class TicketRun {
         planUrl: plan?.html_url,
         reviews: gate.reviews,
         closingLine: this.tracker.closingLine(this.ticket.number),
+        pushes: [
+          ...parsePushes(pull.body),
+          { from: pull.head.sha, to: await this.git("rev-parse", "HEAD") },
+        ],
       }),
     );
     const approved =
@@ -884,6 +1053,96 @@ class TicketRun {
         false,
       );
     }
+  }
+
+  /** Has an agent turn what people corrected into rules, and proposes any it writes. */
+  async learn(source: PullRequest, from: { said: string; pushed: string }): Promise<void> {
+    if (from.said) await this.writeInput("said.md", from.said);
+    if (from.pushed) await this.writeInput("pushed.md", from.pushed);
+    const diff = await this.execFn("git", [
+      "-C",
+      this.mirror,
+      "diff",
+      `${source.base.sha || this.record.base}...${source.head.sha}`,
+    ]);
+    if (diff.code === 0 && diff.stdout) await this.writeInput("change.diff", cut(diff.stdout));
+
+    const head = await this.git("rev-parse", "HEAD");
+    await this.runAgent(
+      "learn",
+      await this.prompt("learn.md", {
+        pr: source.html_url,
+        ending: source.merged_at ? "merged" : "closed without being merged",
+      }),
+    );
+    await this.discardChanges(head, "the learner");
+
+    const before = await this.fileAt("HEAD", RULES_PATH);
+    const written = await this.readOutput("rules.md");
+    const change = rulesChange(before, written);
+    // A file with nothing new in it can only have lost rules, which isn't the agent's call.
+    if (!change.added.length) {
+      this.log("The agent found nothing worth a rule");
+      this.record.outcome = "nothing-learnt";
+      return;
+    }
+    const sign = this.forge.kind === "gitlab" ? "!" : "#";
+    const link = `[${sign}${String(source.number)}](${source.html_url})`;
+    const rules = finishRules(before, written, link);
+    for (const rule of rulesChange(before, rules).added) this.log(`New rule: ${rule}`);
+    for (const rule of change.removed) this.log(`Replaces: ${rule}`);
+    const path = join(this.dirs.workspace, RULES_PATH);
+    await mkdir(join(path, ".."), { recursive: true });
+    await writeFile(path, rules);
+    await this.git("add", "--force", RULES_PATH);
+    await this.git(
+      "commit",
+      "--message",
+      `Add rules from the review of ${sign}${String(source.number)}`,
+    );
+    this.record.commits = 1;
+    if (!this.opts.publish) {
+      this.record.outcome = "tried";
+      this.log(`Left the rules on ${RULES_BRANCH} in ${this.dirs.workspace}`);
+      return;
+    }
+
+    // With a proposal open, add to it and never overwrite the owner's edits. Without one,
+    // the branch is at most a leftover from a proposal that is already settled.
+    await this.git(
+      "push",
+      ...(this.pull ? [] : ["--force"]),
+      "origin",
+      `HEAD:refs/heads/${RULES_BRANCH}`,
+    );
+    const forked = await this.git("merge-base", this.record.base, "HEAD");
+    const body = rulesPullBody(rulesChange(await this.fileAt(forked, RULES_PATH), rules));
+    let proposal = this.pull;
+    if (proposal) await this.forge.setPullBody(proposal.number, body);
+    else {
+      proposal = await this.forge.createPull({
+        title: "Rules learnt from reviews",
+        head: RULES_BRANCH,
+        base: this.config.base,
+        draft: false,
+        body,
+      });
+    }
+    this.record.pullRequest = proposal.html_url;
+    this.record.outcome = "rules-proposed";
+    const why = (await this.readOutput("why.md")).trim();
+    const comment = await this.forge.commentOnPull(
+      proposal.number,
+      `${MARKERS.note}\n### From ${link}\n\n${why || "_The agent did not say why._"}`,
+    );
+    this.record.comment = comment.html_url;
+    this.log(`Proposed the rules in ${proposal.html_url}`);
+  }
+
+  /** A file as it is at a commit, or "" if it isn't there. */
+  private async fileAt(ref: string, path: string): Promise<string> {
+    const r = await this.execFn("git", ["-C", this.dirs.workspace, "show", `${ref}:${path}`]);
+    return r.code === 0 ? r.stdout : "";
   }
 
   /** Files left with merge conflicts. */
@@ -949,6 +1208,7 @@ class TicketRun {
         planUrl: plan?.html_url,
         reviews,
         closingLine: this.tracker.closingLine(this.ticket.number),
+        pushes: [{ from: this.record.base, to: await this.git("rev-parse", "HEAD") }],
       }),
     });
     this.record.pullRequest = pr.html_url;
@@ -993,6 +1253,12 @@ class TicketRun {
       mutation_note: mutationTail
         ? "Mutation testing ran on the changed code; its output is in `/ash/in/mutation.md`. Mutants that survived usually mean a missing test: treat them as findings."
         : "",
+      rules_note: this.hasRules
+        ? "The project has rules, in `/ash/in/rules.md`, which come from what people corrected in earlier reviews. Check the change against every one that applies to it. A broken rule is a finding, unless the ticket asks for what broke it."
+        : "",
+      rules_section: this.hasRules
+        ? "4. `## Rules`: each project rule that applies to this change, whether the change follows it, and the file and line that shows it. If none applies, say so."
+        : "",
     };
     const reviews: Review[] = [];
     for (const [role, file] of [
@@ -1004,16 +1270,24 @@ class TicketRun {
       const session = { id: randomUUID(), resume: false };
       await this.runAgent(role, await this.prompt(file, values), session);
       let changed = await this.discardChanges(head, roleName(role));
-      let review = parseReview(role, await this.readOutput(out));
-      if (review.verdict === "approve" && !review.evidence) {
-        this.log(`${roleName(role)}: approved without evidence, so Ash asks once more`);
+      let review = parseReview(role, await this.readOutput(out), this.hasRules);
+      const missing = unbacked(review);
+      if (review.verdict === "approve" && missing) {
+        this.log(`${roleName(role)}: ${verdictWords(review)}, so Ash asks once more`);
         await this.runAgent(
           role,
-          await this.prompt("review-evidence.md", { ...values, output: out }),
+          await this.prompt("review-evidence.md", {
+            ...values,
+            output: out,
+            missing,
+            rules_note: this.hasRules
+              ? " Then go through the project's rules in `/ash/in/rules.md` and say in `## Rules` how the change stands against each one that applies."
+              : "",
+          }),
           { id: session.id, resume: true },
         );
         changed = (await this.discardChanges(head, roleName(role))) || changed;
-        review = parseReview(role, await this.readOutput(out));
+        review = parseReview(role, await this.readOutput(out), this.hasRules);
       }
       if (changed) review.text += "\n\n_Ash discarded changes this reviewer made to the code._";
       this.log(`${roleName(role)}: ${verdictWords(review)}`);
@@ -1342,6 +1616,9 @@ class TicketRun {
     return fill(template, {
       check: this.config.check,
       base: `${this.config.base} (${this.record.base.slice(0, 7)})`,
+      rules_note: this.hasRules
+        ? "The project's rules, which come from what people corrected in earlier reviews, are in `/ash/in/rules.md`. Follow every one that applies; the reviewers check them. Where a rule and the ticket differ, the ticket wins."
+        : "",
       ...values,
       // A cloud session works on its own branch; Ash moves the work to the real one.
       ...(this.cloud && values.branch !== undefined ? { branch: this.workBranch } : {}),
@@ -1478,6 +1755,7 @@ export function roleName(role: string): string {
       fix: "Builder (fixing)",
       code_review: "Code quality review",
       correctness_review: "Correctness review",
+      learn: "Learner",
     }[role] ?? role
   );
 }
@@ -1663,14 +1941,24 @@ function details(summary: string, body: string): string {
 /** How a log line says what a reviewer decided. */
 export function verdictWords(r: Review): string {
   if (r.verdict === "changes") return "asked for changes";
-  return r.evidence === false ? "approved, without evidence" : "approved";
+  if (r.evidence === false) return "approved, without evidence";
+  return r.rulesChecked === false ? "approved, without checking the project's rules" : "approved";
+}
+
+/** What an approval lacks before Ash can accept it, or "". */
+export function unbacked(r: Review): string {
+  return [
+    ...(r.evidence === false ? ["no `## Evidence` section that points at code"] : []),
+    ...(r.rulesChecked === false ? ["no `## Rules` section on the project's rules"] : []),
+  ].join(" and ");
 }
 
 /** How the pull request's gate table says what a reviewer decided. */
 function verdictCell(r: Review): string {
   if (r.verdict === "changes") return "**asked for changes**";
-  return r.evidence === false
-    ? "approved, **but without evidence**: check this part yourself"
+  if (r.evidence === false) return "approved, **but without evidence**: check this part yourself";
+  return r.rulesChecked === false
+    ? `approved, **but without checking the project's rules** in \`${RULES_PATH}\`: check those yourself`
     : "approved, with evidence";
 }
 
@@ -1698,6 +1986,8 @@ export function prBody(p: {
   reviews: readonly Review[];
   /** Links the pull request to its ticket. Default `Closes #<number>`. */
   closingLine?: string;
+  /** Ash's own pushes, so it can later tell which commits people added. */
+  pushes?: readonly Push[];
 }): string {
   const r = p.record;
   const approved = r.gate.check === true && p.reviews.every((x) => x.verdict === "approve");
@@ -1742,5 +2032,6 @@ export function prBody(p: {
   lines.push(
     `Run by Ash from \`${r.base.slice(0, 7)}\`, ${String(r.commits)} ${r.commits === 1 ? "commit" : "commits"}. Agents: ${agents || "none"}.`,
   );
+  if (p.pushes?.length) lines.push("", pushesMarker(p.pushes));
   return lines.join("\n");
 }
