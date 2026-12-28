@@ -6,6 +6,41 @@ Ash is inspired by [Bishop](https://github.com/andypike/bishop), Andy Pike's tic
 
 **Status:** early. Ash is being built against a rehearsal sandbox before it works on real projects.
 
+## Getting started
+
+```sh
+npm install --global @steview/ash   # needs Node 22.13 or later
+cd your-project
+ash init                            # asks how Ash should work here, and sets it up
+```
+
+`ash init` asks where the project's code and tickets live, which command checks it, where agents run, which agent does the work, whether you approve plans first and who commits are from. It suggests an answer to each from what it finds. You see the settings before anything is written. It then writes the `.ash/` folder, offers to add Ash's labels to your tracker, runs the checks `ash doctor` makes, and lists what is left to do, including which secrets are missing and where to put them.
+
+**Answer with options instead.** Each question has an option, and one that is given isn't asked. `--yes` asks nothing at all: it takes the options you give, and the defaults for the rest. So does running it without a terminal, as in a script.
+
+```sh
+ash init --sandbox podman --no-plan-review        # asks everything else
+ash init --yes                                    # all defaults, no questions
+ash init --yes --repo owner/name --check "make test" --commit-name "Your Name" --commit-email you@example.com
+```
+
+| Option                                           | What it answers                                                                                                                     | Default                                  |
+| ------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------- |
+| `--repo <project>`                               | [Where code and tickets live](#where-tickets-and-code-live)                                                                         | the `origin` remote, with its own issues |
+| `--base <branch>`                                | The branch Ash works from                                                                                                           | the remote's default branch, else `main` |
+| `--check <command>`                              | What says the project is healthy                                                                                                    | the usual one for the stack              |
+| `--base-image <image>`                           | The image to start `.ash/Containerfile` from                                                                                        | the usual one for the stack              |
+| `--sandbox docker\|podman\|claude-cloud`         | Where agents run. `--routine <id>` goes with `claude-cloud`                                                                         | `docker`                                 |
+| `--agent claude-code\|opencode`                  | The [coding agent](#coding-agents). `--model <model>` names its model; `--endpoint <url>` and `--context <tokens>`, your own server | `claude-code`                            |
+| `--plan-review`, `--no-plan-review`              | Whether a person approves plans                                                                                                     | they do                                  |
+| `--commit-name <name>`, `--commit-email <email>` | Who commits are from                                                                                                                | this machine's git settings              |
+| `--credit-agent`, `--no-credit-agent`            | Whether the agent may credit itself in commits                                                                                      | it may                                   |
+| `--labels`, `--no-labels`                        | Whether to add Ash's labels to the tracker                                                                                          | with `--yes`, only if `--repo` is given  |
+
+**Run it again to change something.** The current settings are then the suggested answers, and it changes only those you answer differently, keeping the file's comments. It never overwrites `.ash/check` or `.ash/Containerfile`.
+
+**Secrets are never asked for, and no option takes one.** Ash reads them from its environment. `ash init` names the ones that are missing, and says how to get each and where to keep it: `~/.ash/secrets.env`, outside the project, which you load with `. ~/.ash/secrets.env` in each terminal that runs Ash. When it asks questions, it makes that file for you, readable only by you. It never opens one that is there.
+
 ## How Ash fits together
 
 Each part below can be swapped on its own, and each has a working default.
@@ -25,8 +60,11 @@ Each part below can be swapped on its own, and each has a working default.
 
 ## Commands
 
+These run Ash from a checkout of this repository. With the npm package installed, leave out `pnpm`.
+
 ```sh
 pnpm install
+pnpm ash init ../my-project              # set a project up
 pnpm ash tree owner/repo#12             # an epic's dependency tree, from GitHub
 pnpm ash tree owner/repo#12 --update    # ...and redraw it in the epic's description
 pnpm ash tree --file sandbox/pantry/scenario.yml --mermaid
@@ -80,9 +118,9 @@ Git signs in to GitLab with the token through an extra header in its environment
 
 Any agent can stop instead of guessing by writing `/ash/out/stop.md` starting with `Decision:`, `Information:` or `Access:`. Ash posts the question on the ticket and labels it `ash:needs-human`; a person answers and adds `ash:go`. If the builder stops during a fix round, Ash also opens a draft pull request with the work so far, and carries on from it once someone answers. Each role can use its own agent and model through `roles` in `.ash/config.yml`, and the output shows what each agent is doing.
 
-`ash init` in a project's checkout writes a starting `.ash/` folder for the stack it finds (Node, Python, Go, Rust or Ruby, or a placeholder) and never overwrites a file that is there; `--repo owner/name` (or any project name, above) also adds Ash's labels. `ash doctor --repo owner/name` checks Node, git, Docker, the GitHub token and its access (or that a GitLab or Linear project can be read with its token), the labels, the agent's credentials (by name only) and the `.ash/` folder, says how to fix each problem, and prints every setting in effect. It changes nothing.
+`ash doctor --repo owner/name` checks Node, git, Docker, the GitHub token and its access (or that a GitLab or Linear project can be read with its token), the labels, the agent's credentials (by name only) and the `.ash/` folder, says how to fix each problem, and prints every setting in effect. It changes nothing.
 
-A project's `.ash/` folder holds `Containerfile`, `check`, and optionally `services.yml` and `config.yml`, which only lists what differs from the defaults. `ash init` writes a starting set.
+A project's `.ash/` folder holds `Containerfile`, `check`, and optionally `services.yml` and `config.yml`, which only lists what differs from the defaults. [`ash init`](#getting-started) writes a starting set for the stack it finds: Node, Python, Go, Rust or Ruby, or a placeholder.
 
 **Who commits are from.** Ash's commits use the machine's global git name and email unless you choose others. Set `commits` in `.ash/config.yml` for everyone who runs Ash on the project:
 

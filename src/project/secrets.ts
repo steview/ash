@@ -1,0 +1,79 @@
+import { chmod, mkdir, writeFile } from "node:fs/promises";
+import { homedir } from "node:os";
+import { join } from "node:path";
+import { openCodeModelProblem } from "../agents/opencode.js";
+import { ROUTINE_TOKEN_ENV } from "../cloud/cloud.js";
+import type { ProjectSpec } from "../hosts/resolve.js";
+import { agentSettings, ROLES, type Config } from "./config.js";
+
+/** A secret Ash reads from its environment, and how a person gets one. */
+export interface Secret {
+  name: string;
+  how: string;
+}
+
+/** The secrets these settings need that aren't in the environment. Only names, never values. */
+export function missingSecrets(
+  config: Config,
+  project: ProjectSpec | undefined,
+  env: NodeJS.ProcessEnv,
+): Secret[] {
+  const cloud = config.sandbox === "claude-cloud";
+  const missing: Secret[] = [];
+  const need = (name: string, how: string): void => {
+    if (!env[name]) missing.push({ name, how });
+  };
+  if (cloud)
+    need(ROUTINE_TOKEN_ENV, "generate it on the routine's API trigger, at claude.ai/code/routines");
+  else {
+    const agents = ROLES.map((r) => agentSettings(config, r));
+    if (agents.some((a) => a.provider === "claude-code") && !env.ANTHROPIC_API_KEY)
+      need(
+        "CLAUDE_CODE_OAUTH_TOKEN",
+        "run `claude setup-token`, for a Claude subscription (or set ANTHROPIC_API_KEY instead)",
+      );
+    const paid = (model?: string): boolean =>
+      !openCodeModelProblem(model) && !model?.endsWith("-free") && model !== "opencode/big-pickle";
+    if (agents.some((a) => a.provider === "opencode" && !a.endpoint && paid(a.model)))
+      need("OPENCODE_API_KEY", "create a key in OpenCode's Console, at opencode.ai");
+  }
+  if (project?.forge === "gitlab")
+    need("GITLAB_TOKEN", "create an access token with the api scope, in GitLab's settings");
+  if (project?.linearTeam)
+    need("LINEAR_API_KEY", "create a personal API key, in Linear's settings");
+  return missing;
+}
+
+/** The start of the tokens and keys Ash's services give out. */
+const TOKENS =
+  /sk-ant-|sk-proj-|gh[pousr]_[A-Za-z0-9]{8}|github_pat_|glpat-|lin_api_|-----BEGIN|xox[abpr]-/;
+
+/** Whether text holds something that must not go in a file people commit. */
+export const looksSecret = (text: string): boolean => TOKENS.test(text);
+
+export const secretsFile = (env: NodeJS.ProcessEnv): string =>
+  join(env.ASH_HOME ?? join(homedir(), ".ash"), "secrets.env");
+
+/**
+ * Makes the file secrets go in, readable by its owner only, with an empty
+ * line to fill in for each. A file that is already there is never opened.
+ */
+export async function createSecretsFile(
+  path: string,
+  secrets: readonly Secret[],
+): Promise<boolean> {
+  const text = [
+    "# Secrets for Ash on this machine. Never commit this file or paste it anywhere.",
+    ...secrets.flatMap((s) => [`# ${s.how}`, `export ${s.name}=''`]),
+    "",
+  ].join("\n");
+  await mkdir(join(path, ".."), { recursive: true });
+  try {
+    await writeFile(path, text, { mode: 0o600, flag: "wx" });
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === "EEXIST") return false;
+    throw err;
+  }
+  await chmod(path, 0o600);
+  return true;
+}
