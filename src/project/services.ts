@@ -1,7 +1,6 @@
-import { join } from "node:path";
 import { parse } from "yaml";
 import { z } from "zod";
-import { readOptional } from "./config.js";
+import { readInside } from "../util/files.js";
 
 /**
  * Sidecar services from `.ash/services.yml`. Each runs in its own container on
@@ -36,7 +35,7 @@ export function parseServices(text: string): Service[] {
 }
 
 export async function loadServices(repoDir: string, path: string): Promise<Service[]> {
-  return parseServices(await readOptional(join(repoDir, path)));
+  return parseServices((await readInside(repoDir, path)) ?? "");
 }
 
 /** All the environment the worker gets from its services, checking names don't clash. */

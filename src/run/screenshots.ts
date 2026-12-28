@@ -4,11 +4,11 @@
  * on the base and on the branch, and shows the images that differ.
  */
 
-import { constants } from "node:fs";
-import { lstat, mkdir, open, readdir, rm, writeFile } from "node:fs/promises";
+import { lstat, mkdir, readdir, rm, writeFile } from "node:fs/promises";
 import { extname, join } from "node:path";
 import type { Forge } from "../hosts/types.js";
 import { run, type Exec } from "../util/exec.js";
+import { readRegular } from "../util/files.js";
 
 /** Where the script leaves its images, inside the worker. */
 export const SCREENSHOTS_DIR = "/ash/out/screenshots";
@@ -88,7 +88,7 @@ export async function collectImages(dir: string): Promise<Collected> {
       skip(`is past the limit of ${String(MAX_IMAGES)} images`);
       continue;
     }
-    const data = await readRegular(join(dir, file));
+    const data = await readRegular(join(dir, file), MAX_BYTES);
     if (data === "too big") skip(`is over ${String(MAX_BYTES / 1024 / 1024)} MB`);
     else if (!data || !isImage(extname(name).toLowerCase(), data))
       skip("isn't a PNG, JPEG, GIF or WebP image");
@@ -98,18 +98,6 @@ export async function collectImages(dir: string): Promise<Collected> {
   const more = skipped.length - MAX_SKIPPED;
   if (more > 0) skipped.splice(MAX_SKIPPED, more, `${String(more)} more files left out`);
   return { images, skipped };
-}
-
-/** A regular file's contents, never through a link, or undefined if it isn't one. */
-async function readRegular(path: string): Promise<Buffer | "too big" | undefined> {
-  if (!(await lstat(path)).isFile()) return undefined;
-  const file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW).catch(() => undefined);
-  if (!file) return undefined;
-  try {
-    return (await file.stat()).size > MAX_BYTES ? "too big" : await file.readFile();
-  } finally {
-    await file.close();
-  }
 }
 
 export function compareImages(before: Images, after: Images): Compared {

@@ -16,6 +16,7 @@ import {
   type ScreenshotResult,
 } from "../src/run/screenshots.js";
 import { exec, run, type Exec } from "../src/util/exec.js";
+import { isWorker, parseRun, runLocally } from "./fake-container.js";
 
 const PNG = Buffer.from("\x89PNG\r\n\x1a\n", "latin1");
 const png = (text: string): Buffer => Buffer.concat([PNG, Buffer.from(text)]);
@@ -160,19 +161,11 @@ for f in pages/*; do { printf '\\211PNG\\r\\n\\032\\n'; cat "$f"; } > "$ASH_SCRE
   });
 
   const go = (build: string, publish = true): Promise<RunRecord> => {
-    const box = join(dir, "home", "runs", "o-r-5");
     const runtime: Exec = async (cmd, args, opts) => {
       if (cmd !== "docker") return exec(cmd, args, opts);
       const ok = { code: 0, stdout: "", stderr: "", timedOut: false };
-      const command = args.at(-1) ?? "";
-      if (args[0] !== "run" || !/ASH_PROMPT|ASH_SCREENSHOTS/.test(command)) return ok;
-      const local = (text: string): string =>
-        text
-          .replaceAll("/ash/in", join(box, "in"))
-          .replaceAll("/ash/out", join(box, "out"))
-          .replaceAll("/workspace", join(box, "workspace"));
-      const env = args.filter((a) => /^ASH_(ROLE|SCREENSHOTS|BASE)=/.test(a)).map(local);
-      return exec("env", [...env, "sh", "-c", local(command)], { cwd: join(box, "workspace") });
+      const r = parseRun(args);
+      return r && isWorker(r) ? runLocally(r, opts) : ok;
     };
     const comment = (body: string): Comment => ({
       id: body,
