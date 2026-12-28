@@ -9,7 +9,7 @@ export function agentFor(settings: AgentSettings): AgentProvider {
     case "claude-code":
       return claudeCode(settings.version);
     case "opencode":
-      return openCode(settings.version, settings.model);
+      return openCode(settings.version, settings.model, settings.endpoint);
     case "script":
       if (!settings.script) throw new Error("the script agent needs a script");
       return scriptAgent(settings.script);

@@ -11,6 +11,7 @@ import {
   summariseEgress,
 } from "../egress/egress.js";
 import { agentFor } from "../agents/index.js";
+import { HOST_ALIAS, onHost } from "../agents/endpoint.js";
 import {
   fireRoutine,
   payloadText,
@@ -764,7 +765,7 @@ class TicketRun {
    */
   private async startEgress(): Promise<void> {
     const name = names.egress(this.ticket);
-    const agentHosts = ROLES.flatMap((r) => this.agent(r).agent.hosts);
+    const agentHosts = this.agentHosts();
     const scanHosts = this.config.security.dependencies ? [DEPENDENCIES_HOST] : [];
     const allow = allowList([...agentHosts, ...scanHosts], this.config.egress.allow);
     const upstream = upstreamProxy(this.env);
@@ -776,12 +777,14 @@ class TicketRun {
       network: this.docker.runtime.ownOutboundNetwork
         ? this.outboundNetwork
         : this.docker.runtime.outboundNetwork,
+      reachHost: agentHosts.some(onHost),
       env: {
         ASH_EGRESS_ALLOW: allow.join(","),
         ASH_EGRESS_MODE: this.config.egress.mode,
         ASH_EGRESS_PORT: String(PROXY_PORT),
         ASH_EGRESS_START: "1",
         ...(upstream.url ? { ASH_EGRESS_UPSTREAM: upstream.url } : {}),
+        ASH_EGRESS_DIRECT: HOST_ALIAS,
       },
       // The source goes in as an argument, not a mount, so it works when Ash
       // itself runs in a container and the host can't see Ash's files.
@@ -1693,6 +1696,11 @@ class TicketRun {
     return { settings, agent: agentFor(settings) };
   }
 
+  /** The hosts this project's agents talk to. */
+  private agentHosts(): string[] {
+    return ROLES.flatMap((r) => this.agent(r).agent.hosts);
+  }
+
   /** Runs one agent to completion with a prompt. */
   private async runAgent(
     role: Role,
@@ -1895,6 +1903,8 @@ class TicketRun {
       name: names.worker(this.ticket),
       image,
       network: this.network,
+      // Behind the egress proxy, only the proxy needs to find the host.
+      reachHost: this.config.egress.mode === "off" && this.agentHosts().some(onHost),
       env: {
         ...workerEnvFromServices(this.services),
         ...(this.config.egress.mode === "off" ? {} : proxyEnv(this.services.map((s) => s.name))),

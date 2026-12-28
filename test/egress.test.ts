@@ -13,8 +13,10 @@ type Start = (opts: {
   mode: "enforce" | "log";
   port: number;
   log: (e: object) => void;
+  upstream?: string;
+  direct?: string[];
 }) => Server;
-const listed = isListed as (host: string, allow: string[]) => boolean;
+const listed = isListed as (host: string, allow: string[], port?: number) => boolean;
 const split = splitHostPort as (text: string, port: number) => { host: string; port: number };
 
 const servers: { close: () => void }[] = [];
@@ -81,6 +83,12 @@ describe("egress proxy", () => {
     expect(listed("example.com", ["*.example.com"])).toBe(true);
     expect(listed("notexample.com", ["*.example.com"])).toBe(false);
     expect(listed("x.com", [""])).toBe(false);
+    // An entry with a port allows only that port.
+    expect(listed("host.docker.internal", ["host.docker.internal:11434"], 11434)).toBe(true);
+    expect(listed("host.docker.internal", ["host.docker.internal:11434"], 4274)).toBe(false);
+    expect(listed("host.docker.internal", ["host.docker.internal:11434"])).toBe(false);
+    expect(listed("a.example.com", ["*.example.com:8443"], 8443)).toBe(true);
+    expect(listed("api.anthropic.com", ["api.anthropic.com"], 443)).toBe(true);
     expect(split("[::1]:8443", 443)).toEqual({ host: "::1", port: 8443 });
     expect(split("pypi.org", 443)).toEqual({ host: "pypi.org", port: 443 });
   });
@@ -109,6 +117,32 @@ describe("egress proxy", () => {
     expect(loose.events).toEqual([
       { host: "127.0.0.1", port: portOf(echo), allowed: true, listed: false },
     ]);
+  });
+
+  it("skips the upstream proxy only for direct hosts", async () => {
+    const echo = createTcpServer((s) => s.pipe(s)).listen(0, "127.0.0.1");
+    // An upstream that refuses everything, so only a direct connection gets through.
+    const upstream = createServer().on("connect", (_req, s) =>
+      s.end("HTTP/1.1 403 Forbidden\r\n\r\n"),
+    );
+    upstream.listen(0, "127.0.0.1");
+    servers.push(echo, upstream);
+    await Promise.all([listening(echo), listening(upstream)]);
+    const status = async (direct: string[]): Promise<string> => {
+      const server = (startProxy as Start)({
+        allow: ["127.0.0.1"],
+        mode: "enforce",
+        port: 0,
+        log: () => undefined,
+        upstream: `http://127.0.0.1:${String(portOf(upstream))}`,
+        direct,
+      });
+      servers.push(server);
+      await listening(server);
+      return (await tunnel(portOf(server), `127.0.0.1:${String(portOf(echo))}`)).status;
+    };
+    expect(await status(["127.0.0.1"])).toContain("200");
+    expect(await status([])).toContain("502");
   });
 
   it("forwards plain HTTP only to allowed hosts", async () => {

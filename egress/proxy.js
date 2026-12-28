@@ -6,9 +6,11 @@
  * a stock Node image.
  *
  * Environment:
- *   ASH_EGRESS_ALLOW     comma-separated hosts; "*.example.com" also matches subdomains
+ *   ASH_EGRESS_ALLOW     comma-separated hosts; "*.example.com" also matches subdomains,
+ *                        and "example.com:8443" allows only that port
  *   ASH_EGRESS_MODE      "enforce" blocks other hosts; "log" lets them through and logs them
  *   ASH_EGRESS_UPSTREAM  optional http://host:port proxy to send everything through
+ *   ASH_EGRESS_DIRECT    comma-separated hosts to reach without the upstream proxy
  *   ASH_EGRESS_PORT      port to listen on (default 3128)
  *   ASH_EGRESS_START     "1" to start listening (Ash sets it)
  *
@@ -17,12 +19,12 @@
 import { createServer, request as httpRequest } from "node:http";
 import { connect } from "node:net";
 
-/** Whether a host is on the list. Entries are exact hosts or "*.domain". */
-export function isListed(host, allow) {
+/** Whether a host is on the list. Entries are exact hosts or "*.domain", with ":port" to allow only that port. */
+export function isListed(host, allow, port) {
   const h = host.toLowerCase().replace(/\.$/, "");
   return allow.some((entry) => {
-    const e = entry.trim().toLowerCase();
-    if (!e) return false;
+    const { host: e, port: only } = splitHostPort(entry.trim().toLowerCase(), undefined);
+    if (!e || (only !== undefined && only !== port)) return false;
     if (e.startsWith("*.")) return h === e.slice(2) || h.endsWith(e.slice(1));
     return h === e;
   });
@@ -37,13 +39,14 @@ export function splitHostPort(text, fallback) {
 
 /**
  * Starts the proxy. Returns the server; `log` receives each decision.
- * @param {{ allow: string[], mode: "enforce" | "log", upstream?: string, port?: number, log?: (e: object) => void }} opts
+ * @param {{ allow: string[], mode: "enforce" | "log", upstream?: string, direct?: string[], port?: number, log?: (e: object) => void }} opts
  */
 export function startProxy(opts) {
   const log = opts.log ?? ((e) => console.log(JSON.stringify(e)));
-  const upstream = opts.upstream ? new URL(opts.upstream) : undefined;
+  const proxy = opts.upstream ? new URL(opts.upstream) : undefined;
+  const upstreamFor = (host) => (isListed(host, opts.direct ?? []) ? undefined : proxy);
   const decide = (host, port) => {
-    const listed = isListed(host, opts.allow);
+    const listed = isListed(host, opts.allow, port);
     const allowed = listed || opts.mode === "log";
     log({ host, port, allowed, listed });
     return allowed;
@@ -69,6 +72,7 @@ export function startProxy(opts) {
         .end(`Ash's egress allowlist doesn't include ${target.hostname}.\n`);
       return;
     }
+    const upstream = upstreamFor(target.hostname);
     const via = upstream
       ? { host: upstream.hostname, port: Number(upstream.port || 80), path: target.href }
       : { host: target.hostname, port, path: target.pathname + target.search };
@@ -93,6 +97,7 @@ export function startProxy(opts) {
       remote.pipe(socket);
       socket.pipe(remote);
     };
+    const upstream = upstreamFor(host);
     if (!upstream) {
       const remote = connect(port, host, () => {
         socket.write("HTTP/1.1 200 Connection Established\r\n\r\n");
@@ -137,6 +142,7 @@ if (process.env.ASH_EGRESS_START === "1") {
     allow: (process.env.ASH_EGRESS_ALLOW ?? "").split(","),
     mode,
     ...(process.env.ASH_EGRESS_UPSTREAM ? { upstream: process.env.ASH_EGRESS_UPSTREAM } : {}),
+    direct: (process.env.ASH_EGRESS_DIRECT ?? "").split(","),
     port: Number(process.env.ASH_EGRESS_PORT ?? 3128),
   });
 }

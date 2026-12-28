@@ -17,6 +17,8 @@ export interface ContainerSpec {
   readonly network?: string;
   /** Name other containers on the network use to reach this one. */
   readonly alias?: string;
+  /** Let the container reach the machine running Ash by its usual name, `host.docker.internal`. */
+  readonly reachHost?: boolean;
   readonly env?: Readonly<Record<string, string>>;
   /**
    * Secret environment, passed by name so values never appear on a command
@@ -51,6 +53,8 @@ export interface Runtime {
    * a network Ash creates resolves both.
    */
   readonly ownOutboundNetwork: boolean;
+  /** Arguments that name the host for a container, where the runtime doesn't always do so itself. */
+  readonly hostArgs: readonly string[];
   /** Extra arguments for every container Ash runs. */
   readonly runArgs: readonly string[];
   /** A Go template for `version --format` that prints the engine's version. */
@@ -72,6 +76,8 @@ export function runtimeFor(
       bin: "podman",
       outboundNetwork: "podman",
       ownOutboundNetwork: true,
+      // Podman names the host in every container.
+      hostArgs: [],
       runArgs: rootless ? ["--userns=keep-id"] : [],
       versionFormat: "{{.Client.Version}}",
     };
@@ -81,6 +87,8 @@ export function runtimeFor(
     bin: "docker",
     outboundNetwork: "bridge",
     ownOutboundNetwork: false,
+    // Docker Desktop and OrbStack name it themselves; Docker on Linux needs telling.
+    hostArgs: ["--add-host", "host.docker.internal:host-gateway"],
     runArgs: [],
     versionFormat: "{{.Server.Version}}",
   };
@@ -215,6 +223,7 @@ export class Docker {
       "--label",
       "ash=run",
       ...(spec.imageUsers ? [] : this.runtime.runArgs),
+      ...(spec.reachHost ? this.runtime.hostArgs : []),
       ...containerArgs(spec),
     ]);
   }
@@ -244,6 +253,7 @@ export class Docker {
           "--label",
           "ash=run",
           ...(spec.imageUsers ? [] : this.runtime.runArgs),
+          ...(spec.reachHost ? this.runtime.hostArgs : []),
           ...containerArgs(spec),
         ],
         rest,
