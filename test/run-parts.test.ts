@@ -287,6 +287,16 @@ describe("prompt and pull request text", () => {
     expect(body).not.toContain("quality gate was met");
   });
 
+  it("says why mutation testing has no result", () => {
+    const row = (mutation: RunRecord["gate"]["mutation"]): string | undefined =>
+      prBody({ ...base, record: { ...record, gate: { ...record.gate, mutation } } })
+        .split("\n")
+        .find((l) => l.startsWith("| Mutation testing"));
+    expect(row("check-failed")).toContain("skipped, because the check failed");
+    expect(row("not-set-up")).toContain("not set up for this project");
+    expect(row("skipped")).toContain("did not run");
+  });
+
   it("explains why a draft needs a person", () => {
     const body = prBody({
       ...base,

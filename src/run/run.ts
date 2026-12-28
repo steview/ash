@@ -98,7 +98,13 @@ export type Outcome =
   | "tried"
   | "failed";
 
-export type MutationStatus = "skipped" | "clean" | "findings" | "timed-out";
+/**
+ * How mutation testing went on the finished branch. It is `not-set-up` when the
+ * project has no script for it, `check-failed` when Ash skipped it because the
+ * check didn't pass, and `skipped` when it didn't run for any other reason.
+ */
+export type MutationStatus =
+  "skipped" | "not-set-up" | "check-failed" | "clean" | "findings" | "timed-out";
 
 export interface Gate {
   /** The check on the base, before any change. Null if it didn't run. */
@@ -337,6 +343,8 @@ class TicketRun {
   private extraCa: string | undefined;
   /** The end of the last mutation testing output, kept for rounds that skip it. */
   private mutationTail = "";
+  /** Whether mutation testing hit its time limit in any round. */
+  private mutationTimedOut = false;
 
   constructor(
     hosts: Hosts,
@@ -654,7 +662,7 @@ class TicketRun {
     session: { id: string },
   ): Promise<{ reviews: Review[]; checkTail: string; mutationTail: string } | undefined> {
     let reviews: Review[];
-    let mutationTail = "";
+    let mutationTail: string;
     let checkTail: string;
     for (;;) {
       this.log(`Running the check: ${this.config.check}`);
@@ -675,8 +683,8 @@ class TicketRun {
       // A check that can't tell anything isn't the builder's to fix: review the code anyway.
       const checkSettled = ok || problem !== undefined;
       reviews = [];
+      mutationTail = await this.mutation(ok);
       if (checkSettled) {
-        if (ok) mutationTail = await this.mutation();
         reviews = await this.review(plan !== undefined, mutationTail);
       }
       const approved = checkSettled && reviews.every((r) => r.verdict === "approve");
@@ -1010,10 +1018,14 @@ class TicketRun {
   }
 
   /** Mutation testing on the diff, if the project has it. Reports; never fails the run. */
-  private async mutation(): Promise<string> {
+  private async mutation(checkPassed: boolean): Promise<string> {
     const path = join(this.dirs.workspace, this.config.mutation);
     if (!(await exists(path))) {
-      this.record.gate.mutation = "skipped";
+      this.record.gate.mutation = "not-set-up";
+      return "";
+    }
+    if (!checkPassed) {
+      this.record.gate.mutation = "check-failed";
       return "";
     }
     if (this.cloud && !(await this.cloudReported("mutation"))) {
@@ -1022,7 +1034,8 @@ class TicketRun {
       return "";
     }
     // A fix round changes little, so a run that hit the limit would only hit it again.
-    if (this.record.gate.mutation === "timed-out") {
+    if (this.mutationTimedOut) {
+      this.record.gate.mutation = "timed-out";
       this.log("Mutation testing hit its time limit in an earlier round, so it isn't run again");
       return this.mutationTail;
     }
@@ -1033,14 +1046,14 @@ class TicketRun {
       this.config.timeouts.mutation_minutes,
       { ASH_BASE: this.record.base },
     );
+    this.mutationTimedOut = r.timedOut;
     this.record.gate.mutation = r.timedOut ? "timed-out" : r.code === 0 ? "clean" : "findings";
     this.log(
-      {
-        clean: "Mutation testing found nothing",
-        findings: "Mutation testing found mutants that survived",
-        "timed-out": `Mutation testing stopped after ${String(this.config.timeouts.mutation_minutes)} minutes`,
-        skipped: "",
-      }[this.record.gate.mutation],
+      r.timedOut
+        ? `Mutation testing stopped after ${String(this.config.timeouts.mutation_minutes)} minutes`
+        : r.code === 0
+          ? "Mutation testing found nothing"
+          : "Mutation testing found mutants that survived",
     );
     this.mutationTail = tail(r.stdout + r.stderr, 60);
     return this.mutationTail;
@@ -1623,7 +1636,9 @@ function tail(text: string, lines: number): string {
 }
 
 const MUTATION_WORDS: Record<MutationStatus, string> = {
-  skipped: "not set up for this project",
+  skipped: "did not run",
+  "not-set-up": "not set up for this project",
+  "check-failed": "skipped, because the check failed",
   clean: "no surviving mutants",
   findings: "some mutants survived (see below)",
   "timed-out": "stopped at its time limit",
@@ -1705,7 +1720,7 @@ export function prBody(p: {
   ];
   if (r.gate.check === false)
     lines.push(details("Check output (last lines)", fence(p.checkTail)), "");
-  if (r.gate.mutation !== "skipped" && p.mutationTail) {
+  if (p.mutationTail) {
     lines.push(details("Mutation testing output (last lines)", fence(p.mutationTail)), "");
   }
   for (const x of p.reviews) {

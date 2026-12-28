@@ -26,7 +26,8 @@ export interface AgentProvider {
   modelUsed(output: string): string | undefined;
   /**
    * Why the agent gave up, if it exited with an error it reported, such as a
-   * usage limit. Ash then fails the run instead of judging unfinished work.
+   * usage limit or a connection it couldn't make. Ash then fails the run
+   * instead of judging unfinished work.
    */
   failure?(output: string): string | undefined;
   /** Hosts the agent itself must reach, for Ash's egress allowlist. */
