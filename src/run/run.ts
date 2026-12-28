@@ -21,6 +21,7 @@ import {
   type CheckReport,
 } from "../cloud/cloud.js";
 import type { AgentProvider } from "../agents/types.js";
+import { describeLimits, type AgentUsage } from "../agents/usage.js";
 import { EXTRA_CA_FILE, hash, workerContainerfile } from "../docker/images.js";
 import { Docker, runtimeFor, type ContainerSpec, type Mount } from "../docker/docker.js";
 import { LABELS } from "../hosts/labels.js";
@@ -84,6 +85,8 @@ export interface RunOptions {
   verbose?: boolean;
   /** For cloud runs: how often to look for a session's results. Default 20 seconds. */
   cloudPollMs?: number;
+  /** Called after each agent that reports what it used, even if the run then fails. */
+  onUsage?: (usage: AgentUsage) => void;
   env?: NodeJS.ProcessEnv;
 }
 
@@ -122,6 +125,8 @@ export interface AgentRunRecord {
   model: string | null;
   exit: number | null;
   seconds: number;
+  /** What it used, if the agent says. */
+  usage?: AgentUsage;
 }
 
 export interface RunRecord {
@@ -1145,16 +1150,20 @@ class TicketRun {
     );
     if (r.timedOut) await this.docker.remove(name);
     const model = agent.modelUsed(r.stdout) ?? settings.model ?? null;
+    const usage = agent.usage?.(r.stdout);
     this.record.agents.push({
       role: label,
       provider: agent.name,
       model,
       exit: r.timedOut ? null : r.code,
       seconds: Math.round((Date.now() - startedAt) / 1000),
+      ...(usage ? { usage } : {}),
     });
     this.log(
       `${roleName(label)}: ${r.timedOut ? "timed out" : `finished (exit ${String(r.code)})`}${model ? `, model ${model}` : ""}`,
     );
+    if (usage?.limits.length) this.log(`Usage limits spent: ${describeLimits(usage.limits)}`);
+    if (usage) this.opts.onUsage?.(usage);
     const failure = r.timedOut || r.code === 0 ? undefined : agent.failure?.(r.stdout);
     if (failure)
       throw new Error(`${roleName(label)}: ${agent.name} stopped with an error: ${failure}`);

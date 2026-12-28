@@ -1,3 +1,5 @@
+import type { AgentUsage } from "./usage.js";
+
 /** One call of a coding agent. */
 export interface AgentInvocation {
   /** A Markdown file inside the worker holding the instructions. */
@@ -30,6 +32,8 @@ export interface AgentProvider {
    * instead of judging unfinished work.
    */
   failure?(output: string): string | undefined;
+  /** What the call used, and how much of the subscription's limits is spent, if the agent says. */
+  usage?(output: string): AgentUsage | undefined;
   /** Hosts the agent itself must reach, for Ash's egress allowlist. */
   readonly hosts: readonly string[];
   /** Environment that stops the agent's optional network traffic, such as telemetry. */

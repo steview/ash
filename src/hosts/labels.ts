@@ -8,6 +8,8 @@ export const LABELS = {
   running: "ash:working",
   needsHuman: "ash:needs-human",
   review: "ash:pr-open",
+  /** Queued, but held back until a usage limit resets. */
+  paused: "ash:paused",
   /** On a pull request: Ash couldn't run the check meaningfully, so nothing is verified. */
   unverified: "ash:unverified",
   sandbox: "ash:sandbox",
@@ -33,6 +35,11 @@ export const LABEL_DEFINITIONS: readonly { name: string; color: string; descript
   { name: LABELS.running, color: "1d76db", description: "Ash is working on this" },
   { name: LABELS.needsHuman, color: "b60205", description: "Ash stopped and needs a person" },
   { name: LABELS.review, color: "8a63d2", description: "Ash has opened a pull request for this" },
+  {
+    name: LABELS.paused,
+    color: "c5def5",
+    description: "Queued: Ash starts this when its usage limit resets",
+  },
   {
     name: LABELS.unverified,
     color: "fbca04",
