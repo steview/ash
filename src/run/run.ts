@@ -136,6 +136,8 @@ export interface Gate {
   mutation: MutationStatus;
   /** Why the check on the branch tells nothing about the change, when it can't. */
   unverified?: string;
+  /** The builder committed after the last check and reviews, then stopped. */
+  stale?: true;
 }
 
 export interface AgentRunRecord {
@@ -843,19 +845,16 @@ class TicketRun {
       return;
     }
 
-    const gate = await this.gate(plan, session);
-    if (!gate) return;
-    await this.publish(plan, gate.reviews, gate.checkTail, gate.mutationTail);
+    await this.publish(plan, await this.gate(plan, session));
   }
 
   /**
    * Checks, mutation tests and reviews the branch, and has the builder fix
-   * what was found, up to the fix-round limit. Undefined if the builder stopped.
+   * what was found, up to the fix-round limit. If the builder stops to ask a
+   * person part way, `stop` says why and the work so far is kept.
    */
-  private async gate(
-    plan: Comment | undefined,
-    session: { id: string },
-  ): Promise<{ reviews: Review[]; checkTail: string; mutationTail: string } | undefined> {
+  private async gate(plan: Comment | undefined, session: { id: string }): Promise<GateResult> {
+    let stop: Stop | undefined;
     let reviews: Review[];
     let mutationTail: string;
     let checkTail: string;
@@ -894,22 +893,32 @@ class TicketRun {
         findings(this.config.check, checkSettled, checkTail, reviews),
       );
       await rm(join(this.dirs.output, "stop.md"), { force: true });
+      const reviewed = await this.git("rev-parse", "HEAD");
       await this.runAgent(
         "build",
         await this.prompt("fix.md", { branch: this.record.branch }),
         { id: session.id, resume: true },
         "fix",
       );
-      if (await this.stoppedByAgent()) return undefined;
+      stop = await this.agentStop();
       await this.commitLeftovers();
       this.record.commits = await this.countCommits();
+      if (stop) {
+        this.record.stop = stop;
+        // The check and the reviews didn't see what the builder committed before it stopped.
+        if ((await this.git("rev-parse", "HEAD")) !== reviewed) {
+          this.record.gate.check = null;
+          this.record.gate.stale = true;
+        }
+        break;
+      }
     }
     this.record.reviews = reviews.map((r) => ({
       role: r.role,
       verdict: r.verdict,
       evidence: r.evidence !== false,
     }));
-    return { reviews, checkTail, mutationTail };
+    return { reviews, checkTail, mutationTail, ...(stop ? { stop } : {}) };
   }
 
   /**
@@ -1020,7 +1029,6 @@ class TicketRun {
       return;
     }
     const gate = await this.gate(plan, session);
-    if (!gate) return;
     this.record.reviews = gate.reviews.map((r) => ({
       role: r.role,
       verdict: r.verdict,
@@ -1031,6 +1039,7 @@ class TicketRun {
       this.log(
         `Left ${String(added)} new commits on ${this.record.branch} in ${this.dirs.workspace}`,
       );
+      if (gate.stop) await this.stopFor(gate.stop, "build");
       return;
     }
     await this.git(
@@ -1066,7 +1075,13 @@ class TicketRun {
     }
     await this.replyOnPull(pull, reply, approved);
     this.log(`Updated ${pull.html_url} with ${String(added)} new commits`);
-    if (!approved) {
+    if (gate.stop) {
+      await this.stopFor(
+        withWork(gate.stop, `Ash's work so far is pushed to ${pull.html_url}.`),
+        "build",
+        false,
+      );
+    } else if (!approved) {
       await this.stopFor(
         {
           kind: "Gate",
@@ -1200,12 +1215,8 @@ class TicketRun {
   }
 
   /** Pushes the branch and opens the pull request: a draft if the gate wasn't met. */
-  private async publish(
-    plan: Comment | undefined,
-    reviews: readonly Review[],
-    checkTail: string,
-    mutationTail: string,
-  ): Promise<void> {
+  private async publish(plan: Comment | undefined, gate: GateResult): Promise<void> {
+    const { reviews, checkTail, mutationTail, stop } = gate;
     const approved =
       this.record.gate.check === true && reviews.every((r) => r.verdict === "approve");
     if (!this.opts.publish) {
@@ -1214,6 +1225,7 @@ class TicketRun {
         `Left ${String(this.record.commits)} commits on ${this.record.branch} in ${this.dirs.workspace} ` +
           `(${approved ? "gate met" : "gate not met"})`,
       );
+      if (stop) await this.stopFor(stop, "build");
       return;
     }
     await this.git("push", "--force", "origin", `HEAD:refs/heads/${this.record.branch}`);
@@ -1247,6 +1259,15 @@ class TicketRun {
       return;
     }
     this.record.outcome = "draft-pr-opened";
+    if (stop) {
+      this.log(`Opened draft ${pr.html_url}: Ash stopped in a fix round`);
+      await this.stopFor(
+        withWork(stop, `The work so far is in the draft pull request ${pr.html_url}.`),
+        "build",
+        false,
+      );
+      return;
+    }
     this.log(`Opened draft ${pr.html_url}: the gate was not met`);
     const why = this.record.gate.unverified
       ? `Ash couldn't verify the change, because ${this.record.gate.unverified}`
@@ -1706,8 +1727,13 @@ class TicketRun {
     return Number(await this.git("rev-list", "--count", `${this.record.base}..HEAD`));
   }
 
+  /** The question the builder left for a person, if it stopped. */
+  private async agentStop(): Promise<Stop | undefined> {
+    return parseStop(await this.readOutput("stop.md"));
+  }
+
   private async stoppedByAgent(): Promise<boolean> {
-    const stop = parseStop(await this.readOutput("stop.md"));
+    const stop = await this.agentStop();
     if (!stop) return false;
     await this.commitLeftovers();
     this.record.commits = await this.countCommits();
@@ -1736,6 +1762,20 @@ class TicketRun {
     await this.tracker.setLabels(this.ticket.number, { add: [LABELS.needsHuman] });
   }
 }
+
+/** What the gate found, and why the builder stopped if it did so in a fix round. */
+interface GateResult {
+  reviews: Review[];
+  checkTail: string;
+  mutationTail: string;
+  stop?: Stop;
+}
+
+/** A stop that also says where the unfinished work is. */
+const withWork = (stop: Stop, where: string): Stop => ({
+  kind: stop.kind,
+  text: `${stop.text}\n\n${where}`,
+});
 
 const passed = (r: ExecResult): boolean => r.code === 0 && !r.timedOut;
 
@@ -2030,8 +2070,13 @@ export function prBody(p: {
       ? "**Ash's quality gate was met.**"
       : r.gate.unverified
         ? `**Unverified: Ash couldn't verify this change, because ${r.gate.unverified}. It is a draft until a person runs the check.**`
-        : "**Ash's quality gate was not met, so this is a draft and needs a person.**",
+        : r.stop
+          ? "**Ash stopped part way through its fixes and needs a person. What it needs is on the ticket.**"
+          : "**Ash's quality gate was not met, so this is a draft and needs a person.**",
     "",
+    ...(r.gate.stale
+      ? ["The reviews and mutation testing below are from before Ash's last commits.", ""]
+      : []),
     p.planUrl ? `Built from the [approved plan](${p.planUrl}).` : "Built without a reviewed plan.",
     "",
     "| Gate | Result |",

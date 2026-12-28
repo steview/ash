@@ -157,6 +157,7 @@ describe("learning from a finished pull request", () => {
   let open: PullRequest[];
   let opened: NewPull[];
   let notes: string[];
+  let asked: string[];
   let bodies: string[];
   let agentRuns: number;
   let history: TicketHistory;
@@ -199,6 +200,7 @@ describe("learning from a finished pull request", () => {
     open = [];
     opened = [];
     notes = [];
+    asked = [];
     bodies = [];
     agentRuns = 0;
     const owner = { at: "2026-12-28T08:00:00Z", by: "steven", canWrite: true };
@@ -237,6 +239,10 @@ describe("learning from a finished pull request", () => {
         closingLine: () => "Closes #5",
         ensureLabels: () => Promise.resolve(),
         setLabels: () => Promise.resolve(),
+        addComment: (_n: number, body: string) => {
+          asked.push(body);
+          return Promise.resolve(comment(body));
+        },
       },
       forge: {
         kind: "github",
@@ -434,6 +440,50 @@ describe("learning from a finished pull request", () => {
       { from: record.base, to: await run(exec, "git", ["-C", origin, "rev-parse", record.branch]) },
     ]);
   });
+
+  it.each([
+    ["before changing anything", "true", "passed", 1],
+    ["after a commit nobody checked", "echo half > half.txt", "did not run", 2],
+  ])(
+    "opens a draft with the work when a fix round stops %s",
+    async (_when, fix, check, commits) => {
+      await git("checkout", "--quiet", "main");
+      await write(".ash/check", "true\n");
+      await run(exec, "chmod", ["+x", join(work, ".ash/check")]);
+      await git("push", "--quiet", "origin", "main");
+      const { hosts, fakeRuntime } = setUp("o-r-5");
+      const record = await runTicket(
+        hosts,
+        fakeRuntime,
+        { owner: "o", repo: "r", number: 5 },
+        {
+          ...options(`case $ROLE in
+          build) cd /workspace && echo two > two.txt ;;
+          fix) cd /workspace && ${fix}; echo 'Access: a command was blocked' > /ash/out/stop.md ;;
+          code-review) echo 'VERDICT: changes' > /ash/out/review-code_review.md ;;
+          *) echo 'VERDICT: changes' > /ash/out/review-correctness_review.md ;;
+        esac`),
+          skipPlan: true,
+        },
+      );
+      expect(record).toMatchObject({
+        outcome: "draft-pr-opened",
+        pullRequest: "https://x/pull/8",
+        commits,
+        stop: { kind: "Access" },
+      });
+      expect(opened).toMatchObject([{ draft: true }]);
+      const body = opened[0]?.body ?? "";
+      expect(body).toContain("Ash stopped part way through its fixes");
+      expect(body).toContain(`on this branch | ${check} |`);
+      expect(body.includes("from before Ash's last commits")).toBe(commits === 2);
+      expect(asked).toHaveLength(1);
+      expect(asked[0]).toContain("a command was blocked");
+      expect(asked[0]).toContain("draft pull request https://x/pull/8");
+      const files = ["-C", origin, "diff", "--name-only", "main", record.branch];
+      expect(await run(exec, "git", files)).toBe(commits === 2 ? "half.txt\ntwo.txt" : "two.txt");
+    },
+  );
 
   it("keeps a record in the run folder", async () => {
     conversation = { ...silence, comments: [comment("This must be paged")] };
