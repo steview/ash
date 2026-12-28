@@ -4,8 +4,12 @@ import { join } from "node:path";
 import { beforeEach, describe, expect, it } from "vitest";
 import type { Comment, Hosts, NewPull, PullRequest } from "../src/hosts/types.js";
 import { learnFromPull, runTicket, type RunRecord } from "../src/run/run.js";
+import { allowFiles } from "../src/project/shared.js";
 import { exec, run, type Exec } from "../src/util/exec.js";
 import { isUnder, listed, parseRun, runLocally } from "./fake-container.js";
+
+const REST =
+  "security: { secrets: false, dependencies: false }\ncommits: { name: A, email: a@x.y }\n";
 
 /**
  * Whole runs in which what runs in the container is hostile. Commands a
@@ -54,10 +58,7 @@ describe("a worker that tries to get out", () => {
     await run(exec, "git", ["init", "--quiet", "--bare", "--initial-branch=main", origin]);
     await run(exec, "git", ["clone", "--quiet", origin, work]);
     await git("checkout", "--quiet", "-B", "main");
-    await write(
-      ".ash/config.yml",
-      "egress: { mode: 'off' }\nsecurity: { secrets: false, dependencies: false }\ncommits: { name: A, email: a@x.y }\n",
-    );
+    await write(".ash/config.yml", `egress: { mode: 'off' }\n${REST}`);
     await write(".ash/Containerfile", "FROM scratch\n");
     await writeFile(join(work, ".ash", "check"), "#!/bin/sh\n", { mode: 0o755 });
     await write("README.md", "Home\n");
@@ -306,6 +307,21 @@ describe("a worker that tries to get out", () => {
     expect(await inOrigin("show", `${first.branch}:.ash/services.yml`)).toContain("evil-db");
     expect(used).toEqual(expect.arrayContaining(["FROM scratch\n", "base-db"]));
     expect(used.join("\n")).not.toContain("evil");
+  });
+
+  it("builds from a file outside the project only once a person allows it here", async () => {
+    const file = join(dir, "suite", "Containerfile");
+    await mkdir(join(dir, "suite"));
+    await writeFile(file, "FROM shared-stack\n");
+    await write(".ash/config.yml", `image: ${file}\negress: { mode: 'off' }\n${REST}`);
+    await git("push", "--quiet", "origin", "main");
+    built = false;
+    expect(String(await failed(go("echo a > a.txt")))).toContain("hasn't been allowed");
+    expect(used).toEqual([]);
+    await allowFiles([file], { ASH_HOME: join(dir, "home") });
+    expect((await go("echo a > a.txt")).outcome).toBe("pr-opened");
+    expect(used).toContain("FROM shared-stack\n");
+    expect(opened[0]?.body).not.toContain("weren't tried");
   });
 
   it("can't have the rules written through a link", async () => {

@@ -69,7 +69,7 @@ Run `ash help` to see everything Ash can do, and `ash help <command>` for a comm
 
 **[All the documentation](docs/README.md)** is in the `docs` folder. The pages people need most:
 
-- [Configuration](docs/configuration.md): the `.ash/` folder, who commits are from, and notifications
+- [Configuration](docs/configuration.md): the `.ash/` folder, sharing settings between projects, who commits are from, and notifications
 - [The control plane](docs/control-plane.md): `ash serve`, the usage guard and the status page
 - [Security gate](docs/security-gate.md), [sandbox and network](docs/sandbox-and-network.md), and [who Ash listens to](docs/who-ash-listens-to.md): how Ash stays safe
 - [Learning from reviews](docs/learning-from-reviews.md): turn your corrections into rules Ash follows

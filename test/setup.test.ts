@@ -245,9 +245,9 @@ describe("ash init with questions", () => {
       { repo: "acme/shop", sandbox: "docker", planReview: true, labels: false },
       { ask: some.ask },
     );
-    expect(all.asked).toHaveLength(12);
+    expect(all.asked).toHaveLength(14);
     expect(some.asked.join("\n")).not.toMatch(/Which project|tickets live|agents run|plan|labels/);
-    expect(some.asked).toHaveLength(7);
+    expect(some.asked).toHaveLength(9);
   });
 
   it("sets how branches and pull requests are named", async () => {

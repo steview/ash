@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { access, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import {
   allowList,
   PROXY_ALIAS,
@@ -77,6 +77,7 @@ import {
   type Identity,
 } from "../project/identity.js";
 import { loadServices, workerEnvFromServices, type Service } from "../project/services.js";
+import { isShared, locate, readShared } from "../project/shared.js";
 import { run, type Exec, type ExecResult } from "../util/exec.js";
 import { insidePath, readInside, readRegular, writeInside } from "../util/files.js";
 import { KeyedMutex } from "../util/mutex.js";
@@ -285,7 +286,13 @@ export async function runTicket(
   log(`Ticket: ${record.ticket} "${issue.title}"`);
 
   const mirror = await perRepo.run(forge.cloneUrl, () => updateMirror(execFn, ashHome, forge));
-  const configured = await configAt(execFn, mirror, join(folder, "config"), opts.base ?? "HEAD");
+  const configured = await configAt(
+    execFn,
+    mirror,
+    join(folder, "config"),
+    opts.base ?? "HEAD",
+    ashHome,
+  );
   const config: Config = opts.base ? { ...configured, base: opts.base } : configured;
   const comments = await tracker.listComments(ticket.number);
   const inReview = issue.labels.some((l) => l.name === LABELS.review);
@@ -444,7 +451,13 @@ async function learnOne(
   log(`Learning from ${name} "${pull.title}"`);
 
   const mirror = await perRepo.run(forge.cloneUrl, () => updateMirror(execFn, ashHome, forge));
-  const configured = await configAt(execFn, mirror, join(folder, "config"), opts.base ?? "HEAD");
+  const configured = await configAt(
+    execFn,
+    mirror,
+    join(folder, "config"),
+    opts.base ?? "HEAD",
+    ashHome,
+  );
   const config: Config = opts.base ? { ...configured, base: opts.base } : configured;
   const nothing = (why: string): RunRecord => {
     log(`Nothing to learn: ${why}`);
@@ -1072,7 +1085,8 @@ class TicketRun {
     // A cloud session has an environment of its own.
     if (this.cloud) return [];
     const range = `${this.record.base}...${await this.workspace.bring()}`;
-    const files = [this.config.image, this.config.services];
+    // A shared image isn't in the repository, so no branch can change it.
+    const files = [this.config.image, this.config.services].filter((f) => !isShared(f));
     const changed = await this.workspace.own("diff", "--name-only", range, "--", ...files);
     return changed.split("\n").filter(Boolean);
   }
@@ -2059,7 +2073,9 @@ class TicketRun {
         : "",
       environment_note: this.cloud
         ? ""
-        : `This container and its services come from \`${this.config.image}\` and \`${this.config.services}\` on \`${this.config.base}\`. You may change those files if the ticket needs it, but nothing here or in Ash's checks sees the change until people merge it: if your work depends on that, say so in your summary.`,
+        : isShared(this.config.image)
+          ? `This container is built from \`${this.config.image}\`, which several projects share. It isn't in this repository and you can't change it: if the ticket needs a tool it lacks, say so in your summary. The services come from \`${this.config.services}\` on \`${this.config.base}\`. You may change that file if the ticket needs it, but nothing here or in Ash's checks sees the change until people merge it: if your work depends on that, say so in your summary.`
+          : `This container and its services come from \`${this.config.image}\` and \`${this.config.services}\` on \`${this.config.base}\`. You may change those files if the ticket needs it, but nothing here or in Ash's checks sees the change until people merge it: if your work depends on that, say so in your summary.`,
       template_note: this.hasTemplate
         ? 'This project has its own pull request template, in `/ash/in/pull-request-template.md`. Write `/ash/out/summary.md` by filling that in, in place of any other shape described here. Keep its headings and their order, and leave out its instructions and comments. Tick a box only if it is true and you made sure of it; leave the others unticked. Write "Not applicable" where a part doesn\'t apply. Ash adds the link to the ticket and the results of its checks itself.'
         : "",
@@ -2322,11 +2338,12 @@ async function configAt(
   mirror: string,
   scratch: string,
   ref: string,
+  ashHome: string,
 ): Promise<Config> {
   const r = await execFn("git", ["-C", mirror, "show", `${ref}:.ash/config.yml`]);
   await mkdir(join(scratch, ".ash"), { recursive: true });
   await writeFile(join(scratch, ".ash", "config.yml"), r.code === 0 ? r.stdout : "");
-  const config = await loadConfig(scratch);
+  const config = await loadConfig(scratch, { ashHome });
   await rm(scratch, { recursive: true, force: true });
   return config;
 }
@@ -2361,14 +2378,16 @@ async function buildImages(
   logs: string,
   extraCa: string | undefined,
 ): Promise<string> {
-  const stackText = await readInside(dir, config.image);
-  const containerfile = await insidePath(dir, config.image);
+  // Loading the config made sure that someone allowed a shared file on this machine.
+  const shared = isShared(config.image) ? locate(config.image) : undefined;
+  const stackText = shared ? await readShared(config.image) : await readInside(dir, config.image);
+  const containerfile = shared ?? (await insidePath(dir, config.image));
   if (stackText === undefined || containerfile === undefined) {
     throw new Error(
       `No stack image: ${config.image} is missing on ${config.base}. Run \`ash init\` in the project's checkout and get what it writes onto ${config.base}, or set "image" in .ash/config.yml.`,
     );
   }
-  const context = (await insidePath(dir, ".ash")) ?? join(dir, ".ash");
+  const context = shared ? dirname(shared) : ((await insidePath(dir, ".ash")) ?? join(dir, ".ash"));
   const stackTag = names.stackImage(t.repo, hash(stackText));
   if (!(await docker.imageExists(stackTag))) {
     log(`Building stack image ${stackTag}`);
