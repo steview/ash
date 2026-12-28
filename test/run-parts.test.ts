@@ -43,7 +43,12 @@ describe("config", () => {
     expect(c.agent.provider).toBe("claude-code");
     expect(c.check).toBe(".ash/check");
     expect(c.image).toBe(".ash/Containerfile");
-    expect(c.timeouts).toEqual({ agent_minutes: 60, check_minutes: 20, mutation_minutes: 10 });
+    expect(c.timeouts).toEqual({
+      agent_minutes: 60,
+      check_minutes: 20,
+      mutation_minutes: 10,
+      screenshot_minutes: 10,
+    });
     expect(c.plan_review).toBe(true);
     expect(c.review.max_fix_rounds).toBe(2);
   });
@@ -213,6 +218,7 @@ describe("prompt and pull request text", () => {
       answers_note: "",
       rules_note: "",
       rules_section: "",
+      screens_note: "",
       secrets_note: "",
       missing: "no evidence",
       ending: "merged",

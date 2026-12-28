@@ -341,14 +341,18 @@ async function checkProject(dir: string, add: (f: Finding) => void): Promise<Con
     add({ status: "ok", what: `${config.check} is there and executable` });
   }
 
-  if (await isFile(join(dir, config.mutation))) {
+  for (const [script, on] of [
+    [config.mutation, "mutation testing is on"],
+    [config.screenshots, "pull requests show screenshots"],
+  ] as const) {
+    if (!(await isFile(join(dir, script)))) continue;
     add(
-      (await isExecutable(join(dir, config.mutation)))
-        ? { status: "ok", what: `${config.mutation} is there: mutation testing is on` }
+      (await isExecutable(join(dir, script)))
+        ? { status: "ok", what: `${script} is there: ${on}` }
         : {
             status: "fail",
-            what: `${config.mutation} isn't executable`,
-            fix: `run \`chmod +x ${config.mutation}\` and commit it`,
+            what: `${script} isn't executable`,
+            fix: `run \`chmod +x ${script}\` and commit it`,
           },
     );
   }

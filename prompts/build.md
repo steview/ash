@@ -15,6 +15,8 @@ You are inside a disposable container. You cannot reach GitHub and must not try:
 
 After you finish, Ash runs the check itself, then two reviewers read your work: one for code quality, one for whether it does what the ticket asks. You may be asked to fix what they find.
 
+{{screens_note}}
+
 ## When you can't finish
 
 Stop rather than guess if the ticket is ambiguous, needs a decision only a person can make, or needs access you don't have. Commit any useful work, then write `/ash/out/stop.md`. Its first line starts with `Decision:`, `Information:` or `Access:`, and the rest explains what you need.

@@ -85,6 +85,19 @@ import {
 } from "./phase.js";
 import { CREDIT_FILTER, dropCredit } from "./credit.js";
 import {
+  collectImages,
+  compareImages,
+  pushImages,
+  saveImages,
+  SCREENSHOTS_DIR,
+  screenshotSection,
+  screenshotsRef,
+  screenshotWords,
+  type Collected,
+  type Images,
+  type ScreenshotResult,
+} from "./screenshots.js";
+import {
   needsFix,
   possibleSecrets,
   securityDetails,
@@ -159,6 +172,8 @@ export interface Gate {
   stale?: true;
   /** What the scans for secrets and vulnerable dependencies found, once they have run. */
   security?: SecurityResult;
+  /** How the change looks, if the project takes screenshots. */
+  screenshots?: ScreenshotResult;
 }
 
 export interface AgentRunRecord {
@@ -1170,6 +1185,7 @@ class TicketRun {
       evidence: r.evidence !== false,
     }));
     if (!this.opts.publish) {
+      await this.screenshots();
       this.record.outcome = "tried";
       this.log(
         `Left ${String(added)} new commits on ${this.record.branch} in ${this.dirs.workspace}`,
@@ -1178,6 +1194,7 @@ class TicketRun {
       return;
     }
     if (await this.heldBack(gate.stop)) return;
+    await this.screenshots();
     await this.git(
       "push",
       `--force-with-lease=refs/heads/${this.record.branch}:${pull.head.sha}`,
@@ -1201,6 +1218,7 @@ class TicketRun {
           ...parsePushes(pull.body),
           { from: pull.head.sha, to: await this.git("rev-parse", "HEAD") },
         ],
+        screenshots: screenshotSection(this.record.gate.screenshots, this.forge),
       }),
     );
     const approved = gateMet(this.record, gate.reviews);
@@ -1354,6 +1372,7 @@ class TicketRun {
     const { reviews, checkTail, mutationTail, stop } = gate;
     const approved = gateMet(this.record, reviews);
     if (!this.opts.publish) {
+      await this.screenshots();
       this.record.outcome = "tried";
       this.log(
         `Left ${String(this.record.commits)} commits on ${this.record.branch} in ${this.dirs.workspace} ` +
@@ -1363,6 +1382,7 @@ class TicketRun {
       return;
     }
     if (await this.heldBack(stop)) return;
+    await this.screenshots();
     await this.git("push", "--force", "origin", `HEAD:refs/heads/${this.record.branch}`);
     const summary = (await this.readOutput("summary.md")).trim();
     const pr = await this.forge.createPull({
@@ -1381,6 +1401,7 @@ class TicketRun {
         reviews,
         closingLine: this.tracker.closingLine(this.ticket.number),
         pushes: [{ from: this.record.base, to: await this.git("rev-parse", "HEAD") }],
+        screenshots: screenshotSection(this.record.gate.screenshots, this.forge),
       }),
     });
     this.record.pullRequest = pr.html_url;
@@ -1523,6 +1544,109 @@ class TicketRun {
     );
     this.mutationTail = tail(r.stdout + r.stderr, 60);
     return this.mutationTail;
+  }
+
+  /**
+   * Takes the project's screenshots on the branch and on the base, and puts
+   * those that differ on the forge for the pull request to show. It only
+   * informs people, so nothing that goes wrong here fails the run.
+   */
+  private async screenshots(): Promise<void> {
+    if (!(await exists(join(this.dirs.workspace, this.config.screenshots)))) return;
+    const head = await this.git("rev-parse", "HEAD");
+    let result: ScreenshotResult;
+    try {
+      result = await this.takeScreenshots();
+    } catch (err) {
+      const why = err instanceof Error ? err.message : String(err);
+      this.log(`Screenshots: ${why}`);
+      result = noScreenshots("failed", "Ash hit an error, which is in its log");
+    } finally {
+      // What the script did to the checkout mustn't be pushed, and the base may be checked out.
+      await this.git("checkout", "--quiet", "--force", "-B", this.record.branch, head);
+      await this.git("clean", "-fd");
+    }
+    this.record.gate.screenshots = result;
+    this.log(`Screenshots: ${screenshotWords(result)}`);
+  }
+
+  private async takeScreenshots(): Promise<ScreenshotResult> {
+    if (this.cloud) return noScreenshots("failed", "Ash can't take them in cloud sessions yet");
+    this.log(`Taking screenshots: ${this.config.screenshots}`);
+    const after = await this.runScreenshots("screenshots");
+    const problems = [...(after.failure ? [after.failure] : []), ...after.skipped];
+    if (!after.images.size) return noScreenshots(problems.length ? "failed" : "none", ...problems);
+    const base = await this.screenshotsOnBase();
+    const before: Images = typeof base === "string" ? new Map<string, Buffer>() : base.images;
+    const result: ScreenshotResult = {
+      status: "done",
+      ...compareImages(before, after.images),
+      problems,
+      ...(typeof base === "string" ? { noBefore: base } : {}),
+    };
+    // A script that broke off part way says nothing about the images it didn't get to.
+    if (after.failure) result.removed = [];
+
+    const folder = join(this.dirs.workspace, "..", "screenshots");
+    await saveImages(join(folder, "before"), before);
+    await saveImages(join(folder, "after"), after.images);
+    this.log(`The screenshots are in ${folder}`);
+    const shown = [...result.changed, ...result.added];
+    if (!this.opts.publish || !shown.length) return result;
+    const only = (images: Images): Images =>
+      new Map([...images].filter(([name]) => shown.includes(name)));
+    try {
+      result.commit = await pushImages(
+        this.execFn,
+        join(this.dirs.workspace, "..", "screenshots-push"),
+        this.forge.cloneUrl,
+        screenshotsRef(this.ticket.key ?? String(this.ticket.number)),
+        { before: only(before), after: only(after.images) },
+      );
+    } catch (err) {
+      this.log(`Screenshots: ${err instanceof Error ? err.message : String(err)}`);
+      result.problems.push("Ash couldn't upload them");
+    }
+    return result;
+  }
+
+  /** The base's own screenshots, or why there are none to compare with. */
+  private async screenshotsOnBase(): Promise<{ images: Images } | string> {
+    await this.git("checkout", "--quiet", "--force", "--detach", this.record.base);
+    await this.git("clean", "-fd");
+    if (!(await exists(join(this.dirs.workspace, this.config.screenshots)))) {
+      return `\`${this.config.base}\` has no \`${this.config.screenshots}\` yet`;
+    }
+    const user = workerUser();
+    if (user.handOver) {
+      await run(this.execFn, "chown", ["-R", `${user.uid}:${user.gid}`, this.dirs.workspace]);
+    }
+    this.log(`Taking the same screenshots on ${this.config.base}`);
+    const before = await this.runScreenshots("screenshots-base");
+    // A partial set would make the missing ones look new.
+    if (before.failure) return `on \`${this.config.base}\`, ${before.failure}`;
+    return before.images.size
+      ? before
+      : `\`${this.config.screenshots}\` took none on \`${this.config.base}\``;
+  }
+
+  /** Runs the screenshots script on the checkout as it is, and reads what it left. */
+  private async runScreenshots(label: string): Promise<Collected & { failure?: string }> {
+    const dir = join(this.dirs.output, "screenshots");
+    await rm(dir, { recursive: true, force: true });
+    const minutes = this.config.timeouts.screenshot_minutes;
+    const r = await this.runCheck(
+      label,
+      `mkdir -p "$ASH_SCREENSHOTS" && ${this.config.screenshots}`,
+      minutes,
+      { ASH_SCREENSHOTS: SCREENSHOTS_DIR, ASH_BASE: this.record.base },
+    );
+    const collected = await collectImages(dir);
+    if (passed(r)) return collected;
+    const failure = r.timedOut
+      ? `the script was stopped after ${String(minutes)} minutes`
+      : `the script failed (exit ${String(r.code)})`;
+    return { ...collected, failure };
   }
 
   private async check(label: string): Promise<boolean> {
@@ -1808,7 +1932,12 @@ class TicketRun {
 
   private async prompt(file: string, values: Record<string, string>): Promise<string> {
     const template = await readFile(new URL(file, PROMPTS), "utf8");
+    const { screenshots } = this.config;
+    const takesScreenshots = !this.cloud && (await exists(join(this.dirs.workspace, screenshots)));
     return fill(template, {
+      screens_note: takesScreenshots
+        ? `This project shows its user interface in the pull request: after you finish, Ash runs \`${screenshots}\` on the base and on your branch, and shows the images that differ. If your change alters what people see, make sure the script takes a picture of each screen or state you changed, and commit any change to it. To see your work, run it with \`ASH_SCREENSHOTS\` set to a new folder under \`/tmp\`, then look at the images.`
+        : "",
       check: this.config.check,
       base: `${this.config.base} (${this.record.base.slice(0, 7)})`,
       rules_note: this.hasRules
@@ -1932,6 +2061,15 @@ interface GateResult {
 const withWork = (stop: Stop, where: string): Stop => ({
   kind: stop.kind,
   text: `${stop.text}\n\n${where}`,
+});
+
+const noScreenshots = (status: "none" | "failed", ...problems: string[]): ScreenshotResult => ({
+  status,
+  problems,
+  changed: [],
+  added: [],
+  removed: [],
+  same: [],
 });
 
 const passed = (r: ExecResult): boolean => r.code === 0 && !r.timedOut;
@@ -2212,6 +2350,8 @@ export function prBody(p: {
   closingLine?: string;
   /** Ash's own pushes, so it can later tell which commits people added. */
   pushes?: readonly Push[];
+  /** The part that shows how the change looks. */
+  screenshots?: string;
 }): string {
   const r = p.record;
   const approved = gateMet(r, p.reviews);
@@ -2221,6 +2361,7 @@ export function prBody(p: {
     "",
     p.summary || "_The agent did not write a summary._",
     "",
+    ...(p.screenshots ? [p.screenshots, ""] : []),
     "---",
     "",
     approved
@@ -2242,6 +2383,7 @@ export function prBody(p: {
     `| \`${p.check}\` on this branch | ${yesNo(r.gate.check)} |`,
     `| Mutation testing on the changed code | ${MUTATION_WORDS[r.gate.mutation]} |`,
     ...(r.gate.security ? securityRows(r.gate.security) : []),
+    ...(r.gate.screenshots ? [`| Screenshots | ${screenshotWords(r.gate.screenshots)} |`] : []),
     ...p.reviews.map((x) => `| ${roleName(x.role)} | ${verdictCell(x)} |`),
     `| Fix rounds | ${String(r.fixRounds)} |`,
     ...(r.egress ? [`| Network | ${egressCell(r.egress)} |`] : []),
