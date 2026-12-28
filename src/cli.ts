@@ -1,11 +1,6 @@
 #!/usr/bin/env node
 import { Command } from "commander";
-import {
-  appBotLogin,
-  appCredentialsFromEnv,
-  installationPermissions,
-  installationTokens,
-} from "./github/app.js";
+import { appBotLogin } from "./github/app.js";
 import { GitHub, parseRepo, resolveToken } from "./github/client.js";
 import { DeliveryFilter, startWebhooks } from "./daemon/webhooks.js";
 import { ROUTINE_PROMPT } from "./cloud/cloud.js";
@@ -13,8 +8,11 @@ import { connect, connectOne } from "./hosts/connect.js";
 import type { Hosts } from "./hosts/types.js";
 import { loadEpicTree, refreshEpicTree } from "./hosts/epic.js";
 import { parseProject, parseTicket, projectName, splitPath } from "./hosts/resolve.js";
-import { doctor, renderDoctor } from "./project/doctor.js";
-import { initProject } from "./project/init.js";
+import { diagnose } from "./project/diagnose.js";
+import { renderDoctor } from "./project/doctor.js";
+import { terminalPrompter } from "./project/prompter.js";
+import { setUp } from "./project/setup.js";
+import type { InitFlags } from "./project/wizard.js";
 import {
   assertSandbox,
   resetSandbox,
@@ -32,7 +30,6 @@ import { parseStatusPort, startStatusPage, type StatusPage } from "./daemon/stat
 import { Store } from "./daemon/store.js";
 import { renderLedger, renderLimits } from "./daemon/ledger.js";
 import { parsePauseAt } from "./daemon/guard.js";
-import { readFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { renderMermaid, renderText } from "./tree/render.js";
@@ -43,7 +40,11 @@ const say = (line: string): void => {
 
 const program = new Command()
   .name("ash")
-  .description("A software factory that turns tickets into reviewed pull requests.");
+  .description("A software factory that turns tickets into reviewed pull requests.")
+  .addHelpText(
+    "after",
+    "\nNew here? Run `ash init` in your project's checkout. It asks how Ash should work there and sets it up.",
+  );
 
 program
   .command("tree")
@@ -420,31 +421,50 @@ program
 program
   .command("init")
   .description(
-    "Add an .ash folder to a project: an image to work in, a check, and a config to edit",
+    "Set Ash up in a project: ask how it should work, write the .ash folder, and check what's left to do. Every question has an option that answers it",
   )
   .argument("[dir]", "the project's checkout", ".")
   .option(
-    "--repo <project>",
-    "also add Ash's labels to this project's tracker, such as owner/name or gitlab:group/name",
+    "-y, --yes",
+    "ask nothing: use the options given, and the defaults for the rest (also what happens without a terminal)",
   )
-  .action(async (dir: string, opts: { repo?: string }) => {
-    const { readdir } = await import("node:fs/promises");
-    const files = new Set(await readdir(dir));
-    const result = await initProject(dir, files);
-    console.log(
-      result.stack === "unknown"
-        ? "No stack recognised: .ash/check is a placeholder to edit."
-        : `Looks like a ${result.stack} project.${result.others.length ? ` Also found ${result.others.join(", ")}: add what it needs to .ash/Containerfile and .ash/check.` : ""}`,
-    );
-    for (const f of result.written) console.log(`  wrote ${f}`);
-    for (const f of result.kept) console.log(`  kept ${f}, which was already there`);
-    if (opts.repo) {
-      await (await connectOne(parseProject(opts.repo), exec)).hosts.tracker.ensureLabels();
-      console.log(`  added Ash's labels to ${opts.repo}`);
-    }
-    console.log(
-      "\nNext: check .ash/check runs your tests as CI does, commit the .ash folder, then run `ash doctor`.",
-    );
+  .option(
+    "--repo <project>",
+    "the project, such as owner/name, gitlab:group/name or owner/name@linear:TEAM (default: from the origin remote)",
+  )
+  .option("--base <branch>", "the branch Ash works from (default: the remote's default branch)")
+  .option("--check <command>", "the command that says whether the project is healthy")
+  .option("--base-image <image>", "the container image to start .ash/Containerfile from")
+  .option("--sandbox <where>", "where agents run: docker, podman or claude-cloud")
+  .option("--routine <id>", "for claude-cloud: the routine's API trigger id")
+  .option("--agent <agent>", "the coding agent: claude-code or opencode")
+  .option("--model <model>", "the model, in the agent's own naming")
+  .option("--endpoint <url>", "for opencode: your own model server's address")
+  .option("--context <tokens>", "for --endpoint: the context window the server gives the model")
+  .option("--plan-review", "post a plan and wait for a person before building")
+  .option("--no-plan-review", "build without waiting for a plan to be approved")
+  .option("--commit-name <name>", "the name on Ash's commits")
+  .option("--commit-email <email>", "the email on Ash's commits")
+  .option("--credit-agent", "keep the agent's credit to itself in commit messages")
+  .option("--no-credit-agent", "leave the agent's credit out of commit messages")
+  .option("--labels", "add Ash's labels to the project (with --yes, --repo does this too)")
+  .option("--no-labels", "don't add Ash's labels")
+  .addHelpText(
+    "after",
+    "\nNo option takes a secret, because it would stay in your shell's history. Ash reads secrets from its environment, and says at the end which ones are missing.",
+  )
+  .action(async (dir: string, opts: InitFlags & { yes?: boolean }) => {
+    const { yes, ...flags } = opts;
+    const interactive = !yes && process.stdin.isTTY && process.stdout.isTTY;
+    const ready = await setUp(dir, flags, {
+      exec,
+      env: process.env,
+      say: (line) => {
+        console.log(line);
+      },
+      ...(interactive ? { ask: terminalPrompter } : {}),
+    });
+    if (!ready) process.exitCode = 1;
   });
 
 program
@@ -459,44 +479,7 @@ program
   )
   .action(async (opts: { dir: string; repo?: string }) => {
     const project = opts.repo ? parseProject(opts.repo) : undefined;
-    const onGitHub = !project || project.forge === "github";
-    const asError = (err: unknown): Error => (err instanceof Error ? err : new Error(String(err)));
-    const repo = project && onGitHub ? parseRepo(project.path) : undefined;
-    let gh: GitHub | Error | undefined;
-    let app: { bot: string; permissions?: Record<string, string> } | undefined;
-    if (onGitHub) {
-      try {
-        const creds = await appCredentialsFromEnv(process.env, (p) => readFile(p, "utf8"));
-        if (creds) {
-          app = { bot: await appBotLogin(creds) };
-          if (repo) {
-            app.permissions = await installationPermissions(creds, repo);
-            gh = new GitHub(installationTokens(creds, repo));
-          }
-        } else {
-          gh = new GitHub(await resolveToken());
-        }
-      } catch (err) {
-        gh = asError(err);
-      }
-    }
-    const hosts =
-      project && (project.forge !== "github" || project.linearTeam)
-        ? await connectOne(project, exec).then(
-            (c) => c.hosts,
-            (err: unknown) => (err instanceof Error ? err : new Error(String(err))),
-          )
-        : undefined;
-    const report = await doctor({
-      exec,
-      env: process.env,
-      nodeVersion: process.versions.node,
-      dir: opts.dir,
-      ...(gh ? { gh } : {}),
-      ...(hosts ? { hosts } : {}),
-      ...(repo ? { repo } : {}),
-      ...(app && gh && !(gh instanceof Error) ? { app } : {}),
-    });
+    const report = await diagnose(exec, process.env, opts.dir, project);
     console.log(renderDoctor(report));
     if (report.findings.some((f) => f.status === "fail")) process.exitCode = 1;
   });

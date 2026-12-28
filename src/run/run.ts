@@ -2270,7 +2270,7 @@ async function buildImages(
   const containerfile = await insidePath(dir, config.image);
   if (stackText === undefined || containerfile === undefined) {
     throw new Error(
-      `No stack image: ${config.image} is missing on ${config.base}. Add one, or set "image" in .ash/config.yml.`,
+      `No stack image: ${config.image} is missing on ${config.base}. Run \`ash init\` in the project's checkout and get what it writes onto ${config.base}, or set "image" in .ash/config.yml.`,
     );
   }
   const context = (await insidePath(dir, ".ash")) ?? join(dir, ".ash");
