@@ -95,6 +95,46 @@ describe("ash doctor", () => {
     expect(text).toContain("max_fix_rounds: 2");
   });
 
+  it("shows who commits will be from", async () => {
+    const dir = await temp();
+    await mkdir(join(dir, ".ash"));
+    await writeFile(join(dir, ".ash", "config.yml"), "commits: { email: ada@example.com }\n");
+    const commits = async (env: NodeJS.ProcessEnv) =>
+      (await doctor({ exec: machine, env, nodeVersion: "22.13.0", dir })).findings.filter((f) =>
+        /commit/i.test(f.what),
+      );
+    const machine: Exec = async (cmd, args) => {
+      await Promise.resolve();
+      const global = { "user.name": "Mac\n", "user.email": "mac@work.example\n" };
+      const stdout = args[0] === "config" ? global[args[2] as keyof typeof global] : "1.0\n";
+      return { code: 0, stdout, stderr: "", timedOut: false };
+    };
+    expect(await commits({})).toEqual([
+      {
+        status: "ok",
+        what: "Commits are from Mac <ada@example.com>, partly or wholly from git's global settings",
+      },
+    ]);
+    expect(await commits({ ASH_COMMIT_NAME: "Bo", ASH_COMMIT_EMAIL: "bo@example.com" })).toEqual([
+      { status: "ok", what: "Commits are from Bo <bo@example.com>" },
+    ]);
+    expect(
+      await commits({
+        ASH_COMMIT_NAME: "Bo",
+        ASH_COMMIT_EMAIL: "bo@example.com",
+        ASH_COMMIT_CREDIT_AGENT: "false",
+      }),
+    ).toMatchObject([
+      { what: "Commits are from Bo <bo@example.com>, with no credit to the agent" },
+    ]);
+    expect(await commits({ ASH_COMMIT_CREDIT_AGENT: "no" })).toMatchObject([
+      { status: "fail", what: "ASH_COMMIT_CREDIT_AGENT must be true or false" },
+    ]);
+    expect(await commits({ ASH_COMMIT_EMAIL: "nope" })).toMatchObject([
+      { status: "fail", what: "ASH_COMMIT_EMAIL isn't an email address" },
+    ]);
+  });
+
   it("says what is wrong and how to fix it", async () => {
     const dir = await project();
     await chmod(join(dir, ".ash", "check"), 0o644);

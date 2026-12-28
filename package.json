@@ -1,6 +1,6 @@
 {
   "name": "@steview/ash",
-  "version": "0.1.1",
+  "version": "0.6.1",
   "description": "A stack-agnostic software factory that turns tickets into reviewed pull requests.",
   "license": "Apache-2.0",
   "author": "Steven Wake",
@@ -36,6 +36,7 @@
     "prepack": "pnpm build"
   },
   "dependencies": {
+    "@clack/prompts": "^1.9.1",
     "commander": "^15.1.0",
     "yaml": "^2.9.1",
     "zod": "^4.6.7"

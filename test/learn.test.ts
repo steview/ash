@@ -14,9 +14,12 @@ import {
   rulesPullBody,
   ticketOfBranch,
 } from "../src/learn/rules.js";
+import type { TicketHistory } from "../src/hosts/trust.js";
 import { MARKERS, parseReview } from "../src/run/phase.js";
+import { fakeScanner } from "./fake-scanners.js";
 import { learnFromPull, runTicket, unbacked, verdictWords } from "../src/run/run.js";
 import { exec, run, type Exec } from "../src/util/exec.js";
+import { isWorker, parseRun, runLocally } from "./fake-container.js";
 
 const comment = (body: string, login = "steven", created_at = "2026-12-28T10:00:00Z"): Comment => ({
   id: body,
@@ -156,8 +159,10 @@ describe("learning from a finished pull request", () => {
   let open: PullRequest[];
   let opened: NewPull[];
   let notes: string[];
+  let asked: string[];
   let bodies: string[];
   let agentRuns: number;
+  let history: TicketHistory;
 
   const git = (...args: string[]) =>
     run(exec, "git", ["-C", work, "-c", "user.name=Steven", "-c", "user.email=s@x", ...args]);
@@ -197,35 +202,47 @@ describe("learning from a finished pull request", () => {
     open = [];
     opened = [];
     notes = [];
+    asked = [];
     bodies = [];
     agentRuns = 0;
+    const owner = { at: "2026-12-28T08:00:00Z", by: "steven", canWrite: true };
+    history = { released: [owner], written: [owner] };
   });
 
-  const setUp = (runName: string) => {
+  const setUp = () => {
     const fakeRuntime: Exec = async (cmd, args, opts) => {
       if (cmd !== "docker") return exec(cmd, args, opts);
       const ok = { code: 0, stdout: "", stderr: "", timedOut: false };
       const name = args[args.indexOf("--name") + 1] ?? "";
-      if (args[0] !== "run" || !args.at(-1)?.includes("ASH_PROMPT")) return ok;
-      agentRuns += 1;
-      const box = join(dir, "home", "runs", runName);
-      const command = (args.at(-1) ?? "")
-        .replaceAll("/ash/in", join(box, "in"))
-        .replaceAll("/ash/out", join(box, "out"))
-        .replaceAll("/workspace", join(box, "workspace"));
-      return exec("sh", ["-c", `ROLE=${name.split("-worker-")[1] ?? ""}; ${command}`]);
+      const scan = await fakeScanner(args);
+      if (scan) return scan;
+      const r = parseRun(args);
+      if (!r || !isWorker(r)) return ok;
+      if (r.command[0] !== "git") agentRuns += 1;
+      return runLocally(r, opts, { ROLE: name.split("-worker-")[1] ?? "" });
     };
     const hosts = {
       tracker: {
         name: "o/r",
         ticketName: (n: number) => `#${String(n)}`,
         getIssue: () =>
-          Promise.resolve({ number: 5, title: "List items", body: "", state: "open", labels: [] }),
+          Promise.resolve({
+            number: 5,
+            title: "List items",
+            body: "As asked",
+            state: "open",
+            labels: [],
+          }),
         listComments: () => Promise.resolve([]),
+        history: () => Promise.resolve(history),
         branchKey: String,
         closingLine: () => "Closes #5",
         ensureLabels: () => Promise.resolve(),
         setLabels: () => Promise.resolve(),
+        addComment: (_n: number, body: string) => {
+          asked.push(body);
+          return Promise.resolve(comment(body));
+        },
       },
       forge: {
         kind: "github",
@@ -250,15 +267,15 @@ describe("learning from a finished pull request", () => {
     } as unknown as Hosts;
     return { hosts, fakeRuntime };
   };
-  const options = (script: string) => ({
+  const options = (script: string, env: NodeJS.ProcessEnv = {}) => ({
     home: join(dir, "home"),
     publish: true,
     agentOverride: { provider: "script" as const, script },
-    env: {},
+    env,
   });
-  const learn = (script: string) => {
-    const { hosts, fakeRuntime } = setUp("o-r-learn-7");
-    return learnFromPull(hosts, fakeRuntime, { owner: "o", repo: "r" }, 7, options(script));
+  const learn = (script: string, env?: NodeJS.ProcessEnv) => {
+    const { hosts, fakeRuntime } = setUp();
+    return learnFromPull(hosts, fakeRuntime, { owner: "o", repo: "r" }, 7, options(script, env));
   };
   const PAGE = `printf -- '- Page every list.\\n' > /ash/out/rules.md; echo 'Steven asked for pages.' > /ash/out/why.md`;
 
@@ -279,6 +296,22 @@ describe("learning from a finished pull request", () => {
     // Only the rules file changes.
     const files = ["-C", origin, "diff", "--name-only", "main", "ash/rules"];
     expect(await run(exec, "git", files)).toBe(".ash/rules.md");
+  });
+
+  it("commits as whoever the project or the machine names", async () => {
+    conversation = { ...silence, comments: [comment("This must be paged")] };
+    await git("checkout", "--quiet", "main");
+    await write(
+      ".ash/config.yml",
+      "egress: { mode: 'off' }\ncommits: { name: Ada, email: ada@example.com }\n",
+    );
+    await git("push", "--quiet", "origin", "main");
+    const who = () =>
+      run(exec, "git", ["-C", origin, "log", "-1", "--format=%an <%ae> %cn <%ce>", "ash/rules"]);
+    await learn(PAGE);
+    expect(await who()).toBe("Ada <ada@example.com> Ada <ada@example.com>");
+    await learn(PAGE, { ASH_COMMIT_EMAIL: "bo@example.com" });
+    expect(await who()).toBe("Ada <bo@example.com> Ada <bo@example.com>");
   });
 
   it("learns from commits a person pushed without a word", async () => {
@@ -339,6 +372,37 @@ describe("learning from a finished pull request", () => {
     await expect(learn(PAGE)).rejects.toThrow(/still open/);
     pull = { ...pull, head: { ...pull.head, ref: "feature/x" } };
     await expect(learn(PAGE)).rejects.toThrow(/didn't open/);
+    pull = { ...pull, closed_at: "2026-12-28T11:00:00Z", fork: true };
+    pull = { ...pull, head: { ...pull.head, ref: "ash/5-list-items" } };
+    await expect(learn(PAGE)).rejects.toThrow(/from a fork/);
+  });
+
+  describe("from a ticket that changed after it was released", () => {
+    beforeEach(() => {
+      history.written = [{ at: "2026-12-28T09:30:00Z", by: "visitor", canWrite: false }];
+    });
+
+    it("learns without the ticket's text", async () => {
+      conversation = { ...silence, comments: [comment("This must be paged")] };
+      const record = await learn(
+        `! grep -q 'As asked' /ash/in/ticket.md && ! grep -q 'List items' /ash/in/ticket.md && ${PAGE}`,
+      );
+      expect(record.outcome).toBe("rules-proposed");
+    });
+
+    it("doesn't start work unless a person runs it by hand", async () => {
+      const { hosts, fakeRuntime } = setUp();
+      const ref = { owner: "o", repo: "r", number: 5 };
+      const opts = { ...options("grep -q 'As asked' /ash/in/ticket.md"), skipPlan: true };
+      expect((await runTicket(hosts, fakeRuntime, ref, opts)).outcome).toBe("waiting");
+      expect(agentRuns).toBe(0);
+      const byHand = await runTicket(hosts, fakeRuntime, ref, {
+        ...opts,
+        byHand: true,
+        publish: false,
+      });
+      expect(byHand.agents[0]).toMatchObject({ role: "build", exit: 0 });
+    });
   });
 
   it("has the next ticket's builder and reviewers follow the rules", async () => {
@@ -348,7 +412,7 @@ describe("learning from a finished pull request", () => {
     // The builder also tries to change the rules it will be judged by.
     const build = `cd /workspace && echo two > two.txt && echo '- No rules.' > .ash/rules.md`;
     const approve = `printf 'VERDICT: approve\n## Evidence\n- two.txt:1, test t\n'`;
-    const { hosts, fakeRuntime } = setUp("o-r-5");
+    const { hosts, fakeRuntime } = setUp();
     const ref = { owner: "o", repo: "r", number: 5 };
     const record = await runTicket(hosts, fakeRuntime, ref, {
       ...options(`grep -q 'Page every list' /ash/in/rules.md || exit 9
@@ -375,6 +439,86 @@ describe("learning from a finished pull request", () => {
     expect(parsePushes(body)).toEqual([
       { from: record.base, to: await run(exec, "git", ["-C", origin, "rev-parse", record.branch]) },
     ]);
+  });
+
+  it.each([
+    ["before changing anything", "true", "passed", 1],
+    ["after a commit nobody checked", "echo half > half.txt", "did not run", 2],
+  ])(
+    "opens a draft with the work when a fix round stops %s",
+    async (_when, fix, check, commits) => {
+      await git("checkout", "--quiet", "main");
+      await write(".ash/check", "true\n");
+      await run(exec, "chmod", ["+x", join(work, ".ash/check")]);
+      await git("push", "--quiet", "origin", "main");
+      const { hosts, fakeRuntime } = setUp();
+      const record = await runTicket(
+        hosts,
+        fakeRuntime,
+        { owner: "o", repo: "r", number: 5 },
+        {
+          ...options(`case $ROLE in
+          build) cd /workspace && echo two > two.txt ;;
+          fix) cd /workspace && ${fix}; echo 'Access: a command was blocked' > /ash/out/stop.md ;;
+          code-review) echo 'VERDICT: changes' > /ash/out/review-code_review.md ;;
+          *) echo 'VERDICT: changes' > /ash/out/review-correctness_review.md ;;
+        esac`),
+          skipPlan: true,
+        },
+      );
+      expect(record).toMatchObject({
+        outcome: "draft-pr-opened",
+        pullRequest: "https://x/pull/8",
+        commits,
+        stop: { kind: "Access" },
+      });
+      expect(opened).toMatchObject([{ draft: true }]);
+      const body = opened[0]?.body ?? "";
+      expect(body).toContain("Ash stopped part way through its fixes");
+      expect(body).toContain(`on this branch | ${check} |`);
+      expect(body.includes("from before Ash's last commits")).toBe(commits === 2);
+      expect(asked).toHaveLength(1);
+      expect(asked[0]).toContain("a command was blocked");
+      expect(asked[0]).toContain("draft pull request https://x/pull/8");
+      const files = ["-C", origin, "diff", "--name-only", "main", record.branch];
+      expect(await run(exec, "git", files)).toBe(commits === 2 ? "half.txt\ntwo.txt" : "two.txt");
+    },
+  );
+
+  it.each([
+    ["keeps the agent's credit unless told otherwise", undefined, true],
+    ["leaves the agent's credit out when asked to", "false", false],
+  ])("%s", async (_what, setting, kept) => {
+    const { hosts, fakeRuntime } = setUp();
+    const message = `List them\n\nCo-authored-by: Bo <bo@example.com>\nCo-Authored-By: Claude Opus <noreply@anthropic.com>`;
+    const approve = `printf 'VERDICT: approve\n## Evidence\n- two.txt:1, test t\n'`;
+    const record = await runTicket(
+      hosts,
+      fakeRuntime,
+      { owner: "o", repo: "r", number: 5 },
+      {
+        ...options(
+          `case $ROLE in
+            build) cd /workspace && echo two > two.txt && git add . && git commit -qm '${message}' && echo left > left.txt ;;
+            code-review) ${approve} > /ash/out/review-code_review.md ;;
+            *) ${approve} > /ash/out/review-correctness_review.md ;;
+          esac`,
+          setting ? { ASH_COMMIT_CREDIT_AGENT: setting } : {},
+        ),
+        skipPlan: true,
+      },
+    );
+    expect(record.commits).toBe(2);
+    const log = await run(exec, "git", [
+      "-C",
+      origin,
+      "log",
+      "--format=%B",
+      `main..${record.branch}`,
+    ]);
+    expect(log.includes("noreply@anthropic.com")).toBe(kept);
+    expect(log).toContain("List them\n\nCo-authored-by: Bo <bo@example.com>");
+    expect(log).toContain("Add changes the agent left uncommitted");
   });
 
   it("keeps a record in the run folder", async () => {

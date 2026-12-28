@@ -5,10 +5,11 @@ import { repoPath, type GitHub, type RepoRef } from "../github/client.js";
 import { LABEL_DEFINITIONS, LABELS } from "../hosts/labels.js";
 import type { Hosts } from "../hosts/types.js";
 import { runtimeFor } from "../docker/docker.js";
-import { mayKeepCode, openCodeModelProblem } from "../agents/opencode.js";
+import { ENDPOINT_KEY_ENV, mayKeepCode, openCodeModelProblem } from "../agents/opencode.js";
 import { ROUTINE_ID_ENV, ROUTINE_TOKEN_ENV } from "../cloud/cloud.js";
 import type { Exec } from "../util/exec.js";
-import { agentSettings, loadConfig, ROLES, type Config } from "./config.js";
+import { agentSettings, loadConfig, ROLES, type Config, type Endpoint } from "./config.js";
+import { chosenIdentity, commitIdentity, creditsAgent } from "./identity.js";
 import { loadServices } from "./services.js";
 
 /** One line of `ash doctor`: what was checked, how it went, and what to do about it. */
@@ -79,6 +80,7 @@ export async function doctor(input: DoctorInput): Promise<DoctorReport> {
   if (input.dir) config = await checkProject(input.dir, add);
 
   const cloud = config?.sandbox === "claude-cloud";
+  if (git.code === 0) await checkIdentity(config, input, add);
   if (config && cloud) checkCloud(config, input.env, add);
   if (!cloud) {
     const runtime = runtimeFor(config?.sandbox === "podman" ? "podman" : "docker");
@@ -115,13 +117,48 @@ export async function doctor(input: DoctorInput): Promise<DoctorReport> {
           },
     );
   }
-  if (config && !cloud) checkOpenCode(config, input.env, add);
+  if (config && !cloud) await checkOpenCode(config, input.env, add);
   return config ? { findings, config } : { findings };
 }
 
-/** For roles that run OpenCode: its key, by name only, and each model. */
-function checkOpenCode(config: Config, env: NodeJS.ProcessEnv, add: (f: Finding) => void): void {
-  const roles = ROLES.map((r) => agentSettings(config, r)).filter((s) => s.provider === "opencode");
+/** Who Ash's commits will be from, so an address nobody meant to publish shows up first. */
+async function checkIdentity(
+  config: Config | undefined,
+  input: DoctorInput,
+  add: (f: Finding) => void,
+): Promise<void> {
+  const commits = config?.commits ?? { credit_agent: true };
+  try {
+    const chosen = chosenIdentity(commits, input.env);
+    const { name, email } = await commitIdentity(input.exec, commits, input.env);
+    const from = chosen.name && chosen.email ? "" : ", partly or wholly from git's global settings";
+    const credit = creditsAgent(commits, input.env) ? "" : ", with no credit to the agent";
+    add({ status: "ok", what: `Commits are from ${name} <${email}>${from}${credit}` });
+    if (config?.sandbox === "claude-cloud" && from)
+      add({
+        status: "warn",
+        what: "Cloud sessions commit with their own git identity where none is chosen",
+        fix: "set commits.name and commits.email in .ash/config.yml",
+      });
+  } catch (err) {
+    add({ status: "fail", what: message(err), fix: "correct it, or unset it" });
+  }
+}
+
+/** For roles that run OpenCode: its key, by name only, each model, and the project's own model servers. */
+async function checkOpenCode(
+  config: Config,
+  env: NodeJS.ProcessEnv,
+  add: (f: Finding) => void,
+): Promise<void> {
+  const all = ROLES.map((r) => agentSettings(config, r)).filter((s) => s.provider === "opencode");
+  const own = new Map(
+    all.flatMap((s) =>
+      s.endpoint ? [[`${s.endpoint.url} ${s.model ?? ""}`, [s.endpoint, s.model]] as const] : [],
+    ),
+  );
+  for (const [endpoint, model] of own.values()) add(await checkEndpoint(endpoint, model, env));
+  const roles = all.filter((s) => !s.endpoint);
   if (!roles.length) return;
   add({
     status: "ok",
@@ -143,6 +180,50 @@ function checkOpenCode(config: Config, env: NodeJS.ProcessEnv, add: (f: Finding)
         what: `${model} is free, and its provider may keep or learn from your code`,
         fix: "check it on https://opencode.ai/docs/zen, or use a model that keeps nothing",
       });
+  }
+}
+
+/** Whether a model server answers this machine and offers the model. */
+async function checkEndpoint(
+  endpoint: Endpoint,
+  model: string | undefined,
+  env: NodeJS.ProcessEnv,
+): Promise<Finding> {
+  const problem = openCodeModelProblem(model, endpoint);
+  if (problem)
+    return {
+      status: "fail",
+      what: problem,
+      fix: "set the agent's or role's model in .ash/config.yml",
+    };
+  const key = env[ENDPOINT_KEY_ENV];
+  try {
+    const res = await fetch(`${endpoint.url.replace(/\/$/, "")}/models`, {
+      headers: key ? { authorization: `Bearer ${key}` } : {},
+      signal: AbortSignal.timeout(5000),
+    });
+    if (res.status === 401 || res.status === 403)
+      return {
+        status: "fail",
+        what: `${endpoint.url} refused ${key ? `the key in ${ENDPOINT_KEY_ENV}` : "a request without a key"}`,
+        fix: `export the server's key as ${ENDPOINT_KEY_ENV}`,
+      };
+    if (!res.ok) throw new Error(`HTTP ${String(res.status)}`);
+    const list = (await res.json()) as { data?: { id?: string }[] | null };
+    const names = (list.data ?? []).flatMap((m) => (m.id ? [m.id] : []));
+    return names.includes(model ?? "")
+      ? { status: "ok", what: `${endpoint.url} offers ${model ?? ""}` }
+      : {
+          status: "warn",
+          what: `${endpoint.url} doesn't list ${model ?? ""}`,
+          fix: names.length ? `it offers ${names.join(", ")}` : "load a model on the server first",
+        };
+  } catch (err) {
+    return {
+      status: "fail",
+      what: `No model server answered at ${endpoint.url} (${err instanceof Error ? err.message : String(err)})`,
+      fix: "start it, and include the API's path in the address, which is usually /v1",
+    };
   }
 }
 
@@ -315,14 +396,18 @@ async function checkProject(dir: string, add: (f: Finding) => void): Promise<Con
     add({ status: "ok", what: `${config.check} is there and executable` });
   }
 
-  if (await isFile(join(dir, config.mutation))) {
+  for (const [script, on] of [
+    [config.mutation, "mutation testing is on"],
+    [config.screenshots, "pull requests show screenshots"],
+  ] as const) {
+    if (!(await isFile(join(dir, script)))) continue;
     add(
-      (await isExecutable(join(dir, config.mutation)))
-        ? { status: "ok", what: `${config.mutation} is there: mutation testing is on` }
+      (await isExecutable(join(dir, script)))
+        ? { status: "ok", what: `${script} is there: ${on}` }
         : {
             status: "fail",
-            what: `${config.mutation} isn't executable`,
-            fix: `run \`chmod +x ${config.mutation}\` and commit it`,
+            what: `${script} isn't executable`,
+            fix: `run \`chmod +x ${script}\` and commit it`,
           },
     );
   }

@@ -15,10 +15,9 @@
  *     <step>/done.json            written last: the step is over
  */
 
-import { mkdir, writeFile } from "node:fs/promises";
-import { dirname, join } from "node:path";
 import type { Exec } from "../util/exec.js";
 import { run } from "../util/exec.js";
+import { writeInside } from "../util/files.js";
 
 export const ROUTINE_TOKEN_ENV = "ASH_ROUTINE_TOKEN";
 /** The routine's trigger id, when it isn't in the project's config. */
@@ -115,6 +114,24 @@ Rules:
 - Push only by running the payload's last command. Don't push any branch yourself.
 - If a command in the payload fails, write what happened to /ash/out/stop.md, starting with "Access:", then run the last command anyway.`;
 
+/**
+ * What every agent in a cloud session is told besides its task. Claude Code's
+ * auto mode has blocked commands that also read the environment or database
+ * settings, which the work never needed.
+ */
+export const CLOUD_NOTE = `## About this cloud session
+
+What the project's check needs, such as a database, is already set up, and the project's own commands find their settings by themselves.
+
+- Leave those settings alone. Don't print, list or check environment variables, credentials or connection settings, and don't connect to the database or another service yourself. To learn how something behaves, write a test and run the project's commands.
+- Give each command one job. Don't combine reading files, editing them and running the check in one command.
+- If a command is blocked, don't try to get the same thing another way. If the work doesn't need it, carry on and mention it in your summary. If it does, stop and write \`/ash/out/stop.md\`, starting with \`Access:\`.`;
+
+/** An agent's prompt as a cloud session gets it. */
+export function cloudPrompt(prompt: string): string {
+  return `${prompt.trimEnd()}\n\n${CLOUD_NOTE}\n`;
+}
+
 /** What the payload asks of one session. */
 export function payloadText(results: string, step: string): string {
   return [
@@ -158,6 +175,8 @@ ln -sfn "$repo" "\${ASH_WORKSPACE:-/workspace}"
 work="$(cat "$ash/in/branch")"
 git fetch --quiet origin "+refs/heads/$work:refs/remotes/origin/$work"
 git checkout --quiet -B "$work" "origin/$work"
+if [ -f "$ash/in/commit_name" ]; then git config user.name "$(cat "$ash/in/commit_name")"; fi
+if [ -f "$ash/in/commit_email" ]; then git config user.email "$(cat "$ash/in/commit_email")"; fi
 git config user.name >/dev/null || git config user.name "Ash"
 git config user.email >/dev/null || git config user.email "ash@localhost"
 # The project's own start-up for cloud sessions, such as starting its database.
@@ -198,6 +217,14 @@ if [ -f "$ash/in/builder" ]; then
   git checkout --quiet "$work" 2>/dev/null || true
   if [ -n "$(git status --porcelain)" ]; then
     git add --all && git commit --quiet --message "Add changes the agent left uncommitted"
+  fi
+  # Before the push and the checks, which record the commit they ran on.
+  if [ -f "$ash/in/commit_filter" ]; then
+    range=(HEAD "^origin/$work" "^$(cat "$ash/in/base")")
+    if [ "$(git rev-list --count "\${range[@]}")" != 0 ]; then
+      FILTER_BRANCH_SQUELCH_WARNING=1 git filter-branch --force \\
+        --msg-filter "$(cat "$ash/in/commit_filter")" -- "\${range[@]}" >/dev/null || exit 1
+    fi
   fi
   git push --quiet --force origin "HEAD:refs/heads/$work"
 fi
@@ -311,10 +338,9 @@ export class ResultsBranch {
     ]);
   }
 
-  private async write(path: string, text: string): Promise<void> {
-    const full = join(this.dir, path);
-    await mkdir(dirname(full), { recursive: true });
-    await writeFile(full, text);
+  /** Sessions push to this branch too, so it can hold links. */
+  private write(path: string, text: string): Promise<void> {
+    return writeInside(this.dir, path, text);
   }
 
   private async commitAndPush(message: string): Promise<void> {

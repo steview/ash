@@ -17,4 +17,12 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm check
+      - name: Try the security gate with the real scanners
+        run: pnpm vitest run test/security.test.ts -t "real scanners"
+        env:
+          ASH_TEST_REAL_SCANNERS: "1"
+      - name: Try to get out of real containers
+        run: pnpm vitest run test/isolation.test.ts -t "real containers"
+        env:
+          ASH_TEST_REAL_DOCKER: "1"
       - run: pnpm build

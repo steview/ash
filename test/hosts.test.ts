@@ -108,7 +108,7 @@ describe("GitLab", () => {
   });
 
   it("splits notes into comments and comments on lines, leaving out system notes", () => {
-    const author = { username: "steven" };
+    const author = { id: 1, username: "steven" };
     const c = toConversation(
       [
         {
@@ -199,14 +199,14 @@ describe("Linear", () => {
                     body: "thanks",
                     createdAt: "2026-01-02",
                     url: "u2",
-                    user: { displayName: "Steven" },
+                    user: { displayName: "Steven", active: true, app: false },
                   },
                   {
                     id: "c1",
                     body: "_[ash:plan]_\nThe plan",
                     createdAt: "2026-01-01",
                     url: "u1",
-                    user: null,
+                    user: { displayName: "Steven", active: true, app: false },
                   },
                 ],
               },

@@ -2,10 +2,30 @@ import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { parse } from "yaml";
 import { z } from "zod";
+import type { Severity } from "../security/scan.js";
+import { COMMIT_EMAIL, COMMIT_NAME } from "./identity.js";
 
 /** The version of each coding agent Ash installs unless a project names another. */
 const AGENT_VERSIONS = { "claude-code": "2.1.353", opencode: "2.6.7", script: "none" } as const;
 const PROVIDERS = ["claude-code", "opencode", "script"] as const;
+
+/** An address without a sign-in, query or fragment: keys come from Ash's environment instead. */
+function plainHttpUrl(text: string): boolean {
+  if (!URL.canParse(text)) return false;
+  const u = new URL(text);
+  return /^https?:$/.test(u.protocol) && !u.username && !u.password && !u.search && !u.hash;
+}
+
+/** A model server that speaks OpenAI's chat API, such as Ollama, LM Studio, llama.cpp or vLLM. */
+const EndpointSchema = z
+  .object({
+    /** The API's address, as this machine reaches it. "localhost" means the machine running Ash. */
+    url: z.string().refine(plainHttpUrl, "isn't a plain http:// or https:// address"),
+    /** The context window the server gives the model, in tokens. OpenCode condenses its history to fit. */
+    context: z.number().int().min(8192).default(32_768),
+  })
+  .strict();
+export type Endpoint = z.infer<typeof EndpointSchema>;
 
 /**
  * A project's `.ash/config.yml`. Every field has a default, so a project
@@ -21,6 +41,8 @@ const AgentSchema = z
     version: z.string().min(1).optional(),
     /** For the "script" agent: a shell command run in place of a coding agent. */
     script: z.string().min(1).optional(),
+    /** For OpenCode: a model server to use in place of its own gateway. `model` is then the server's name for it. */
+    endpoint: EndpointSchema.optional(),
   })
   .strict()
   .transform((a) => ({ ...a, version: a.version ?? AGENT_VERSIONS[a.provider] }));
@@ -36,6 +58,7 @@ const RoleSchema = z
     model: z.string().min(1).optional(),
     version: z.string().min(1).optional(),
     script: z.string().min(1).optional(),
+    endpoint: EndpointSchema.optional(),
   })
   .strict();
 
@@ -46,6 +69,22 @@ export const ConfigSchema = z
   .object({
     /** The branch Ash works from and opens pull requests against. */
     base: z.string().min(1).default("main"),
+    /**
+     * The name and email on Ash's commits. ASH_COMMIT_NAME and ASH_COMMIT_EMAIL
+     * win over these. Unset means the machine's global git identity.
+     */
+    commits: z
+      .object({
+        name: z.string().regex(COMMIT_NAME, "isn't a name git can use").optional(),
+        email: z.string().regex(COMMIT_EMAIL, "isn't an email address").optional(),
+        /**
+         * Keep the lines agents add to commit messages to credit themselves, such as
+         * a co-author line. ASH_COMMIT_CREDIT_AGENT wins over this.
+         */
+        credit_agent: z.boolean().default(true),
+      })
+      .strict()
+      .default({ credit_agent: true }),
     /** The coding agent for every role, unless a role says otherwise. */
     agent: AgentSchema.default({ provider: "claude-code", version: AGENT_VERSIONS["claude-code"] }),
     /** Per-role agent and model: plan, build, code_review, correctness_review, learn. */
@@ -78,6 +117,28 @@ export const ConfigSchema = z
      * with ASH_BASE set to the base commit. Runs only if the file exists.
      */
     mutation: z.string().min(1).default(".ash/mutate"),
+    /**
+     * Takes pictures of the user interface, for the pull request: a command run
+     * from the repo root that writes images to the folder in ASH_SCREENSHOTS.
+     * Runs only if the file exists.
+     */
+    screenshots: z.string().min(1).default(".ash/screenshots"),
+    /**
+     * What Ash scans a finished branch for before it leaves this machine.
+     * Settle false alarms in the scanners' own files on the base branch:
+     * `.betterleaksignore`, `.betterleaks.toml` and `osv-scanner.toml`.
+     */
+    security: z
+      .object({
+        /** Look for secrets in every commit, and never push a branch that holds one. */
+        secrets: z.boolean().default(true),
+        /** Look for known vulnerabilities in the dependencies the branch adds. */
+        dependencies: z.boolean().default(true),
+        /** The least serious added vulnerability that must be fixed. The rest are only listed. */
+        severity: z.enum(["low", "medium", "high", "critical"]).default("high"),
+      })
+      .strict()
+      .default({ secrets: true, dependencies: true, severity: "high" satisfies Severity }),
     /**
      * Where to tell people when a run ends, besides GitHub. Each target names
      * the environment variable that holds its URL, because webhook URLs are secrets.
@@ -125,12 +186,13 @@ export const ConfigSchema = z
      * only way out is Ash's egress proxy. "enforce" blocks hosts that aren't
      * allowed, "log" lets them through but lists them, and "off" gives workers
      * the open network. `allow` adds to Ash's defaults: the agent's own hosts
-     * and the common package registries. "*.example.com" matches subdomains.
+     * and the common package registries. "*.example.com" matches subdomains, and
+     * "example.com:8443" allows only that port.
      */
     egress: z
       .object({
         mode: z.enum(["enforce", "log", "off"]).default("enforce"),
-        allow: z.array(z.string().regex(/^(\*\.)?[a-z0-9.-]+$/i)).default([]),
+        allow: z.array(z.string().regex(/^(\*\.)?[a-z0-9.-]+(:\d+)?$/i)).default([]),
       })
       .strict()
       .default({ mode: "enforce", allow: [] }),
@@ -142,9 +204,16 @@ export const ConfigSchema = z
         check_minutes: z.number().int().positive().default(20),
         /** Longest mutation testing may run, in minutes. It is stopped, not failed, after that. */
         mutation_minutes: z.number().int().positive().default(10),
+        /** Longest one run of the screenshots script may take, in minutes. */
+        screenshot_minutes: z.number().int().positive().default(10),
       })
       .strict()
-      .default({ agent_minutes: 60, check_minutes: 20, mutation_minutes: 10 }),
+      .default({
+        agent_minutes: 60,
+        check_minutes: 20,
+        mutation_minutes: 10,
+        screenshot_minutes: 10,
+      }),
   })
   .strict();
 
@@ -172,6 +241,7 @@ export function agentSettings(config: Config, role: Role): AgentSettings {
     ...(r.version ? { version: r.version } : {}),
     ...(r.model ? { model: r.model } : {}),
     ...(r.script ? { script: r.script } : {}),
+    ...(r.endpoint ? { endpoint: r.endpoint } : {}),
   };
   const reviewer = role === "code_review" || role === "correctness_review";
   if (reviewer && !r.model && settings.provider === "claude-code") {

@@ -10,7 +10,7 @@ You are carrying on with a ticket whose pull request is open: {{pr}}. The code i
 
 {{rules_note}}
 
-You are inside a disposable container. You cannot reach GitHub and must not try: Ash pushes your commits and posts your reply.
+You are inside a disposable container. {{environment_note}} You cannot reach GitHub and must not try: Ash pushes your commits and posts your reply.
 
 ## How to work
 
@@ -18,7 +18,10 @@ You are inside a disposable container. You cannot reach GitHub and must not try:
 2. If a comment is a question, answer it in your reply. If you disagree with one, don't change the code for it: say why in your reply.
 3. Don't change anything nobody asked for, beyond what resolving a conflict needs.
 4. Run `{{check}}` before your last commit. It must pass. Never weaken, skip or delete a test to make it pass.
-5. Leave no uncommitted changes.
+5. Never put a real credential in the code, tests or commit messages: Ash scans every commit.
+6. Leave no uncommitted changes.
+
+{{screens_note}}
 
 Then write two files:
 

@@ -1,8 +1,9 @@
-import { mkdtemp, readFile, writeFile, mkdir, chmod } from "node:fs/promises";
+import { mkdtemp, readdir, readFile, symlink, writeFile, mkdir, chmod } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import {
+  cloudPrompt,
   fireRoutine,
   payloadText,
   ResultsBranch,
@@ -11,6 +12,7 @@ import {
   waitForStep,
 } from "../src/cloud/cloud.js";
 import { parseConfig } from "../src/project/config.js";
+import { CREDIT_FILTER } from "../src/run/credit.js";
 import { exec, run } from "../src/util/exec.js";
 
 const reply = (status: number, body: unknown, headers: Record<string, string> = {}): Response =>
@@ -88,6 +90,14 @@ describe("firing a routine", () => {
     expect(text.length).toBeLessThan(1000);
   });
 
+  it("tells every agent to leave the environment's settings alone, after its task", () => {
+    const text = cloudPrompt("# Build this ticket\n");
+    expect(text.startsWith("# Build this ticket\n\n## About this cloud session")).toBe(true);
+    expect(text).toContain("Don't print, list or check environment variables");
+    expect(text).toContain("don't try to get the same thing another way");
+    expect(text).toContain("`/ash/out/stop.md`, starting with `Access:`");
+  });
+
   it("reads the cloud settings from the config", () => {
     const c = parseConfig("sandbox: claude-cloud\ncloud:\n  routine: trig_01XYZ\n");
     expect(c.sandbox).toBe("claude-cloud");
@@ -132,6 +142,9 @@ describe("a cloud step, end to end with a local forge", () => {
       check_minutes: "1",
       mutation: ".ash/mutate",
       mutation_minutes: "1",
+      commit_name: "Ada O'Neil",
+      commit_email: "ada@example.com",
+      commit_filter: CREDIT_FILTER,
       builder: "",
       run_checks: "",
       baseline: "",
@@ -161,6 +174,14 @@ describe("a cloud step, end to end with a local forge", () => {
       "test -f DONE",
     );
     await writeFile(join(session, "DONE"), "yes\n");
+    await git(session, "add", "DONE");
+    await git(
+      session,
+      "commit",
+      "--quiet",
+      "--message",
+      "Make it pass\n\nCo-Authored-By: Bo <bo@example.com>\nCo-Authored-By: Claude <noreply@anthropic.com>\nClaude-Session: https://claude.ai/code/x",
+    );
     await writeFile(join(root, "ash", "out", "summary.md"), "Made DONE.");
     const finished = await exec("bash", [join(root, "ash", "finish.sh")], { cwd: session, env });
     expect(finished.code).toBe(0);
@@ -177,7 +198,41 @@ describe("a cloud step, end to end with a local forge", () => {
     expect(pushed.split("\t")[0]).toBe(result?.head);
     expect(result?.head).not.toBe(base);
 
+    await git(seed, "fetch", "--quiet", "origin", "claude/ash-work/r1");
+    expect(await git(seed, "log", "-1", "--format=%an <%ae> %cn <%ce>", "FETCH_HEAD")).toBe(
+      "Ada O'Neil <ada@example.com> Ada O'Neil <ada@example.com>",
+    );
+    expect(await git(seed, "log", "-1", "--format=%B", "FETCH_HEAD")).toBe(
+      "Make it pass\n\nCo-Authored-By: Bo <bo@example.com>",
+    );
+
     await results.remove();
     expect(await git(seed, "ls-remote", "origin", "refs/heads/claude/ash-results/r1")).toBe("");
+  });
+});
+
+describe("a cloud session that leaves links", () => {
+  it("can't have the next step's inputs written through one", async () => {
+    const root = await mkdtemp(join(tmpdir(), "ash-cloud-links-"));
+    const forge = join(root, "forge.git");
+    await run(exec, "git", ["init", "--quiet", "--bare", "--initial-branch", "main", forge]);
+    const results = new ResultsBranch(exec, join(root, "results"), "claude/ash-results/r1");
+    await results.create(forge);
+    await results.addStep("1-build", { "prompt.md": "Go." });
+
+    const session = join(root, "session");
+    const target = join(root, "target");
+    await mkdir(target);
+    await run(exec, "git", ["clone", "--quiet", "--branch", results.branch, forge, session]);
+    await writeFile(join(session, "1-build", "done.json"), '{"head":""}');
+    await symlink(target, join(session, "2-fix"));
+    const git = ["-C", session, "-c", "user.name=s", "-c", "user.email=s@s"];
+    await run(exec, "git", [...git, "add", "--all"]);
+    await run(exec, "git", [...git, "commit", "--quiet", "--message", "Done"]);
+    await run(exec, "git", [...git, "push", "--quiet", "origin", "HEAD"]);
+
+    expect(await results.poll("1-build")).toBeDefined();
+    await expect(results.addStep("2-fix", { "out/x": "text" })).rejects.toThrow(/won't write/);
+    expect(await readdir(target)).toEqual([]);
   });
 });

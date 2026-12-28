@@ -43,7 +43,12 @@ describe("config", () => {
     expect(c.agent.provider).toBe("claude-code");
     expect(c.check).toBe(".ash/check");
     expect(c.image).toBe(".ash/Containerfile");
-    expect(c.timeouts).toEqual({ agent_minutes: 60, check_minutes: 20, mutation_minutes: 10 });
+    expect(c.timeouts).toEqual({
+      agent_minutes: 60,
+      check_minutes: 20,
+      mutation_minutes: 10,
+      screenshot_minutes: 10,
+    });
     expect(c.plan_review).toBe(true);
     expect(c.review.max_fix_rounds).toBe(2);
   });
@@ -61,6 +66,17 @@ describe("config", () => {
 
   it("rejects relative cache paths", () => {
     expect(() => parseConfig("caches: [target]\n")).toThrow();
+  });
+});
+
+describe("who commits are from", () => {
+  it("takes a name and email, and refuses ones git can't use", () => {
+    expect(parseConfig("").commits).toEqual({ credit_agent: true });
+    const commits = { name: "Ada O'Neil", email: "1+ada@users.noreply.github.com" };
+    expect(parseConfig(`commits: ${JSON.stringify(commits)}`).commits).toMatchObject(commits);
+    for (const bad of [{ name: "Ada <x>" }, { name: " " }, { name: "a\nb" }, { email: "ada" }]) {
+      expect(() => parseConfig(`commits: ${JSON.stringify(bad)}`)).toThrow();
+    }
   });
 });
 
@@ -202,6 +218,9 @@ describe("prompt and pull request text", () => {
       answers_note: "",
       rules_note: "",
       rules_section: "",
+      environment_note: "x",
+      screens_note: "",
+      secrets_note: "",
       missing: "no evidence",
       ending: "merged",
     };
