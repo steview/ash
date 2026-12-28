@@ -132,6 +132,8 @@ describe("a cloud step, end to end with a local forge", () => {
       check_minutes: "1",
       mutation: ".ash/mutate",
       mutation_minutes: "1",
+      commit_name: "Ada O'Neil",
+      commit_email: "ada@example.com",
       builder: "",
       run_checks: "",
       baseline: "",
@@ -176,6 +178,11 @@ describe("a cloud step, end to end with a local forge", () => {
     const pushed = await git(seed, "ls-remote", "origin", "refs/heads/claude/ash-work/r1");
     expect(pushed.split("\t")[0]).toBe(result?.head);
     expect(result?.head).not.toBe(base);
+
+    await git(seed, "fetch", "--quiet", "origin", "claude/ash-work/r1");
+    expect(await git(seed, "log", "-1", "--format=%an <%ae> %cn <%ce>", "FETCH_HEAD")).toBe(
+      "Ada O'Neil <ada@example.com> Ada O'Neil <ada@example.com>",
+    );
 
     await results.remove();
     expect(await git(seed, "ls-remote", "origin", "refs/heads/claude/ash-results/r1")).toBe("");

@@ -98,7 +98,7 @@ export async function initProject(dir: string, files: ReadonlySet<string>): Prom
     ],
     [
       "config.yml",
-      "# Only the settings this project changes from Ash's defaults.\n# `ash doctor` prints every setting in effect.\n#\n# plan_review: true\n# agent:\n#   model: sonnet\n# review:\n#   max_fix_rounds: 2\n# caches:\n#   - /root/.cache\n",
+      "# Only the settings this project changes from Ash's defaults.\n# `ash doctor` prints every setting in effect.\n#\n# plan_review: true\n# commits:\n#   name: Your Name\n#   email: you@example.com\n# agent:\n#   model: sonnet\n# review:\n#   max_fix_rounds: 2\n# caches:\n#   - /root/.cache\n",
       0o644,
     ],
   ];

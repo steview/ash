@@ -57,6 +57,7 @@ import {
   type Config,
   type Role,
 } from "../project/config.js";
+import { chosenIdentity, commitIdentity, type Identity } from "../project/identity.js";
 import { loadServices, workerEnvFromServices, type Service } from "../project/services.js";
 import { run, type Exec, type ExecResult } from "../util/exec.js";
 import { KeyedMutex } from "../util/mutex.js";
@@ -580,6 +581,7 @@ class TicketRun {
       `refs/heads/${this.config.base}`,
     ]);
     this.record.base = base;
+    const identity = await commitIdentity(this.execFn, this.config.commits, this.env);
     await prepareWorkspace(
       this.execFn,
       this.mirror,
@@ -587,6 +589,7 @@ class TicketRun {
       this.forge.cloneUrl,
       this.record.branch,
       this.pull ? `origin/${this.pull.head.ref}` : base,
+      identity,
     );
     this.log(`Branch ${this.record.branch} from ${this.config.base} at ${base.slice(0, 7)}`);
 
@@ -1499,6 +1502,10 @@ class TicketRun {
       mutation: this.config.mutation,
       mutation_minutes: String(this.config.timeouts.mutation_minutes),
     };
+    // Only what was chosen: this machine's own git identity stays on this machine.
+    const chosen = chosenIdentity(this.config.commits, this.env);
+    if (chosen.name) inputs.commit_name = chosen.name;
+    if (chosen.email) inputs.commit_email = chosen.email;
     if (builder) inputs.builder = "";
     if (kind !== "reader") inputs.run_checks = "";
     if (this.cloudBaseline) {
@@ -1864,6 +1871,7 @@ async function prepareWorkspace(
   cloneUrl: string,
   branch: string,
   base: string,
+  identity: Identity,
 ): Promise<void> {
   await rm(workspace, { recursive: true, force: true });
   await run(execFn, "git", ["clone", "--quiet", mirror, workspace]);
@@ -1871,11 +1879,8 @@ async function prepareWorkspace(
     run(execFn, "git", ["-C", workspace, ...args]);
   await git("remote", "set-url", "origin", cloneUrl);
   await git("checkout", "--quiet", "-b", branch, base);
-  const name = (await execFn("git", ["config", "--global", "user.name"])).stdout.trim() || "Ash";
-  const email =
-    (await execFn("git", ["config", "--global", "user.email"])).stdout.trim() || "ash@localhost";
-  await git("config", "user.name", name);
-  await git("config", "user.email", email);
+  await git("config", "user.name", identity.name);
+  await git("config", "user.email", identity.email);
 }
 
 async function buildImages(

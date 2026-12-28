@@ -158,6 +158,8 @@ ln -sfn "$repo" "\${ASH_WORKSPACE:-/workspace}"
 work="$(cat "$ash/in/branch")"
 git fetch --quiet origin "+refs/heads/$work:refs/remotes/origin/$work"
 git checkout --quiet -B "$work" "origin/$work"
+if [ -f "$ash/in/commit_name" ]; then git config user.name "$(cat "$ash/in/commit_name")"; fi
+if [ -f "$ash/in/commit_email" ]; then git config user.email "$(cat "$ash/in/commit_email")"; fi
 git config user.name >/dev/null || git config user.name "Ash"
 git config user.email >/dev/null || git config user.email "ash@localhost"
 # The project's own start-up for cloud sessions, such as starting its database.
