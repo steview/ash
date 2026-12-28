@@ -9,6 +9,24 @@ import { COMMIT_EMAIL, COMMIT_NAME } from "./identity.js";
 const AGENT_VERSIONS = { "claude-code": "2.1.353", opencode: "2.6.7", script: "none" } as const;
 const PROVIDERS = ["claude-code", "opencode", "script"] as const;
 
+/** An address without a sign-in, query or fragment: keys come from Ash's environment instead. */
+function plainHttpUrl(text: string): boolean {
+  if (!URL.canParse(text)) return false;
+  const u = new URL(text);
+  return /^https?:$/.test(u.protocol) && !u.username && !u.password && !u.search && !u.hash;
+}
+
+/** A model server that speaks OpenAI's chat API, such as Ollama, LM Studio, llama.cpp or vLLM. */
+const EndpointSchema = z
+  .object({
+    /** The API's address, as this machine reaches it. "localhost" means the machine running Ash. */
+    url: z.string().refine(plainHttpUrl, "isn't a plain http:// or https:// address"),
+    /** The context window the server gives the model, in tokens. OpenCode condenses its history to fit. */
+    context: z.number().int().min(8192).default(32_768),
+  })
+  .strict();
+export type Endpoint = z.infer<typeof EndpointSchema>;
+
 /**
  * A project's `.ash/config.yml`. Every field has a default, so a project
  * that writes nothing still works: the file only holds what it changes.
@@ -23,6 +41,8 @@ const AgentSchema = z
     version: z.string().min(1).optional(),
     /** For the "script" agent: a shell command run in place of a coding agent. */
     script: z.string().min(1).optional(),
+    /** For OpenCode: a model server to use in place of its own gateway. `model` is then the server's name for it. */
+    endpoint: EndpointSchema.optional(),
   })
   .strict()
   .transform((a) => ({ ...a, version: a.version ?? AGENT_VERSIONS[a.provider] }));
@@ -38,6 +58,7 @@ const RoleSchema = z
     model: z.string().min(1).optional(),
     version: z.string().min(1).optional(),
     script: z.string().min(1).optional(),
+    endpoint: EndpointSchema.optional(),
   })
   .strict();
 
@@ -165,12 +186,13 @@ export const ConfigSchema = z
      * only way out is Ash's egress proxy. "enforce" blocks hosts that aren't
      * allowed, "log" lets them through but lists them, and "off" gives workers
      * the open network. `allow` adds to Ash's defaults: the agent's own hosts
-     * and the common package registries. "*.example.com" matches subdomains.
+     * and the common package registries. "*.example.com" matches subdomains, and
+     * "example.com:8443" allows only that port.
      */
     egress: z
       .object({
         mode: z.enum(["enforce", "log", "off"]).default("enforce"),
-        allow: z.array(z.string().regex(/^(\*\.)?[a-z0-9.-]+$/i)).default([]),
+        allow: z.array(z.string().regex(/^(\*\.)?[a-z0-9.-]+(:\d+)?$/i)).default([]),
       })
       .strict()
       .default({ mode: "enforce", allow: [] }),
@@ -219,6 +241,7 @@ export function agentSettings(config: Config, role: Role): AgentSettings {
     ...(r.version ? { version: r.version } : {}),
     ...(r.model ? { model: r.model } : {}),
     ...(r.script ? { script: r.script } : {}),
+    ...(r.endpoint ? { endpoint: r.endpoint } : {}),
   };
   const reviewer = role === "code_review" || role === "correctness_review";
   if (reviewer && !r.model && settings.provider === "claude-code") {

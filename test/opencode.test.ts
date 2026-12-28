@@ -1,7 +1,10 @@
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
+import { endpointHost, fromContainer } from "../src/agents/endpoint.js";
 import { agentFor } from "../src/agents/index.js";
 import { formatOpenCodeLine } from "../src/agents/opencode-stream.js";
 import { mayKeepCode, openCode } from "../src/agents/opencode.js";
@@ -61,6 +64,91 @@ describe("opencode agent", () => {
     expect(mayKeepCode("opencode/big-pickle")).toBe(true);
     expect(mayKeepCode("opencode/iceman-free")).toBe(true);
     expect(mayKeepCode("opencode/claude-sonnet-5-5")).toBe(false);
+  });
+});
+
+describe("a model server of the project's own", () => {
+  const text =
+    "agent: { provider: opencode, model: 'qwen3:4b', endpoint: { url: 'http://localhost:11434/v1' } }\n";
+  const agent = agentFor(agentSettings(parseConfig(text), "build"));
+
+  it("reaches this machine's server by the name containers use", () => {
+    expect(fromContainer("http://localhost:11434/v1/")).toBe(
+      "http://host.docker.internal:11434/v1",
+    );
+    expect(fromContainer("http://127.0.0.1:1234/v1")).toBe("http://host.docker.internal:1234/v1");
+    expect(fromContainer("http://[::1]:1234/v1")).toBe("http://host.docker.internal:1234/v1");
+    expect(fromContainer("https://llm.example/v1")).toBe("https://llm.example/v1");
+    expect(endpointHost("https://llm.example/v1")).toBe("llm.example:443");
+    expect(endpointHost("http://gpu.lan/v1")).toBe("gpu.lan:80");
+  });
+
+  it("opens only that server's port, and nothing at OpenCode", () => {
+    expect(agent.hosts).toEqual(["host.docker.internal:11434"]);
+    expect(agent.quietEnv.OPENCODE_DISABLE_MODELS_FETCH).toBe("1");
+  });
+
+  it("tells OpenCode about the server and its model", () => {
+    expect(agent.command({ promptPath: "/p", model: "qwen3:4b" })).toContain("endpoint/qwen3:4b");
+    expect(JSON.parse(agent.quietEnv.OPENCODE_CONFIG_CONTENT ?? "")).toMatchObject({
+      permissions: [{ action: "subagent", effect: "deny" }],
+      providers: {
+        endpoint: {
+          settings: { baseURL: "http://host.docker.internal:11434/v1" },
+          models: { "qwen3:4b": { limit: { context: 32768, output: 8192 } } },
+        },
+      },
+    });
+  });
+
+  it("passes on the server's key and not the gateway's", () => {
+    expect(agent.credentials({ OPENCODE_API_KEY: "a", ASH_ENDPOINT_API_KEY: "b" })).toEqual({
+      ASH_ENDPOINT_API_KEY: "b",
+    });
+    expect(agent.credentials({ OPENCODE_API_KEY: "a" })).toEqual({});
+  });
+
+  it("can be set for one role, and refuses an address that holds a secret", () => {
+    const c = parseConfig(
+      "roles:\n  build: { provider: opencode, model: m, endpoint: { url: 'http://localhost:1/v1' } }\n",
+    );
+    expect(agentSettings(c, "build").endpoint?.url).toBe("http://localhost:1/v1");
+    expect(agentSettings(c, "plan").endpoint).toBeUndefined();
+    for (const url of ["http://me:pw@host/v1", "ftp://host", "host:1", "http://host/v1?key=x"])
+      expect(() => parseConfig(text.replace("http://localhost:11434/v1", url))).toThrow(/address/);
+  });
+
+  it("is checked by ash doctor", async () => {
+    const server = createServer((req, res) => {
+      res.statusCode = req.headers.authorization === "Bearer k" ? 200 : 401;
+      res.end(JSON.stringify({ data: [{ id: "qwen3:4b" }] }));
+    }).listen(0, "127.0.0.1");
+    await new Promise((resolve) => server.once("listening", resolve));
+    const url = `http://127.0.0.1:${String((server.address() as AddressInfo).port)}/v1`;
+    const check = async (model: string, env: NodeJS.ProcessEnv): Promise<string> => {
+      const dir = await mkdtemp(join(tmpdir(), "ash-endpoint-"));
+      await mkdir(join(dir, ".ash"));
+      await writeFile(
+        join(dir, ".ash", "config.yml"),
+        `agent: { provider: opencode, model: '${model}', endpoint: { url: '${url}' } }\n`,
+      );
+      const { findings } = await doctor({
+        exec: async () => Promise.resolve({ code: 0, stdout: "", stderr: "", timedOut: false }),
+        env,
+        nodeVersion: "24.0.0",
+        dir,
+      });
+      return findings
+        .flatMap((f) => (f.what.includes(url) ? [`${f.status}: ${f.what}`] : []))
+        .join("\n");
+    };
+    expect(await check("qwen3:4b", { ASH_ENDPOINT_API_KEY: "k" })).toBe(
+      `ok: ${url} offers qwen3:4b`,
+    );
+    expect(await check("other", { ASH_ENDPOINT_API_KEY: "k" })).toContain("warn");
+    expect(await check("qwen3:4b", {})).toContain("without a key");
+    server.close();
+    expect(await check("qwen3:4b", {})).toContain("fail: No model server answered");
   });
 });
 

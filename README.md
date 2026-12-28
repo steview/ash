@@ -14,7 +14,7 @@ Each part below can be swapped on its own, and each has a working default.
 | -------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------- |
 | **Tracker**          | Where tickets live. Ash reads a ticket, posts its plan and questions as comments, and shows progress with `ash:` labels.                                                               | GitHub Issues (default), GitLab issues, Linear                                                                                         |
 | **Code host**        | Where the repository lives. Ash pushes a branch there and opens the pull request.                                                                                                      | GitHub (default), GitLab                                                                                                               |
-| **Coding agent**     | The AI tool that does the work. Each role can use a different one: planner, builder, the two reviewers, the fixer and the learner.                                                     | Claude Code (default), OpenCode                                                                                                        |
+| **Coding agent**     | The AI tool that does the work. Each role can use a different one: planner, builder, the two reviewers, the fixer and the learner.                                                     | Claude Code (default), OpenCode (also with a local model)                                                                              |
 | **Sandbox**          | Where agents run. Each worker is isolated, with only the ticket's checkout, its services (such as a database) and a filtered network.                                                  | Docker (default, which includes OrbStack, Docker Desktop and Colima), Podman, Claude Code cloud sessions                               |
 | **Egress proxy**     | The worker's only way out to the internet. It allows the agent's own hosts, package registries and anything you list, and logs the rest.                                               | `enforce` (default), `log`, `off`                                                                                                      |
 | **Check**            | The project's own definition of done: `.ash/check` runs its tests, linters and so on, and an optional `.ash/mutate` runs mutation testing on the changed code. Both run before review. | Any scripts your stack needs                                                                                                           |
@@ -100,7 +100,7 @@ Coding agents may also credit themselves in commit messages, with a co-author li
 
 **Runtimes.** Ash drives Docker by default, which also covers OrbStack, Docker Desktop and Colima. Set `sandbox: podman` in `.ash/config.yml` to use Podman instead. Rootless Podman runs containers with `--userns=keep-id`, so files workers write still belong to you. On macOS and Windows, give the Podman machine enough memory for your project's build: the default 2 GB is too little for many compiled stacks (`podman machine set --memory 6144` with the machine stopped).
 
-**Network.** Workers run on a private network with no route out. The only way out is Ash's egress proxy, a small container running [`egress/proxy.js`](egress/proxy.js), which lets through only the allowed hosts. Those are the agent's own (for Claude Code, `api.anthropic.com`, `platform.claude.com` and `claude.ai`; for OpenCode, `opencode.ai` and `models.opencode.ai`), the common package registries and GitHub's download hosts, and anything in `egress.allow` in `.ash/config.yml` (`*.example.com` matches subdomains). Services are reached directly. `egress.mode` is `enforce` by default. Set it to `log` to let everything through but list unlisted hosts, or to `off` to give workers the open network. Every decision is in the run folder's `logs/egress.log`, and the pull request's gate table says what was blocked.
+**Network.** Workers run on a private network with no route out. The only way out is Ash's egress proxy, a small container running [`egress/proxy.js`](egress/proxy.js), which lets through only the allowed hosts. Those are the agent's own (for Claude Code, `api.anthropic.com`, `platform.claude.com` and `claude.ai`; for OpenCode, `opencode.ai` and `models.opencode.ai`, or only [your own model server](#your-own-model-server)), the common package registries and GitHub's download hosts, and anything in `egress.allow` in `.ash/config.yml` (`*.example.com` matches subdomains, and `example.com:8443` allows only that port). Services are reached directly. `egress.mode` is `enforce` by default. Set it to `log` to let everything through but list unlisted hosts, or to `off` to give workers the open network. Every decision is in the run folder's `logs/egress.log`, and the pull request's gate table says what was blocked.
 
 Claude Code signs in with `CLAUDE_CODE_OAUTH_TOKEN` (from `claude setup-token`, for your own subscription) or `ANTHROPIC_API_KEY`. Credentials are passed to the container by name, never on a command line. On networks whose proxy inspects TLS, set `ASH_EXTRA_CA_CERT` to the proxy's certificate file.
 
@@ -179,6 +179,28 @@ roles:
 ```
 
 **OpenCode (not yet proven on a whole ticket).** Ash installs [OpenCode](https://opencode.ai) 2 and runs it against OpenCode's own gateway, so a model is always named `opencode/<model>`. The gateway has free models that need no account; `OPENCODE_API_KEY`, a key from its Console, opens the paid ones. Ash insists on a named model, because some of the free ones keep or train on the code they are sent. [OpenCode's list](https://opencode.ai/docs/zen) says which, and `ash doctor` warns about them. Ash also turns off OpenCode's helper agents, which could pick a different model. On 27 December 2026, `deepseek-v4.1-flash-free` and `hy4-flash-free` were the ones stated to keep nothing. Free models come and go, and share a usage limit OpenCode doesn't publish. If OpenCode stops on that limit, the run fails and says so on the ticket; add `ash:go` to try again later.
+
+#### Your own model server
+
+OpenCode can also use a model server of your own, instead of its gateway: anything that speaks OpenAI's chat API, such as Ollama, LM Studio, llama.cpp or vLLM, on the machine running Ash or elsewhere. Your code then goes to that server and not to OpenCode.
+
+```yaml
+agent:
+  provider: opencode
+  model: qwen3-coder:30b # the server's own name for it
+  endpoint:
+    url: http://localhost:11434/v1
+    context: 65536 # the window the server gives the model, in tokens (default 32768)
+```
+
+- **`localhost` means the machine running Ash.** Workers still have no route to it: the egress proxy lets them reach that one port, and no other on the machine.
+- **On Linux, the server must listen where containers can reach it**, which is Docker's bridge address (often `172.17.0.1`) and not only `127.0.0.1`. For Ollama, set `OLLAMA_HOST`. Keep the port closed to the outside: most local servers have no sign-in. Docker Desktop and OrbStack pass connections on to `127.0.0.1` themselves.
+- **Set a large context on the server too, and give `context` the same number.** Ollama's default can be as little as 4,096 tokens, less than OpenCode's own instructions, and it drops what doesn't fit without saying so. Start it with `OLLAMA_CONTEXT_LENGTH=65536`, memory allowing.
+- **The model must support tool calls**, or it can't read or change files.
+- **A server that wants a key** gets the one in `ASH_ENDPOINT_API_KEY`. Never put a key in the address.
+- **Local models are slower and weaker than hosted ones.** If runs time out, raise `timeouts.agent_minutes`. Ash's checks and reviews are the same whichever model does the work, but a small model's approval is worth less, so consider keeping a stronger one for the reviewers.
+
+`endpoint` also works under a role, and `ash doctor` checks that the server answers and offers the model.
 
 A role that names a different provider takes neither the model nor the version set in `agent`. `version` pins an agent's version; otherwise Ash installs the one it is tested with.
 
