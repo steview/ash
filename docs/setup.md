@@ -6,7 +6,7 @@ cd your-project
 ash init                            # asks how Ash should work here, and sets it up
 ```
 
-`ash init` asks where the project's code and tickets live, which command checks it, where agents run, which agent does the work, whether you approve plans first and who commits are from. It suggests an answer to each from what it finds. You see the settings before anything is written. It then writes the `.ash/` folder, offers to add Ash's labels to your tracker, runs the checks `ash doctor` makes, and lists what is left to do, including which secrets are missing and where to put them.
+`ash init` asks where the project's code and tickets live, which command checks it, where agents run, which agent does the work, whether you approve plans first, who commits are from and how branches and pull requests are named. It suggests an answer to each from what it finds. You see the settings before anything is written. It then writes the `.ash/` folder, offers to add Ash's labels to your tracker, runs the checks `ash doctor` makes, and lists what is left to do, including which secrets are missing and where to put them.
 
 **Answer with options instead.** Each question has an option, and one that is given isn't asked. `--yes` asks nothing at all: it takes the options you give, and the defaults for the rest. So does running it without a terminal, as in a script.
 
@@ -27,6 +27,8 @@ ash init --yes --repo owner/name --check "make test" --commit-name "Your Name" -
 | `--plan-review`, `--no-plan-review`              | Whether a person approves plans                                                                                                       | they do                                  |
 | `--commit-name <name>`, `--commit-email <email>` | Who commits are from                                                                                                                  | this machine's git settings              |
 | `--credit-agent`, `--no-credit-agent`            | Whether the agent may credit itself in commits                                                                                        | it may                                   |
+| `--branch-name <template>`                       | How to name [branches](pull-requests.md)                                                                                              | `ash/{key}-{slug}`                       |
+| `--pull-title <template>`                        | How to title [pull requests](pull-requests.md)                                                                                        | `({ticket}) {title}`                     |
 | `--labels`, `--no-labels`                        | Whether to add Ash's labels to the tracker                                                                                            | with `--yes`, only if `--repo` is given  |
 
 **Run it again to change something.** The current settings are then the suggested answers, and it changes only those you answer differently, keeping the file's comments. It never overwrites `.ash/check` or `.ash/Containerfile`.
