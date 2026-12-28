@@ -28,6 +28,9 @@ const { DatabaseSync } = loadSqlite();
 export interface LedgerRow {
   id: number;
   ticket: string;
+  /** The ticket's title and address when it was queued. Null in rows from before Ash kept them. */
+  title: string | null;
+  url: string | null;
   state: "queued" | "running" | "done";
   queuedAt: string;
   startedAt: string | null;
@@ -51,6 +54,8 @@ export interface LimitReading extends UsageLimit {
 interface Row {
   id: number;
   ticket: string;
+  title: string | null;
+  url: string | null;
   state: LedgerRow["state"];
   queued_at: string;
   started_at: string | null;
@@ -67,6 +72,8 @@ interface Row {
 const toLedger = (r: Row): LedgerRow => ({
   id: r.id,
   ticket: r.ticket,
+  title: r.title,
+  url: r.url,
   state: r.state,
   queuedAt: r.queued_at,
   startedAt: r.started_at,
@@ -124,9 +131,9 @@ export class Store {
     const columns = this.db.prepare("PRAGMA table_info(runs)").all() as unknown as {
       name: string;
     }[];
-    for (const column of ["cost_usd", "week_used"]) {
-      if (columns.some((c) => c.name === column)) continue;
-      this.db.exec(`ALTER TABLE runs ADD COLUMN ${column} REAL`);
+    for (const column of ["cost_usd REAL", "week_used REAL", "title TEXT", "url TEXT"]) {
+      if (columns.some((c) => column.startsWith(`${c.name} `))) continue;
+      this.db.exec(`ALTER TABLE runs ADD COLUMN ${column}`);
     }
   }
 
@@ -192,13 +199,14 @@ export class Store {
   }
 
   /** Claims a ticket. Returns the run id, or undefined if it is already queued or running. */
-  claim(ticket: string, now: Date): number | undefined {
+  claim(ticket: string, now: Date, about?: { title: string; url: string }): number | undefined {
     const r = this.db
       .prepare(
-        `INSERT INTO runs (ticket, state, queued_at) VALUES (?, 'queued', ?)
+        `INSERT INTO runs (ticket, state, queued_at, title, url) VALUES (?, 'queued', ?, ?, ?)
          ON CONFLICT DO NOTHING RETURNING id`,
       )
-      .get(ticket, now.toISOString()) as { id: number } | undefined;
+      .get(ticket, now.toISOString(), about?.title ?? null, about?.url ?? null) as
+      { id: number } | undefined;
     return r?.id;
   }
 
@@ -296,6 +304,15 @@ export class Store {
     )
       .map(toLedger)
       .reverse();
+  }
+
+  /** The runs that finished last, latest first. */
+  finished(limit: number): LedgerRow[] {
+    return (
+      this.db
+        .prepare("SELECT * FROM runs WHERE state = 'done' ORDER BY ended_at DESC, id DESC LIMIT ?")
+        .all(limit) as unknown as Row[]
+    ).map(toLedger);
   }
 
   close(): void {

@@ -2,7 +2,7 @@ import { refreshEpicTree } from "../hosts/epic.js";
 import { LABELS } from "../hosts/labels.js";
 import { isTicketBranch, type Hosts, type Issue } from "../hosts/types.js";
 import { whyNotReleased } from "../hosts/trust.js";
-import { ticketOfBranch } from "../learn/rules.js";
+import { RULES_BRANCH, ticketOfBranch } from "../learn/rules.js";
 import { learnKey, type TicketRef } from "../naming.js";
 import type { AgentUsage } from "../agents/usage.js";
 import type { RunRecord } from "../run/run.js";
@@ -25,11 +25,43 @@ export interface DaemonOptions {
   learn?: DaemonOptions["runTicket"];
   /** Hold new tickets once this share of the weekly usage limit is spent. Unset means never. */
   pauseAt?: number | undefined;
+  /** Also look for tickets waiting on a person, for the status page. */
+  watchWaiting?: boolean;
   /** Redraw every epic's tree after this many polls. */
   treeEvery?: number;
   now?: () => Date;
   log?: (line: string) => void;
 }
+
+/** Something Ash can't move on by itself, and what would. */
+export interface Waiting {
+  key: string;
+  title: string;
+  url: string;
+  why: string;
+}
+
+/** What the control plane knows that the ledger doesn't. */
+export interface DaemonStatus {
+  /** When Ash last finished reading every project. */
+  polledAt: Date | undefined;
+  /** What went wrong in each project's last poll. */
+  problems: string[];
+  pause: Pause | undefined;
+  stopping: boolean;
+  /** Waiting for a person to read, answer or merge something. */
+  waiting: Waiting[];
+  /** Labelled ash:go, but not able to start yet. */
+  held: Waiting[];
+}
+
+/** How often to look for tickets waiting on a person. It takes four requests a project. */
+const LOOK_EVERY_MS = 55_000;
+
+const aboutIssue = (i: Issue): { title: string; url: string } => ({
+  title: i.title,
+  url: i.html_url,
+});
 
 /** A ticket's key in the ledger: its project's code path and its number, `owner/name#12`. */
 export const ticketKey = (hosts: Hosts, n: number): string => `${hosts.forge.path}#${String(n)}`;
@@ -81,6 +113,10 @@ export class Daemon {
   private pause: Pause | undefined;
   /** Projects that may have tickets labelled ash:paused: all of them at first, after a restart. */
   private readonly mayHavePaused: Set<Hosts>;
+  private readonly waiting = new Map<Hosts, { at: number; items: Waiting[] }>();
+  private readonly held = new Map<Hosts, Waiting[]>();
+  private readonly problems = new Map<Hosts, string>();
+  private polledAt: Date | undefined;
   private polls = 0;
   private draining = false;
 
@@ -113,6 +149,20 @@ export class Daemon {
     return this.inFlight.size;
   }
 
+  status(): DaemonStatus {
+    // A ticket picked up since Ash last looked isn't waiting any more.
+    const active = new Set(this.opts.store.active().map((r) => r.ticket));
+    const idle = (items: Waiting[]): Waiting[] => items.filter((w) => !active.has(w.key));
+    return {
+      polledAt: this.polledAt,
+      problems: [...this.problems.values()],
+      pause: this.pause,
+      stopping: this.draining,
+      waiting: idle([...this.waiting.values()].flatMap((w) => w.items)),
+      held: idle([...this.held.values()].flat()),
+    };
+  }
+
   /** One poll. Errors for one repository don't stop the others. */
   async poll(): Promise<void> {
     this.polls += 1;
@@ -124,12 +174,15 @@ export class Daemon {
         if (this.polls === 1 || this.polls % (this.opts.treeEvery ?? 10) === 0) {
           await this.redrawTrees(repo);
         }
+        if (this.opts.watchWaiting) await this.lookForWaiting(repo);
+        this.problems.delete(repo);
       } catch (err) {
-        this.log(
-          `${repo.forge.path}: poll failed: ${err instanceof Error ? err.message : String(err)}`,
-        );
+        const problem = `${repo.forge.path}: poll failed: ${err instanceof Error ? err.message : String(err)}`;
+        this.problems.set(repo, problem);
+        this.log(problem);
       }
     }
+    this.polledAt = this.now();
     if (this.draining) return;
     this.checkUsage();
     if (!this.pause) this.startQueued();
@@ -197,10 +250,18 @@ export class Daemon {
       // Already queued or running: a run looks again as it starts, so don't ask every poll.
       if (active.has(key)) continue;
       if (this.skip(key, await this.whyNot(repo, issue))) continue;
-      if (this.opts.store.claim(key, this.now()) !== undefined) {
+      if (this.opts.store.claim(key, this.now(), aboutIssue(issue)) !== undefined) {
         this.log(`${key}: queued "${issue.title}"`);
       }
     }
+    this.held.set(
+      repo,
+      released.flatMap((issue) => {
+        const key = ticketKey(repo, issue.number);
+        const why = active.has(key) ? undefined : this.skipped.get(key);
+        return why ? [{ key, ...aboutIssue(issue), why }] : [];
+      }),
+    );
     // A person took ash:go off a ticket that hadn't started yet: drop it from the queue.
     for (const run of this.opts.store.active()) {
       if (run.state !== "queued" || !run.ticket.startsWith(`${repo.forge.path}#`)) continue;
@@ -209,6 +270,45 @@ export class Daemon {
         this.log(`${run.ticket}: dropped from the queue: ash:go was removed`);
       }
     }
+  }
+
+  /** Finds what is waiting for a person: plans, questions, pull requests and proposed rules. */
+  private async lookForWaiting(repo: Hosts): Promise<void> {
+    const at = this.now().getTime();
+    const last = this.waiting.get(repo);
+    if (last && at - last.at < LOOK_EVERY_MS) return;
+    const { tracker, forge } = repo;
+    const [stopped, plans, inReview, open] = await Promise.all([
+      tracker.issuesWithLabel(LABELS.needsHuman),
+      tracker.issuesWithLabel(LABELS.planReview),
+      tracker.issuesWithLabel(LABELS.review),
+      forge.openPulls(),
+    ]);
+    const found = new Map<string, Waiting>();
+    const add = (issues: readonly Issue[], why: string, link?: (i: Issue) => string): void => {
+      for (const issue of issues) {
+        const key = ticketKey(repo, issue.number);
+        // With ash:go on it, a person has already had their say.
+        if (has(issue, LABELS.go) || found.has(key)) continue;
+        found.set(key, { key, title: issue.title, url: link?.(issue) ?? issue.html_url, why });
+      }
+    };
+    add(stopped, `Ash stopped. Read its last comment, reply, then add ${LABELS.go}`);
+    add(plans, `Read the plan, reply with any changes, then add ${LABELS.go}`);
+    const pullOf = (i: Issue) =>
+      open.find((p) => isTicketBranch(p.head.ref, tracker.branchKey(i.number)));
+    add(
+      inReview.filter((i) => pullOf(i)),
+      `Review the pull request: merge it, or comment on it and add ${LABELS.go} to the ticket`,
+      (i) => pullOf(i)?.html_url ?? i.html_url,
+    );
+    const rules = open.find((p) => p.head.ref === RULES_BRANCH);
+    if (rules) {
+      const key = pullKey(repo, rules.number);
+      const why = "Read the rules Ash proposes, then merge or close the pull request";
+      found.set(key, { key, title: rules.title, url: rules.html_url, why });
+    }
+    this.waiting.set(repo, { at, items: [...found.values()] });
   }
 
   /** Logs why a ticket isn't starting, once for each reason. False when there is none. */
@@ -256,7 +356,7 @@ export class Daemon {
       keys.push(key);
       if (this.conflictTried.get(key) === pull.head.sha) continue;
       if (this.skip(key, whyNotReleased(await repo.tracker.history(issue.number), false))) continue;
-      if (this.opts.store.claim(key, this.now()) !== undefined) {
+      if (this.opts.store.claim(key, this.now(), aboutIssue(issue)) !== undefined) {
         this.conflictTried.set(key, pull.head.sha);
         this.log(`${key}: queued: its pull request has merge conflicts`);
       }
@@ -279,7 +379,7 @@ export class Daemon {
       if (!(closedAt >= since && closedAt <= this.now().getTime() - LEARN_AFTER_MS)) continue;
       const key = pullKey(repo, pull.number);
       if (store.hasRun(key)) continue;
-      if (store.claim(key, this.now()) !== undefined) {
+      if (store.claim(key, this.now(), { title: pull.title, url: pull.html_url }) !== undefined) {
         this.log(
           `${key}: queued: it was ${pull.merged_at ? "merged" : "closed"}, so Ash checks what it can learn`,
         );
