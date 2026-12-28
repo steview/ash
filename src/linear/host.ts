@@ -1,4 +1,5 @@
-import { LABEL_DEFINITIONS } from "../hosts/labels.js";
+import { LABEL_DEFINITIONS, LABELS } from "../hosts/labels.js";
+import { onlyWriters, type Act, type TicketHistory } from "../hosts/trust.js";
 import type { Comment, Issue, LabelChange, Tracker } from "../hosts/types.js";
 
 export class LinearError extends Error {
@@ -50,16 +51,40 @@ interface LnIssue {
   labels: { nodes: { id: string; name: string }[] };
 }
 
-interface LnComment {
+interface LnUser {
+  displayName: string;
+  active: boolean;
+  /** An installed application, not a person. */
+  app: boolean;
+}
+
+/** Who did something. The user is null when it came in from another service, such as Slack or GitHub. */
+interface LnBy {
+  user: LnUser | null;
+  botActor: { name: string | null } | null;
+}
+
+interface LnHistory {
+  createdAt: string;
+  updatedAt: string;
+  actor: LnUser | null;
+  botActor: LnBy["botActor"];
+  addedLabels: { name: string }[] | null;
+  updatedDescription: boolean | null;
+  toTitle: string | null;
+}
+
+interface LnComment extends LnBy {
   id: string;
   body: string;
   createdAt: string;
   url: string;
-  user: { displayName: string } | null;
 }
 
 const ISSUE_FIELDS = `id identifier number title description url state { type } labels { nodes { id name } }`;
-const COMMENT_FIELDS = `id body createdAt url user { displayName }`;
+const USER_FIELDS = `{ displayName active app }`;
+const COMMENT_FIELDS = `id body createdAt url user ${USER_FIELDS} botActor { name }`;
+export const HISTORY_QUERY = `query($id: String!, $after: String) { issue(id: $id) { createdAt creator ${USER_FIELDS} botActor { name } history(first: 100, after: $after) { nodes { createdAt updatedAt actor ${USER_FIELDS} botActor { name } addedLabels { name } updatedDescription toTitle } pageInfo { hasNextPage endCursor } } } }`;
 const DONE = ["completed", "canceled", "duplicate"];
 
 /**
@@ -101,6 +126,17 @@ const toComment = (c: LnComment): Comment => ({
   user: c.user ? { login: c.user.displayName } : null,
 });
 
+/** Anyone in the workspace who can see a ticket can edit it. Those writing through another service can't. */
+const who = ({ user, botActor }: LnBy): { name: string; canWrite: boolean } => ({
+  name: botActor?.name ?? user?.displayName ?? "someone outside Linear",
+  canWrite: user !== null && !botActor && user.active && !user.app,
+});
+
+const act = (at: string, by: LnBy): Act => {
+  const { name, canWrite } = who(by);
+  return { at, by: name, canWrite };
+};
+
 /**
  * A Linear team as Ash's tracker. Tickets are the team's issues, numbered as
  * Linear numbers them, so `ASH-12` is ticket 12. Code lives on a GitHub or
@@ -116,6 +152,7 @@ export class LinearTracker implements Tracker {
     private readonly ln: Linear,
     /** The team's key, such as `ASH`. */
     readonly team: string,
+    private readonly log: (line: string) => void = () => undefined,
   ) {
     this.team = team.toUpperCase();
     this.name = `linear:${this.team}`;
@@ -151,8 +188,56 @@ export class LinearTracker implements Tracker {
       `query($id: String!) { issue(id: $id) { comments(first: 250) { nodes { ${COMMENT_FIELDS} } } } }`,
       { id: this.ticketName(n) },
     );
-    const nodes = data.issue?.comments.nodes ?? [];
+    const nodes = await onlyWriters(
+      data.issue?.comments.nodes ?? [],
+      who,
+      this.ticketName(n),
+      this.log,
+    );
     return nodes.map(toComment).sort((a, b) => a.created_at.localeCompare(b.created_at));
+  }
+
+  async history(n: number): Promise<TicketHistory> {
+    const entries: LnHistory[] = [];
+    let created: { createdAt: string; creator: LnUser | null; botActor: LnBy["botActor"] };
+    let after: string | null = null;
+    for (;;) {
+      const data: {
+        issue:
+          | (typeof created & {
+              history: {
+                nodes: LnHistory[];
+                pageInfo: { hasNextPage: boolean; endCursor: string | null };
+              };
+            })
+          | null;
+      } = await this.ln.query(HISTORY_QUERY, { id: this.ticketName(n), after });
+      if (!data.issue) throw new LinearError(`${this.ticketName(n)} was not found in Linear`);
+      created = data.issue;
+      entries.push(...data.issue.history.nodes);
+      if (!data.issue.history.pageInfo.hasNextPage) break;
+      after = data.issue.history.pageInfo.endCursor;
+    }
+    entries.sort((a, b) => a.updatedAt.localeCompare(b.updatedAt));
+    const atCreation = act(created.createdAt, {
+      user: created.creator,
+      botActor: created.botActor,
+    });
+    const by = (h: LnHistory): LnBy => ({ user: h.actor, botActor: h.botActor });
+    // Linear groups edits made close together, so an edit counts from the entry's last change.
+    const lastChange = (h: LnHistory | undefined): Act =>
+      h ? act(h.updatedAt, by(h)) : atCreation;
+    const released = entries
+      .filter((h) => h.addedLabels?.some((l) => l.name === LABELS.go))
+      .map((h) => act(h.createdAt, by(h)));
+    return {
+      // Labels a ticket was created with have no entry of their own.
+      released: released.length ? released : [atCreation],
+      written: [
+        lastChange(entries.filter((h) => h.toTitle !== null).at(-1)),
+        lastChange(entries.filter((h) => h.updatedDescription).at(-1)),
+      ],
+    };
   }
 
   async addComment(n: number, body: string): Promise<Comment> {

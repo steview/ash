@@ -10,7 +10,9 @@ import type {
   ReviewComment,
   Tracker,
 } from "../hosts/types.js";
-import { repoPath, type GitHub, type RepoRef } from "./client.js";
+import { LABELS } from "../hosts/labels.js";
+import { onlyWriters, WriteAccess, type Act, type TicketHistory } from "../hosts/trust.js";
+import { GitHubError, repoPath, type GitHub, type RepoRef } from "./client.js";
 import {
   addComment,
   blockedBy,
@@ -26,20 +28,95 @@ import {
 /** A pull request as lists give it. The repository is null once a fork is deleted. */
 type Listed = PullRequest & { head: { repo?: { full_name: string } | null } };
 
+/** Someone as GitHub's GraphQL API names them: a bot's login has no "[bot]" there. */
+type Actor = { __typename: string; login: string } | null;
+
+interface HistoryReply {
+  data?: {
+    repository: {
+      issue: {
+        createdAt: string;
+        author: Actor;
+        lastEditedAt: string | null;
+        editor: Actor;
+        timelineItems: {
+          nodes: { createdAt: string; actor: Actor; label?: { name: string } }[];
+        };
+      } | null;
+    } | null;
+  };
+  errors?: { message: string }[];
+}
+
+/** REST doesn't say who edited a description, so this is GraphQL. */
+export const HISTORY_QUERY = `query($owner: String!, $name: String!, $number: Int!) {
+  repository(owner: $owner, name: $name) {
+    issue(number: $number) {
+      createdAt author { __typename login }
+      lastEditedAt editor { __typename login }
+      timelineItems(last: 100, itemTypes: [LABELED_EVENT, RENAMED_TITLE_EVENT]) {
+        nodes {
+          ... on LabeledEvent { createdAt actor { __typename login } label { name } }
+          ... on RenamedTitleEvent { createdAt actor { __typename login } }
+        }
+      }
+    }
+  }
+}`;
+
+export interface GitHubHostOptions {
+  /** Ash's own login when it signs in as an App, whose bot isn't a collaborator. */
+  self?: () => Promise<string>;
+  log?: (line: string) => void;
+}
+
 /** A GitHub repository, as both tracker and forge. */
 export class GitHubHost implements Tracker, Forge {
   readonly kind = "github";
   readonly name: string;
   readonly path: string;
   readonly cloneUrl: string;
+  private readonly writers: WriteAccess;
+  private readonly log: (line: string) => void;
 
   constructor(
     private readonly gh: GitHub,
     readonly repo: RepoRef,
+    opts: GitHubHostOptions = {},
   ) {
     this.name = `${repo.owner}/${repo.name}`;
     this.path = this.name;
     this.cloneUrl = `https://github.com/${this.name}.git`;
+    this.log = opts.log ?? (() => undefined);
+    this.writers = new WriteAccess(async (login) => {
+      if (opts.self && (await opts.self()).toLowerCase() === login) return true;
+      return this.mayWrite(login);
+    });
+  }
+
+  private async mayWrite(login: string): Promise<boolean> {
+    try {
+      // `permission` counts the maintain role as write, and triage as read.
+      const { permission } = await this.gh.get<{ permission: string }>(
+        `${repoPath(this.repo)}/collaborators/${encodeURIComponent(login)}/permission`,
+      );
+      return permission === "admin" || permission === "write";
+    } catch (err) {
+      if (err instanceof GitHubError && err.status === 404) return false;
+      throw err;
+    }
+  }
+
+  private who(user: { login: string } | null): { name: string; canWrite: Promise<boolean> } {
+    if (!user) return { name: "a deleted account", canWrite: Promise.resolve(false) };
+    return { name: user.login, canWrite: this.writers.has(user.login.toLowerCase()) };
+  }
+
+  private onlyWriters<T extends { user: { login: string } | null }>(
+    items: readonly T[],
+    n: number,
+  ): Promise<T[]> {
+    return onlyWriters(items, (i) => this.who(i.user), `${this.name}#${String(n)}`, this.log);
   }
 
   ticketName(n: number): string {
@@ -58,8 +135,38 @@ export class GitHubHost implements Tracker, Forge {
     return getIssue(this.gh, this.repo, n);
   }
 
-  listComments(n: number): Promise<Comment[]> {
-    return listComments(this.gh, this.repo, n);
+  async listComments(n: number): Promise<Comment[]> {
+    return this.onlyWriters(await listComments(this.gh, this.repo, n), n);
+  }
+
+  async history(n: number): Promise<TicketHistory> {
+    const reply = await this.gh.request<HistoryReply>("POST", "/graphql", {
+      query: HISTORY_QUERY,
+      variables: { owner: this.repo.owner, name: this.repo.name, number: n },
+    });
+    const issue = reply.data?.repository?.issue;
+    if (!issue) {
+      const why = reply.errors?.map((e) => e.message).join("; ") ?? "no such issue";
+      throw new Error(`Could not read the history of ${this.name}#${String(n)}: ${why}`);
+    }
+    const act = async (at: string, actor: Actor): Promise<Act> => {
+      const login = actor?.__typename === "Bot" ? `${actor.login}[bot]` : actor?.login;
+      const { name, canWrite } = this.who(login ? { login } : null);
+      return { at, by: name, canWrite: await canWrite };
+    };
+    const events = issue.timelineItems.nodes;
+    const renamed = events.filter((e) => !e.label).at(-1);
+    return {
+      released: await Promise.all(
+        events.filter((e) => e.label?.name === LABELS.go).map((e) => act(e.createdAt, e.actor)),
+      ),
+      written: await Promise.all([
+        renamed ? act(renamed.createdAt, renamed.actor) : act(issue.createdAt, issue.author),
+        issue.lastEditedAt
+          ? act(issue.lastEditedAt, issue.editor)
+          : act(issue.createdAt, issue.author),
+      ]),
+    };
   }
 
   addComment(n: number, body: string): Promise<Comment> {
@@ -112,8 +219,9 @@ export class GitHubHost implements Tracker, Forge {
     return pulls.filter((p) => !this.fromFork(p));
   }
 
-  getPull(n: number): Promise<PullRequest> {
-    return this.gh.get<PullRequest>(`${repoPath(this.repo)}/pulls/${String(n)}`);
+  async getPull(n: number): Promise<PullRequest> {
+    const pull = await this.gh.get<Listed>(`${repoPath(this.repo)}/pulls/${String(n)}`);
+    return { ...pull, fork: this.fromFork(pull) };
   }
 
   async conversation(n: number): Promise<Conversation> {
@@ -123,7 +231,13 @@ export class GitHubHost implements Tracker, Forge {
       this.gh.list<PullReview>(`${path}/reviews`),
       this.gh.list<ReviewComment>(`${path}/comments`),
     ]);
-    return { comments, reviews, lineComments };
+    const all = await this.onlyWriters([...comments, ...reviews, ...lineComments], n);
+    const heard = new Set<unknown>(all);
+    return {
+      comments: comments.filter((c) => heard.has(c)),
+      reviews: reviews.filter((r) => heard.has(r)),
+      lineComments: lineComments.filter((c) => heard.has(c)),
+    };
   }
 
   createPull(pull: NewPull): Promise<PullRequest> {

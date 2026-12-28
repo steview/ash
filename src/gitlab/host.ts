@@ -1,4 +1,5 @@
-import { LABEL_DEFINITIONS } from "../hosts/labels.js";
+import { LABEL_DEFINITIONS, LABELS } from "../hosts/labels.js";
+import { once, onlyWriters, WriteAccess, type Act, type TicketHistory } from "../hosts/trust.js";
 import type {
   Comment,
   Conversation,
@@ -71,10 +72,20 @@ export class GitLab {
 }
 
 interface GlUser {
+  id: number;
   username: string;
 }
 
+/** GitLab's Developer role, the first that can push. */
+const DEVELOPER = 30;
+
+/** GitLab's own notes on an issue whose title or description someone changed. */
+const RETITLED = /^(<p>)?changed (the )?title\b/;
+const REWRITTEN = /^(<p>)?changed (the )?description\b/;
+
 interface GlIssue {
+  created_at: string;
+  author: GlUser | null;
   iid: number;
   project_id: number;
   title: string;
@@ -158,6 +169,7 @@ export function toPull(m: GlMergeRequest): PullRequest {
         : true,
     closed_at: m.closed_at ?? m.merged_at ?? null,
     merged_at: m.merged_at ?? null,
+    fork: m.source_project_id !== m.target_project_id,
   };
 }
 
@@ -198,15 +210,49 @@ export class GitLabHost implements Tracker, Forge {
   readonly name: string;
   readonly cloneUrl: string;
   private readonly project: string;
+  private readonly writers: WriteAccess;
+  private readonly self: () => Promise<GlUser>;
 
   constructor(
     private readonly gl: GitLab,
     /** `group/name`, or `group/subgroup/name`. */
     readonly path: string,
+    private readonly log: (line: string) => void = () => undefined,
   ) {
     this.name = `gitlab:${path}`;
     this.cloneUrl = `${gl.baseUrl}/${path}.git`;
     this.project = `/projects/${encodeURIComponent(path)}`;
+    this.self = once(() => gl.get<GlUser>("/user"));
+    this.writers = new WriteAccess((id) => this.mayWrite(Number(id)));
+  }
+
+  /** Whether a user can push: Ash itself, or a member with the Developer role or above. */
+  private async mayWrite(id: number): Promise<boolean> {
+    try {
+      const member = await this.gl.get<{ access_level: number; state?: string }>(
+        `${this.project}/members/all/${String(id)}`,
+      );
+      if (member.access_level >= DEVELOPER && (member.state ?? "active") === "active") return true;
+    } catch (err) {
+      if (!(err instanceof GitLabError && err.status === 404)) throw err;
+    }
+    // An administrator's token works without being a member.
+    return (await this.self()).id === id;
+  }
+
+  private who(user: GlUser | null): { name: string; canWrite: Promise<boolean> } {
+    if (!user) return { name: "a deleted account", canWrite: Promise.resolve(false) };
+    return { name: user.username, canWrite: this.writers.has(String(user.id)) };
+  }
+
+  /** People's notes, without GitLab's own, by those who can write. */
+  private heard(notes: readonly GlNote[], where: string): Promise<GlNote[]> {
+    return onlyWriters(
+      notes.filter((x) => !x.system),
+      (x) => this.who(x.author),
+      `${this.name}${where}`,
+      this.log,
+    );
   }
 
   ticketName(n: number): string {
@@ -234,7 +280,36 @@ export class GitLabHost implements Tracker, Forge {
       this.gl.get<GlIssue>(this.issuePath(n)),
       this.gl.list<GlNote>(`${this.issuePath(n)}/notes?sort=asc&order_by=created_at`),
     ]);
-    return notes.filter((x) => !x.system).map((x) => toComment(x, issue.web_url));
+    return (await this.heard(notes, `#${String(n)}`)).map((x) => toComment(x, issue.web_url));
+  }
+
+  async history(n: number): Promise<TicketHistory> {
+    const [issue, notes, labels] = await Promise.all([
+      this.gl.get<GlIssue>(this.issuePath(n)),
+      this.gl.list<GlNote>(`${this.issuePath(n)}/notes?sort=asc&order_by=created_at`),
+      this.gl.list<{
+        user: GlUser | null;
+        created_at: string;
+        label: { name: string } | null;
+        action: string;
+      }>(`${this.issuePath(n)}/resource_label_events`),
+    ]);
+    const act = async (at: string, user: GlUser | null): Promise<Act> => {
+      const { name, canWrite } = this.who(user);
+      return { at, by: name, canWrite: await canWrite };
+    };
+    const lastChange = (what: RegExp): Promise<Act> => {
+      const note = notes.filter((x) => x.system && what.test(x.body)).at(-1);
+      return note ? act(note.created_at, note.author) : act(issue.created_at, issue.author);
+    };
+    return {
+      released: await Promise.all(
+        labels
+          .filter((e) => e.action === "add" && e.label?.name === LABELS.go)
+          .map((e) => act(e.created_at, e.user)),
+      ),
+      written: await Promise.all([lastChange(RETITLED), lastChange(REWRITTEN)]),
+    };
   }
 
   async addComment(n: number, body: string): Promise<Comment> {
@@ -297,7 +372,7 @@ export class GitLabHost implements Tracker, Forge {
 
   async openPulls(): Promise<PullRequest[]> {
     const mrs = await this.gl.list<GlMergeRequest>(`${this.project}/merge_requests?state=opened`);
-    return mrs.map(toPull);
+    return mrs.map(toPull).filter((p) => !p.fork);
   }
 
   async closedPulls(): Promise<PullRequest[]> {
@@ -306,8 +381,8 @@ export class GitLabHost implements Tracker, Forge {
     );
     return mrs
       .filter((m) => m.state === "merged" || m.state === "closed")
-      .filter((m) => m.source_project_id === m.target_project_id)
-      .map(toPull);
+      .map(toPull)
+      .filter((p) => !p.fork);
   }
 
   async getPull(n: number): Promise<PullRequest> {
@@ -319,7 +394,7 @@ export class GitLabHost implements Tracker, Forge {
       this.gl.get<GlMergeRequest>(this.mrPath(n)),
       this.gl.list<GlNote>(`${this.mrPath(n)}/notes?sort=asc&order_by=created_at`),
     ]);
-    return toConversation(notes, mr.web_url);
+    return toConversation(await this.heard(notes, `!${String(n)}`), mr.web_url);
   }
 
   async createPull(pull: NewPull): Promise<PullRequest> {

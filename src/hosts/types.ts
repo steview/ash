@@ -7,6 +7,8 @@
  * GitHub's, so the workflow reads one shape whatever the host.
  */
 
+import type { TicketHistory } from "./trust.js";
+
 export interface Label {
   name: string;
 }
@@ -47,6 +49,8 @@ export interface PullRequest {
   closed_at?: string | null;
   /** When it was merged. Null or unset if it never was. */
   merged_at?: string | null;
+  /** It comes from a fork, where anyone can name a branch like one of Ash's. */
+  fork?: boolean;
 }
 
 /** A review: its body is the summary a reviewer writes when they submit. */
@@ -94,7 +98,10 @@ export interface Tracker {
   /** A line for a pull request's description that links it to the ticket and closes it on merge. */
   closingLine(n: number): string;
   getIssue(n: number): Promise<Issue>;
+  /** Only those by people who can write to the project, and Ash's own. */
   listComments(n: number): Promise<Comment[]>;
+  /** Who released the ticket and who wrote its text, to decide whether Ash can work from it. */
+  history(n: number): Promise<TicketHistory>;
   addComment(n: number, body: string): Promise<Comment>;
   /** Removing a label the ticket doesn't have is not an error. */
   setLabels(n: number, change: LabelChange): Promise<void>;
@@ -134,6 +141,7 @@ export interface Forge {
   closedPulls(): Promise<PullRequest[]>;
   /** One pull request, with `mergeable`, which lists may leave out. */
   getPull(n: number): Promise<PullRequest>;
+  /** Only what people who can write to the project said, and Ash itself. */
   conversation(n: number): Promise<Conversation>;
   createPull(pull: NewPull): Promise<PullRequest>;
   setPullBody(n: number, body: string): Promise<void>;

@@ -36,6 +36,10 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { renderMermaid, renderText } from "./tree/render.js";
 
+const say = (line: string): void => {
+  console.log(`ash: ${line}`);
+};
+
 const program = new Command()
   .name("ash")
   .description("A software factory that turns tickets into reviewed pull requests.");
@@ -113,7 +117,7 @@ program
       },
     ) => {
       const { project, number } = parseTicket(ref, opts.repo);
-      const auth = await connectOne(project, exec);
+      const auth = await connectOne(project, exec, process.env, say);
       const hosts = auth.hosts;
       const agentOverride = {
         ...(opts.model ? { model: opts.model } : {}),
@@ -125,14 +129,13 @@ program
         { ...splitPath(project.path), number },
         {
           publish: opts.pr,
+          byHand: true,
           skipPlan: !opts.plan,
           ...(opts.base ? { base: opts.base } : {}),
           agentOverride,
           echo: !opts.quiet,
           verbose: opts.verbose === true,
-          log: (line) => {
-            console.log(`ash: ${line}`);
-          },
+          log: say,
         },
       );
       console.log(`ash: ${record.outcome}. Run folder: ${record.folder}`);
@@ -162,7 +165,7 @@ program
     async (name: string, pull: string, opts: { pr: boolean; model?: string; script?: string }) => {
       if (!/^\d+$/.test(pull)) throw new Error(`expected a pull request's number, got "${pull}"`);
       const project = parseProject(name);
-      const auth = await connectOne(project, exec);
+      const auth = await connectOne(project, exec, process.env, say);
       const record = await learnFromPull(
         auth.hosts,
         auth.exec,
@@ -175,9 +178,7 @@ program
             ...(opts.script ? { provider: "script" as const, script: opts.script } : {}),
           },
           echo: true,
-          log: (line) => {
-            console.log(`ash: ${line}`);
-          },
+          log: say,
         },
       );
       const ran = record.agents.length ? ` Run folder: ${record.folder}` : "";
@@ -263,12 +264,12 @@ program
       if (!Number.isInteger(maxRuns) || maxRuns < 1)
         throw new Error("--max-runs must be 1 or more");
       if (!(intervalMs >= 5000)) throw new Error("--interval must be at least 5 seconds");
-      const auth = await connect(specs, exec);
-      const store = new Store(storePath());
       const stamp = (): string => new Date().toTimeString().slice(0, 8);
       const log = (line: string): void => {
         console.log(`${stamp()} ${line}`);
       };
+      const auth = await connect(specs, exec, process.env, log);
+      const store = new Store(storePath());
       // Runs get their own process group, so Ctrl-C stops Ash's polling without killing them.
       const detachedExec: Exec = (cmd, args, o) => auth.exec(cmd, args, { ...o, detached: true });
       const agentOverride = {

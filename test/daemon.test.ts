@@ -86,6 +86,9 @@ class FakeGitHub {
   conflicted = new Map<string, string>();
   parent = new Map<number, number>();
   closedPulls: object[] = [];
+  /** Who added ash:go to a ticket. Everything else is o's doing, who can write. */
+  releasedBy = new Map<number, string>();
+  editedBy = new Map<number, string>();
   calls: string[] = [];
 
   add(number: number, labels: string[], state: "open" | "closed" = "open"): void {
@@ -115,6 +118,8 @@ class FakeGitHub {
 
   async get<T>(path: string): Promise<T> {
     this.calls.push(`GET ${path}`);
+    const login = /\/collaborators\/([^/]+)\/permission$/.exec(path)?.[1];
+    if (login) return { permission: login === "o" ? "admin" : "read" } as T;
     const pulls = /\/pulls\?state=open&head=([^&]+)/.exec(path);
     if (pulls?.[1]) {
       const branch = decodeURIComponent(pulls[1]).split(":")[1] ?? "";
@@ -176,6 +181,28 @@ class FakeGitHub {
     throw new Error(`unexpected LIST ${path}`);
   }
 
+  private history(body: unknown) {
+    const n = (body as { variables: { number: number } }).variables.number;
+    const by = (login: string) => ({ __typename: "User", login });
+    const nodes = this.labels(n).includes("ash:go")
+      ? [
+          {
+            createdAt: "2026-12-19T09:30:00Z",
+            actor: by(this.releasedBy.get(n) ?? "o"),
+            label: { name: "ash:go" },
+          },
+        ]
+      : [];
+    const issue = {
+      createdAt: "2026-12-19T09:00:00Z",
+      author: by("o"),
+      lastEditedAt: this.editedBy.has(n) ? "2026-12-19T09:45:00Z" : null,
+      editor: by(this.editedBy.get(n) ?? "o"),
+      timelineItems: { nodes },
+    };
+    return { data: { repository: { issue } } };
+  }
+
   async request<T>(method: string, path: string, body?: unknown): Promise<T> {
     this.calls.push(`${method} ${path}`);
     const remove = /\/issues\/(\d+)\/labels\/(.+)$/.exec(path);
@@ -192,6 +219,7 @@ class FakeGitHub {
       return undefined as T;
     }
     if (method === "POST" && path.endsWith("/labels")) return undefined as T;
+    if (path === "/graphql") return this.history(body) as T;
     if (method === "PATCH") return undefined as T;
     if (method === "GET") return this.get<T>(path);
     throw new Error(`unexpected ${method} ${path}`);
@@ -311,6 +339,34 @@ describe("control plane", () => {
     (daemon as unknown as { finishedAt: Map<string, number> }).finishedAt.clear();
     await daemon.poll();
     expect(started).toEqual([6, 6]);
+  });
+
+  it("starts only tickets released by someone who can write, and says why once", async () => {
+    const { gh, daemon, started, lines } = setup(3);
+    gh.add(1, ["ash:go"]);
+    gh.releasedBy.set(1, "visitor");
+    gh.add(2, ["ash:go"]);
+    await daemon.poll();
+    await daemon.poll();
+    expect(started).toEqual([2]);
+    expect(lines.filter((l) => l.startsWith("o/r#1:"))).toEqual([
+      "o/r#1: not starting: visitor added ash:go, but can't write to the project",
+    ]);
+  });
+
+  it("leaves a merge conflict alone when someone who can't write changed the ticket", async () => {
+    const { gh, daemon, started, lines } = setup(2);
+    for (const n of [6, 7]) {
+      const branch = `ash/${String(n)}-ticket-${String(n)}`;
+      gh.add(n, ["ash:pr-open"]);
+      gh.openPrBranches.add(branch);
+      gh.conflicted.set(branch, "head1");
+    }
+    gh.editedBy.set(6, "visitor");
+    await daemon.poll();
+    await daemon.poll();
+    expect(started).toEqual([7]);
+    expect(lines.filter((l) => l.includes("not starting: visitor"))).toHaveLength(1);
   });
 
   it("drops a queued ticket when a person removes ash:go", async () => {

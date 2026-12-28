@@ -1,5 +1,6 @@
 import { readFile } from "node:fs/promises";
 import {
+  appBotLogin,
   appCredentialsFromEnv,
   installationTokens,
   withGitToken,
@@ -12,6 +13,7 @@ import { Linear, LinearTracker } from "../linear/host.js";
 import type { Exec } from "../util/exec.js";
 import { basicAuth, withGitHeader } from "../util/git-auth.js";
 import { splitPath, type ProjectSpec } from "./resolve.js";
+import { once } from "./trust.js";
 import type { Hosts } from "./types.js";
 
 export interface Connected {
@@ -34,6 +36,7 @@ export async function connect(
   specs: readonly ProjectSpec[],
   baseExec: Exec,
   env: NodeJS.ProcessEnv = process.env,
+  log: (line: string) => void = () => undefined,
 ): Promise<Connected> {
   let exec = baseExec;
   let app: AppCredentials | undefined;
@@ -74,17 +77,20 @@ export async function connect(
     ln = new Linear(key);
   }
 
+  // Asked for once, the first time someone comments.
+  const creds = app;
+  const self = creds ? once(() => appBotLogin(creds)) : undefined;
   const projects = specs.map((spec): Hosts => {
     let forge: GitHubHost | GitLabHost;
     if (spec.forge === "github" && gh) {
       const { owner, repo } = splitPath(spec.path);
-      forge = new GitHubHost(gh, { owner, name: repo });
+      forge = new GitHubHost(gh, { owner, name: repo }, { log, ...(self ? { self } : {}) });
     } else if (spec.forge === "gitlab" && gl) {
-      forge = new GitLabHost(gl, spec.path);
+      forge = new GitLabHost(gl, spec.path, log);
     } else {
       throw new Error(`no ${spec.forge} sign-in for ${spec.path}`);
     }
-    const tracker = spec.linearTeam && ln ? new LinearTracker(ln, spec.linearTeam) : forge;
+    const tracker = spec.linearTeam && ln ? new LinearTracker(ln, spec.linearTeam, log) : forge;
     return { tracker, forge };
   });
   return { projects, exec, ...(app ? { app } : {}) };
@@ -95,8 +101,9 @@ export async function connectOne(
   spec: ProjectSpec,
   baseExec: Exec,
   env: NodeJS.ProcessEnv = process.env,
+  log?: (line: string) => void,
 ): Promise<{ hosts: Hosts; exec: Exec }> {
-  const c = await connect([spec], baseExec, env);
+  const c = await connect([spec], baseExec, env, log);
   const hosts = c.projects[0];
   if (!hosts) throw new Error("no project to connect");
   return { hosts, exec: c.exec };

@@ -98,7 +98,7 @@ When people merge or close one of Ash's pull requests, `ash serve` reads what th
 - **One proposal at a time.** While one is open, Ash adds what it learns next to it, on the branch `ash/rules`, and keeps your edits.
 - **Once merged, every role follows the rules.** The planner, builder and reviewers get the file as it is on the base branch, so a change can't alter the rules it is judged by. Where a rule and the ticket differ, the ticket wins.
 - **Reviewers must show they checked them.** An approval without a **Rules** section is sent back once, as one without evidence is. If it still has none, the pull request says so.
-- **Most pull requests cost nothing.** Without a person's comment or commit, no agent runs. Comments from Ash and other apps don't count.
+- **Most pull requests cost nothing.** Without a person's comment or commit, no agent runs. Comments from Ash, other apps and people who can't write to the project don't count.
 - **It waits ten minutes** after a pull request closes, so you have time to say why, and looks at each one once. Pull requests that closed before Ash first watched the project are left alone: `ash learn owner/name 71` learns from any finished one, and `--no-pr` shows the result without proposing it. Commits you pushed are only noticed on pull requests opened by this version of Ash or later.
 
 You can also write rules in `.ash/rules.md` yourself, one bullet each. `roles.learn` picks the agent and model, and `learn: false` in `.ash/config.yml` stops Ash proposing rules; it still follows the ones there.
@@ -138,11 +138,29 @@ To set it up once:
 
 Limits: routines are a research preview, and the fire API is experimental. A routine takes 30 fires an hour, and a ticket uses about 6 (plan, build, two reviews and a fix round). Cloud sessions can't resolve merge conflicts yet, so a conflicted pull request stops for a person. Every role uses the routine's model, and only Claude Code runs there. A session that sends nothing back within the time limits fails the run, and the log gives its session URL so a person can look.
 
+### Who Ash listens to
+
+Anyone can comment on a public repository, so Ash acts only on what people who can write to the project say. Everything else stays on the ticket or pull request, but never reaches an agent, and the log says whose comments were left out.
+
+- **Comments.** Replies on tickets, pull request comments, reviews and comments on lines count only from people with write access, and from Ash itself. This covers the planner, the builder, the reviewers and learning from reviews. Other apps' comments, such as a review bot's, don't count unless the app has write access.
+- **Starting work.** `ash serve` starts a ticket only if the person who last added `ash:go` can write to the project.
+- **The ticket's text.** Adding `ash:go` says you have read the ticket. If someone without write access wrote it or changes it after that, `ash serve` leaves it alone until you add `ash:go` again. Read such a ticket's source, not only how it looks: Markdown can hide text.
+- **By hand.** `ash run` takes your word for the ticket, as `ash:go` does. It still leaves out other people's comments.
+- **Forks.** Ash never takes a pull request from a fork for one of its own.
+
+| Tracker or code host | Who can write                                                                                            |
+| -------------------- | -------------------------------------------------------------------------------------------------------- |
+| GitHub               | People with the write, maintain or admin role. Triage isn't enough                                       |
+| GitLab               | Active members with the Developer role or above                                                          |
+| Linear               | Active people in the workspace, guests included. Not apps, or comments that come in from another service |
+
+Ash looks access up as it works, so a change takes effect within five minutes. If it can't find out, it stops rather than guess.
+
 ### The control plane
 
 `ash serve` runs the workflow without anyone typing `ash run`. Every 30 seconds it reads each project's tracker and forge and:
 
-- **Claims** each open ticket labelled `ash:go` that isn't blocked or an epic, and each ticket whose pull request has merge conflicts. A claim is a row in a local SQLite database (`~/.ash/ash.db`) that allows one active run per ticket, so a ticket can never run twice at once.
+- **Claims** each open ticket labelled `ash:go` by [someone who can write](#who-ash-listens-to) that isn't blocked or an epic, and each ticket whose pull request has merge conflicts. A claim is a row in a local SQLite database (`~/.ash/ash.db`) that allows one active run per ticket, so a ticket can never run twice at once.
 - **Starts** claimed tickets oldest first, never more than `--max-runs` at once (default 2). Each run moves the ticket on by one phase, as `ash run` does.
 - **Learns** from each of Ash's pull requests once people merge or close it, as above. It takes one of the `--max-runs` places, and shows in the ledger as `owner/name!71`.
 - **Records** every run in a ledger from real clocks and outcomes. `ash ledger` prints it.
