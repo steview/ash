@@ -91,7 +91,7 @@ Claude Code signs in with `CLAUDE_CODE_OAUTH_TOKEN` (from `claude setup-token`, 
 
 ### Learning from reviews
 
-**Not yet proven:** a real model hasn't written a rule with this yet.
+**Partly proven.** Claude has written a sensible rule from a test review of a finished pull request. Ash hasn't yet opened a proposal on a real project.
 
 When people merge or close one of Ash's pull requests, `ash serve` reads what they said on it, what they said on the ticket while it was open, and any commits they pushed to it themselves. If something was corrected or turned down for a clear reason, and it would come up again on other tickets, an agent writes it as a short rule. Ash proposes the rule as a pull request that edits `.ash/rules.md`, with a link to the review behind it and why it was written. **Nothing changes until you merge it.** Edit the file on the branch first if the wording is wrong, or close the pull request to turn it down.
 
