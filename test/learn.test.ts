@@ -16,6 +16,7 @@ import {
 } from "../src/learn/rules.js";
 import type { TicketHistory } from "../src/hosts/trust.js";
 import { MARKERS, parseReview } from "../src/run/phase.js";
+import { fakeScanner } from "./fake-scanners.js";
 import { learnFromPull, runTicket, unbacked, verdictWords } from "../src/run/run.js";
 import { exec, run, type Exec } from "../src/util/exec.js";
 
@@ -212,6 +213,8 @@ describe("learning from a finished pull request", () => {
       if (cmd !== "docker") return exec(cmd, args, opts);
       const ok = { code: 0, stdout: "", stderr: "", timedOut: false };
       const name = args[args.indexOf("--name") + 1] ?? "";
+      const scan = await fakeScanner(args);
+      if (scan) return scan;
       if (args[0] !== "run" || !args.at(-1)?.includes("ASH_PROMPT")) return ok;
       agentRuns += 1;
       const box = join(dir, "home", "runs", runName);

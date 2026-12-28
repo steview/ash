@@ -213,6 +213,7 @@ describe("prompt and pull request text", () => {
       answers_note: "",
       rules_note: "",
       rules_section: "",
+      secrets_note: "",
       missing: "no evidence",
       ending: "merged",
     };

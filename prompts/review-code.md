@@ -16,6 +16,8 @@ Read every changed file in full, not only the diff hunks, and the tests that cov
 
 {{mutation_note}}
 
+{{secrets_note}}
+
 Run the project's check, `{{check}}`, so you know the tests pass as they stand. Running things is fine; changing them is not.
 
 Only raise what matters. Don't ask for changes to code the ticket didn't touch, and don't raise matters of taste the project has no rule about. But don't approve out of politeness: if you would ask for a change in a human review, ask for it here.
