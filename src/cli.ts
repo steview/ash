@@ -29,7 +29,8 @@ import { exec, type Exec } from "./util/exec.js";
 import { Daemon, parseTicketKey } from "./daemon/daemon.js";
 import { names } from "./naming.js";
 import { Store } from "./daemon/store.js";
-import { renderLedger } from "./daemon/ledger.js";
+import { renderLedger, renderLimits } from "./daemon/ledger.js";
+import { parsePauseAt } from "./daemon/guard.js";
 import { readFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
@@ -186,6 +187,11 @@ program
     "projects to watch, such as owner/name, gitlab:group/name or owner/name@linear:TEAM (repeat or list several)",
   )
   .option("--max-runs <n>", "most runs at once, across all repositories", "2")
+  .option(
+    "--pause-at <percent>",
+    "hold new tickets once this much of the subscription's weekly usage limit is spent, until it resets; or off",
+    "90",
+  )
   .option("--interval <seconds>", "how often to poll (default 30, or 300 with --webhook-port)")
   .option(
     "--webhook-port <port>",
@@ -200,6 +206,7 @@ program
     async (opts: {
       repo: string[];
       maxRuns: string;
+      pauseAt: string;
       interval?: string;
       webhookPort?: string;
       model?: string;
@@ -207,6 +214,7 @@ program
     }) => {
       const specs = opts.repo.map(parseProject);
       const maxRuns = Number(opts.maxRuns);
+      const pauseAt = parsePauseAt(opts.pauseAt);
       const interval = opts.interval ?? (opts.webhookPort ? "300" : "30");
       const intervalMs = Number(interval) * 1000;
       if (!Number.isInteger(maxRuns) || maxRuns < 1)
@@ -228,12 +236,14 @@ program
         store,
         projects: auth.projects,
         maxRuns,
+        pauseAt,
         log,
-        runTicket: (ticket, hosts) =>
+        runTicket: (ticket, hosts, onUsage) =>
           runTicket(hosts, detachedExec, ticket, {
             publish: true,
             agentOverride,
             echo: false,
+            onUsage,
             log: (line) => {
               log(`${ticket.owner}/${ticket.repo}#${String(ticket.number)}: ${line}`);
             },
@@ -306,7 +316,10 @@ program
   .option("--limit <n>", "how many of the latest runs to show", "30")
   .action((opts: { limit: string }) => {
     const store = new Store(storePath());
-    console.log(renderLedger(store.ledger(Number(opts.limit)), new Date()));
+    const now = new Date();
+    console.log(renderLedger(store.ledger(Number(opts.limit)), now));
+    const limits = renderLimits(store.limits(now));
+    if (limits) console.log(`\n${limits}`);
     store.close();
   });
 

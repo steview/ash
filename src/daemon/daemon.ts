@@ -2,7 +2,9 @@ import { refreshEpicTree } from "../hosts/epic.js";
 import { LABELS } from "../hosts/labels.js";
 import { isTicketBranch, type Hosts, type Issue } from "../hosts/types.js";
 import type { TicketRef } from "../naming.js";
+import type { AgentUsage } from "../agents/usage.js";
 import type { RunRecord } from "../run/run.js";
+import { clock, pauseFor, type Pause } from "./guard.js";
 import type { Store } from "./store.js";
 
 export interface DaemonOptions {
@@ -11,8 +13,14 @@ export interface DaemonOptions {
   projects: readonly Hosts[];
   /** Most runs at once, across every repository. */
   maxRuns: number;
-  /** Runs one ticket by one phase. */
-  runTicket: (ticket: TicketRef, hosts: Hosts) => Promise<RunRecord>;
+  /** Runs one ticket by one phase, saying what each agent used as it finishes. */
+  runTicket: (
+    ticket: TicketRef,
+    hosts: Hosts,
+    onUsage: (usage: AgentUsage) => void,
+  ) => Promise<RunRecord>;
+  /** Hold new tickets once this share of the weekly usage limit is spent. Unset means never. */
+  pauseAt?: number | undefined;
   /** Redraw every epic's tree after this many polls. */
   treeEvery?: number;
   now?: () => Date;
@@ -50,12 +58,17 @@ export class Daemon {
    * seconds behind, so a run's own label changes aren't mistaken for stale ones.
    */
   private readonly finishedAt = new Map<string, number>();
+  /** The pause last logged, so it is logged once, not every poll. */
+  private pause: Pause | undefined;
+  /** Projects that may have tickets labelled ash:paused: all of them at first, after a restart. */
+  private readonly mayHavePaused: Set<Hosts>;
   private polls = 0;
   private draining = false;
 
   constructor(private readonly opts: DaemonOptions) {
     this.now = opts.now ?? (() => new Date());
     this.log = opts.log ?? (() => undefined);
+    this.mayHavePaused = new Set(opts.projects);
   }
 
   /** Call once at start: runs a previous process left running are marked abandoned. */
@@ -97,7 +110,57 @@ export class Daemon {
         );
       }
     }
-    if (!this.draining) this.startQueued();
+    if (this.draining) return;
+    this.checkUsage();
+    if (!this.pause) this.startQueued();
+    for (const repo of this.opts.projects) {
+      try {
+        await this.labelPaused(repo);
+      } catch (err) {
+        this.log(
+          `${repo.forge.path}: could not update ${LABELS.paused}: ${err instanceof Error ? err.message : String(err)}`,
+        );
+      }
+    }
+  }
+
+  /** The usage guard: holds queued tickets back while a usage limit is nearly spent. */
+  private checkUsage(): void {
+    const { store, pauseAt } = this.opts;
+    const now = this.now();
+    const pause = pauseAt === undefined ? undefined : pauseFor(store.limits(now), pauseAt, now);
+    if (pause && pause.until.getTime() !== this.pause?.until.getTime()) {
+      this.log(`Pausing new tickets until ${clock(pause.until)}: ${pause.why}`);
+    } else if (!pause && this.pause) {
+      this.log("The usage limit has reset: starting tickets again");
+    }
+    this.pause = pause;
+  }
+
+  /** While paused, labels a project's queued tickets, so people can see why they aren't moving. */
+  private async labelPaused(repo: Hosts): Promise<void> {
+    if (!this.pause && !this.mayHavePaused.has(repo)) return;
+    const held = new Set(
+      this.pause
+        ? this.opts.store
+            .active()
+            .filter((r) => r.state === "queued" && r.ticket.startsWith(`${repo.forge.path}#`))
+            .map((r) => parseTicketKey(r.ticket).number)
+        : [],
+    );
+    const labelled = new Set(
+      (await repo.tracker.issuesWithLabel(LABELS.paused)).map((i) => i.number),
+    );
+    const add = [...held].filter((n) => !labelled.has(n));
+    if (add.length) {
+      this.mayHavePaused.add(repo);
+      await repo.tracker.ensureLabels();
+    }
+    for (const n of add) await repo.tracker.setLabels(n, { add: [LABELS.paused] });
+    for (const n of labelled) {
+      if (!held.has(n)) await repo.tracker.setLabels(n, { remove: [LABELS.paused] });
+    }
+    if (!held.size) this.mayHavePaused.delete(repo);
   }
 
   /**
@@ -195,7 +258,9 @@ export class Daemon {
 
   private async execute(id: number, key: string, ticket: TicketRef, repo: Hosts): Promise<void> {
     try {
-      const record = await this.opts.runTicket(ticket, repo);
+      const record = await this.opts.runTicket(ticket, repo, (usage) => {
+        this.opts.store.recordUsage(id, usage, this.now());
+      });
       this.opts.store.finish(id, this.now(), {
         phase: record.phase,
         outcome: record.outcome,
@@ -254,7 +319,7 @@ export class Daemon {
     const finished = [LABELS.review, LABELS.needsHuman, LABELS.planReview, LABELS.go];
     for (const label of finished) {
       for (const issue of await repo.tracker.issuesWithLabel(label, "closed")) {
-        await repo.tracker.setLabels(issue.number, { remove: finished });
+        await repo.tracker.setLabels(issue.number, { remove: [...finished, LABELS.paused] });
         this.log(`${ticketKey(repo, issue.number)}: closed; removed Ash's labels`);
       }
     }

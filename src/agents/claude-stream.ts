@@ -1,4 +1,5 @@
 import { short } from "./text.js";
+import type { AgentUsage, UsageLimit } from "./usage.js";
 
 /**
  * Claude Code's `--output-format stream-json` prints one JSON event per line.
@@ -25,6 +26,25 @@ interface StreamEvent {
   result?: string;
   /** On a result that isn't an API error, such as too many turns. */
   errors?: string[];
+  /** On a result: what this call used. The totals beside it include the session's earlier calls. */
+  model_usage_since_last_result?: Record<string, { costUSD?: number }>;
+  rate_limit_info?: RateLimitInfo;
+}
+
+/**
+ * On a `rate_limit_event`, sent only on a subscription. `unifiedWindows` has
+ * every window on every event; the other fields describe only the one closest
+ * to its limit, and give `utilization` only near it. Times are in seconds.
+ */
+interface RateLimitInfo {
+  status?: string;
+  rateLimitType?: string;
+  resetsAt?: number;
+  utilization?: number;
+  unifiedWindows?: Record<
+    string,
+    { utilization?: number; resetsAt?: number; status?: string } | undefined
+  >;
 }
 
 function parse(line: string): StreamEvent | undefined {
@@ -103,4 +123,40 @@ export function claudeFailure(output: string): string | undefined {
   if (!result?.is_error) return undefined;
   const why = result.result?.trim() ? result.result : result.errors?.join("; ");
   return short(why?.trim() ? why : (result.subtype ?? "unknown error"));
+}
+
+/** What this call used, and the latest state of each of the subscription's limits. */
+export function claudeUsage(output: string): AgentUsage | undefined {
+  let costUsd: number | null = null;
+  const limits = new Map<string, UsageLimit>();
+  const note = (name: string, used?: number, resetsAt?: number, status?: string): void => {
+    // Paid extra usage has its own limit, which isn't the subscription's.
+    if (name === "overage" || !resetsAt) return;
+    const exhausted = status === "rejected";
+    if (used === undefined && !exhausted) return;
+    limits.set(name, {
+      name,
+      used: used ?? 1,
+      exhausted,
+      resetsAt: new Date(resetsAt * 1000).toISOString(),
+    });
+  };
+  for (const line of output.split("\n")) {
+    const event = parse(line);
+    if (event?.type === "result" && event.model_usage_since_last_result) {
+      for (const m of Object.values(event.model_usage_since_last_result)) {
+        costUsd = (costUsd ?? 0) + (m.costUSD ?? 0);
+      }
+    }
+    const info = event?.type === "rate_limit_event" ? event.rate_limit_info : undefined;
+    if (!info) continue;
+    for (const [name, w] of Object.entries(info.unifiedWindows ?? {})) {
+      note(name, w?.utilization, w?.resetsAt, w?.status);
+    }
+    // A limit the windows leave out, such as one model's own weekly limit.
+    if (info.rateLimitType && !info.unifiedWindows?.[info.rateLimitType]) {
+      note(info.rateLimitType, info.utilization, info.resetsAt, info.status);
+    }
+  }
+  return costUsd === null && !limits.size ? undefined : { costUsd, limits: [...limits.values()] };
 }

@@ -2,6 +2,7 @@ import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import { createRequire } from "node:module";
 import type { DatabaseSync as Db } from "node:sqlite";
+import { isWeekly, type AgentUsage, type UsageLimit } from "../agents/usage.js";
 
 /**
  * node:sqlite prints an "experimental" warning when it loads. Ash uses only
@@ -36,6 +37,15 @@ export interface LedgerRow {
   pullRequest: string | null;
   error: string | null;
   folder: string | null;
+  /** What the run would have cost at API prices, if its agents said. */
+  costUsd: number | null;
+  /** How much of the weekly limit was spent, from 0 to 1, when its last agent finished. */
+  weekUsed: number | null;
+}
+
+/** A usage limit and when Ash last heard about it. */
+export interface LimitReading extends UsageLimit {
+  readAt: string;
 }
 
 interface Row {
@@ -50,6 +60,8 @@ interface Row {
   pull_request: string | null;
   error: string | null;
   folder: string | null;
+  cost_usd: number | null;
+  week_used: number | null;
 }
 
 const toLedger = (r: Row): LedgerRow => ({
@@ -64,6 +76,8 @@ const toLedger = (r: Row): LedgerRow => ({
   pullRequest: r.pull_request,
   error: r.error,
   folder: r.folder,
+  costUsd: r.cost_usd,
+  weekUsed: r.week_used,
 });
 
 /**
@@ -94,7 +108,63 @@ export class Store {
       );
       CREATE UNIQUE INDEX IF NOT EXISTS one_active_run_per_ticket
         ON runs (ticket) WHERE state IN ('queued', 'running');
+      CREATE TABLE IF NOT EXISTS limits (
+        name TEXT PRIMARY KEY,
+        used REAL NOT NULL,
+        exhausted INTEGER NOT NULL,
+        resets_at TEXT NOT NULL,
+        read_at TEXT NOT NULL
+      );
     `);
+    // Columns added since the first release, for ledgers made before them.
+    const columns = this.db.prepare("PRAGMA table_info(runs)").all() as unknown as {
+      name: string;
+    }[];
+    for (const column of ["cost_usd", "week_used"]) {
+      if (columns.some((c) => c.name === column)) continue;
+      this.db.exec(`ALTER TABLE runs ADD COLUMN ${column} REAL`);
+    }
+  }
+
+  /** Adds what one agent used to its run, and keeps the latest reading of each limit. */
+  recordUsage(id: number, usage: AgentUsage, now: Date): void {
+    const week = usage.limits.find((l) => l.name === "seven_day") ?? usage.limits.find(isWeekly);
+    this.db
+      .prepare(
+        `UPDATE runs SET week_used = coalesce(?, week_used),
+           cost_usd = CASE WHEN ? IS NULL THEN cost_usd ELSE coalesce(cost_usd, 0) + ? END
+         WHERE id = ?`,
+      )
+      .run(week?.used ?? null, usage.costUsd, usage.costUsd, id);
+    const save = this.db.prepare(
+      `INSERT INTO limits (name, used, exhausted, resets_at, read_at) VALUES (?, ?, ?, ?, ?)
+       ON CONFLICT (name) DO UPDATE SET used = excluded.used, exhausted = excluded.exhausted,
+         resets_at = excluded.resets_at, read_at = excluded.read_at`,
+    );
+    for (const l of usage.limits) {
+      save.run(l.name, l.used, l.exhausted ? 1 : 0, l.resetsAt, now.toISOString());
+    }
+  }
+
+  /** The latest reading of each usage limit that hasn't reset since. */
+  limits(now: Date): LimitReading[] {
+    return (
+      this.db
+        .prepare("SELECT * FROM limits WHERE resets_at > ? ORDER BY resets_at DESC, name")
+        .all(now.toISOString()) as unknown as {
+        name: string;
+        used: number;
+        exhausted: number;
+        resets_at: string;
+        read_at: string;
+      }[]
+    ).map((r) => ({
+      name: r.name,
+      used: r.used,
+      exhausted: r.exhausted === 1,
+      resetsAt: r.resets_at,
+      readAt: r.read_at,
+    }));
   }
 
   /** Claims a ticket. Returns the run id, or undefined if it is already queued or running. */

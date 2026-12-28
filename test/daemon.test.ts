@@ -4,6 +4,7 @@ import { Daemon, parseTicketKey, ticketKey } from "../src/daemon/daemon.js";
 import { renderLedger } from "../src/daemon/ledger.js";
 import { Store } from "../src/daemon/store.js";
 import type { GitHub } from "../src/github/client.js";
+import type { AgentUsage } from "../src/agents/usage.js";
 import type { RunRecord } from "../src/run/run.js";
 import { KeyedMutex } from "../src/util/mutex.js";
 
@@ -162,6 +163,7 @@ class FakeGitHub {
     if (blocked?.[1]) {
       return (this.blockers.get(Number(blocked[1])) ?? []).map((n) => this.view(n)) as T[];
     }
+    if (/\/labels\?|\/labels$/.test(path)) return [];
     const subs = /\/issues\/(\d+)\/sub_issues/.exec(path);
     if (subs?.[1]) {
       const epic = Number(subs[1]);
@@ -187,6 +189,7 @@ class FakeGitHub {
       if (i) i.labels.push(...(body as { labels: string[] }).labels);
       return undefined as T;
     }
+    if (method === "POST" && path.endsWith("/labels")) return undefined as T;
     if (method === "PATCH") return undefined as T;
     if (method === "GET") return this.get<T>(path);
     throw new Error(`unexpected ${method} ${path}`);
@@ -204,13 +207,18 @@ function setup(maxRuns = 1) {
   const finishers = new Map<number, (r: Partial<RunRecord>) => void>();
   const failers = new Map<number, (e: Error) => void>();
   const lines: string[] = [];
+  const usage = new Map<number, (u: AgentUsage) => void>();
+  const clock = { now: new Date() };
   const daemon = new Daemon({
     store,
     projects: [hosts],
     maxRuns,
     treeEvery: 1000,
+    pauseAt: 0.9,
+    now: () => clock.now,
     log: (l) => lines.push(l),
-    runTicket: (t) => {
+    runTicket: (t, _hosts, onUsage) => {
+      usage.set(t.number, onUsage);
       started.push(t.number);
       // A real run takes ash:go off as it starts.
       const issue = gh.issues.get(t.number);
@@ -232,7 +240,7 @@ function setup(maxRuns = 1) {
     },
   });
   const settle = () => new Promise((r) => setTimeout(r, 0));
-  return { gh, store, daemon, started, finishers, failers, lines, settle };
+  return { gh, store, daemon, started, finishers, failers, lines, settle, usage, clock };
 }
 
 describe("control plane", () => {
@@ -340,6 +348,46 @@ describe("control plane", () => {
     expect(gh.labels(3)).toEqual(["ash:pr-open"]);
     expect(gh.labels(4)).toEqual(["ash:sandbox"]);
     expect(lines.some((l) => l.includes("removed stale ash:working"))).toBe(true);
+  });
+
+  it("holds new tickets near the weekly limit, and starts them once it resets", async () => {
+    const { gh, store, daemon, started, finishers, lines, settle, usage, clock } = setup(2);
+    const resetsAt = new Date(clock.now.getTime() + 3 * 86_400_000);
+    const spent = (used: number): AgentUsage => ({
+      costUsd: 1,
+      limits: [{ name: "seven_day", used, exhausted: false, resetsAt: resetsAt.toISOString() }],
+    });
+    gh.add(1, ["ash:go"]);
+    await daemon.poll();
+    usage.get(1)?.(spent(0.92));
+    gh.add(2, ["ash:go"]);
+    gh.add(3, ["ash:go"]);
+    await daemon.poll();
+    await daemon.poll();
+    // The running ticket carries on; the others wait, and say so.
+    expect(started).toEqual([1]);
+    expect(daemon.running).toBe(1);
+    expect(gh.labels(2)).toEqual(["ash:go", "ash:paused"]);
+    expect(lines.filter((l) => l.startsWith("Pausing new tickets until"))).toHaveLength(1);
+    finishers.get(1)?.({});
+    await settle();
+    // Taking ash:go off a waiting ticket still drops it from the queue.
+    gh.setLabels(3, ["ash:paused"]);
+    await daemon.poll();
+    expect(gh.labels(3)).toEqual([]);
+    expect(store.active().map((r) => r.ticket)).toEqual(["o/r#2"]);
+    clock.now = new Date(resetsAt.getTime() + 1000);
+    await daemon.poll();
+    expect(started).toEqual([1, 2]);
+    expect(gh.labels(2)).toEqual(["ash:working"]);
+    expect(lines).toContain("The usage limit has reset: starting tickets again");
+  });
+
+  it("clears ash:paused left from before a restart", async () => {
+    const { gh, daemon } = setup(1);
+    gh.add(1, ["ash:paused"]);
+    await daemon.poll();
+    expect(gh.labels(1)).toEqual([]);
   });
 
   it("stops starting work when draining, and lets running work finish", async () => {

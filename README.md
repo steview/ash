@@ -35,7 +35,7 @@ pnpm ash run owner/repo#30 --no-pr      # don't write to GitHub: print the plan,
 pnpm ash run owner/repo#30 --verbose    # show all check output live, not only the end when it fails
 pnpm ash serve --repo owner/repo        # the control plane: start tickets labelled ash:go
 pnpm ash run linear:ASH-12 --repo gitlab:group/app  # a Linear ticket, with its code on GitLab
-pnpm ash ledger                         # every run the control plane has recorded
+pnpm ash ledger                         # every run the control plane has recorded, and the usage limits
 ```
 
 Ash finds a GitHub token in `GITHUB_TOKEN`, then `GH_TOKEN`, then `gh auth token`.
@@ -130,6 +130,10 @@ Limits: routines are a research preview, and the fire API is experimental. A rou
 - **Records** every run in a ledger from real clocks and outcomes. `ash ledger` prints it.
 - **Tidies** labels that no longer match what is happening: a "working" label with no run, "PR open" when the pull request was closed, and Ash's labels on closed tickets. A ticket whose run failed loses `ash:go`, so it isn't retried in a loop.
 - **Redraws** an epic's dependency tree when one of its tickets finishes, and every few minutes. A ticket waiting on a blocker starts by itself once the blocker closes, if it has `ash:go`.
+
+**Usage guard.** On a Claude subscription, Claude Code reports how much of your weekly and 5-hour limits is spent, and `ash serve` keeps the latest reading after each agent. Once 90% of the weekly limit is spent, Ash stops starting tickets until it resets. `--pause-at 80` changes the threshold, and `--pause-at off` turns the guard off. If any limit runs out, including the 5-hour one, Ash waits for that to reset too, because a ticket started then would only fail. Running tickets carry on. Queued ones keep their place and are labelled `ash:paused`, and start by themselves after the reset. A ticket that fails because the limit ran out needs `ash:go` again, which queues it with the rest.
+
+`ash ledger` shows each run's cost at API prices (a subscription isn't charged it), how much of the week was spent when it ended, and when the limits reset. The guard knows only what Ash's own agents last reported: it doesn't see your other Claude use until the next one runs. A pause holds every project `ash serve` watches. Claude cloud sessions, API keys and other agents report no limits, and `ash run` ignores the guard.
 
 **Webhooks and a GitHub App.** With `--webhook-port 8080` and `ASH_WEBHOOK_SECRET` set, `ash serve` also listens for GitHub webhooks. A signed delivery about issues, comments, pull requests or reviews on a watched repository wakes the next poll at once. Repeats, other repositories and Ash's own events are ignored, and polling slows to every 5 minutes as a backstop. A webhook only makes Ash look sooner: what it does always comes from reading GitHub. With `ASH_GITHUB_APP_ID` and `ASH_GITHUB_APP_PRIVATE_KEY_FILE` set, Ash signs in as that GitHub App instead of with a personal token. It uses hour-long installation tokens, refreshed as they run out, for both the API and git, so its comments and pushes come from the App's bot. The App needs read and write access to Issues, Pull requests and Contents, and the Issues, Issue comment, Pull request, Pull request review and Pull request review comment events.
 
