@@ -57,7 +57,12 @@ import {
   type Config,
   type Role,
 } from "../project/config.js";
-import { chosenIdentity, commitIdentity, type Identity } from "../project/identity.js";
+import {
+  chosenIdentity,
+  commitIdentity,
+  creditsAgent,
+  type Identity,
+} from "../project/identity.js";
 import { loadServices, workerEnvFromServices, type Service } from "../project/services.js";
 import { run, type Exec, type ExecResult } from "../util/exec.js";
 import { KeyedMutex } from "../util/mutex.js";
@@ -78,6 +83,7 @@ import {
   type Review,
   type Stop,
 } from "./phase.js";
+import { CREDIT_FILTER, dropCredit } from "./credit.js";
 
 /** The role, "fix" for a fix round, or a cloud run's check-only step such as "check-only". */
 export type AgentRecordRole = Role | "fix" | `${string}-only`;
@@ -520,6 +526,8 @@ class TicketRun {
   private results: ResultsBranch | undefined;
   private workBranch = "";
   private steps = 0;
+  /** Where the branch was before the builder's latest turn, when its credit lines must go. */
+  private turnStart: string | undefined;
   /** For cloud runs: run the baseline check at the start of the next session. */
   private cloudBaseline = false;
   /** For cloud runs: what sessions reported for each check, by label and commit. */
@@ -1439,6 +1447,9 @@ class TicketRun {
       await this.cloudStep(label, prompt, role === "build" ? "builder" : "reader");
       return;
     }
+    if (role === "build" && !creditsAgent(this.config.commits, this.env)) {
+      this.turnStart = await this.git("rev-parse", "HEAD");
+    }
     const { settings, agent } = this.agent(role);
     const image = await this.imageFor(agent);
     const promptFile = `prompt-${label}.md`;
@@ -1527,6 +1538,7 @@ class TicketRun {
     const chosen = chosenIdentity(this.config.commits, this.env);
     if (chosen.name) inputs.commit_name = chosen.name;
     if (chosen.email) inputs.commit_email = chosen.email;
+    if (!creditsAgent(this.config.commits, this.env)) inputs.commit_filter = CREDIT_FILTER;
     if (builder) inputs.builder = "";
     if (kind !== "reader") inputs.run_checks = "";
     if (this.cloudBaseline) {
@@ -1716,11 +1728,17 @@ class TicketRun {
     return true;
   }
 
+  /** Settles the builder's turn: commits what it left, and takes out its credit lines if asked to. */
   private async commitLeftovers(): Promise<void> {
-    if (!(await this.git("status", "--porcelain"))) return;
-    await this.git("add", "--all");
-    await this.git("commit", "--message", "Add changes the agent left uncommitted");
-    this.log("Committed changes the agent left uncommitted");
+    if (await this.git("status", "--porcelain")) {
+      await this.git("add", "--all");
+      await this.git("commit", "--message", "Add changes the agent left uncommitted");
+      this.log("Committed changes the agent left uncommitted");
+    }
+    if (this.turnStart) {
+      await dropCredit(this.execFn, this.dirs.workspace, this.turnStart, this.record.base);
+      this.turnStart = undefined;
+    }
   }
 
   private async countCommits(): Promise<number> {

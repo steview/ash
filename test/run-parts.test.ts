@@ -66,9 +66,9 @@ describe("config", () => {
 
 describe("who commits are from", () => {
   it("takes a name and email, and refuses ones git can't use", () => {
-    expect(parseConfig("").commits).toEqual({});
+    expect(parseConfig("").commits).toEqual({ credit_agent: true });
     const commits = { name: "Ada O'Neil", email: "1+ada@users.noreply.github.com" };
-    expect(parseConfig(`commits: ${JSON.stringify(commits)}`).commits).toEqual(commits);
+    expect(parseConfig(`commits: ${JSON.stringify(commits)}`).commits).toMatchObject(commits);
     for (const bad of [{ name: "Ada <x>" }, { name: " " }, { name: "a\nb" }, { email: "ada" }]) {
       expect(() => parseConfig(`commits: ${JSON.stringify(bad)}`)).toThrow();
     }

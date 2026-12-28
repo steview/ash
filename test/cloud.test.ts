@@ -11,6 +11,7 @@ import {
   waitForStep,
 } from "../src/cloud/cloud.js";
 import { parseConfig } from "../src/project/config.js";
+import { CREDIT_FILTER } from "../src/run/credit.js";
 import { exec, run } from "../src/util/exec.js";
 
 const reply = (status: number, body: unknown, headers: Record<string, string> = {}): Response =>
@@ -134,6 +135,7 @@ describe("a cloud step, end to end with a local forge", () => {
       mutation_minutes: "1",
       commit_name: "Ada O'Neil",
       commit_email: "ada@example.com",
+      commit_filter: CREDIT_FILTER,
       builder: "",
       run_checks: "",
       baseline: "",
@@ -163,6 +165,14 @@ describe("a cloud step, end to end with a local forge", () => {
       "test -f DONE",
     );
     await writeFile(join(session, "DONE"), "yes\n");
+    await git(session, "add", "DONE");
+    await git(
+      session,
+      "commit",
+      "--quiet",
+      "--message",
+      "Make it pass\n\nCo-Authored-By: Bo <bo@example.com>\nCo-Authored-By: Claude <noreply@anthropic.com>\nClaude-Session: https://claude.ai/code/x",
+    );
     await writeFile(join(root, "ash", "out", "summary.md"), "Made DONE.");
     const finished = await exec("bash", [join(root, "ash", "finish.sh")], { cwd: session, env });
     expect(finished.code).toBe(0);
@@ -182,6 +192,9 @@ describe("a cloud step, end to end with a local forge", () => {
     await git(seed, "fetch", "--quiet", "origin", "claude/ash-work/r1");
     expect(await git(seed, "log", "-1", "--format=%an <%ae> %cn <%ce>", "FETCH_HEAD")).toBe(
       "Ada O'Neil <ada@example.com> Ada O'Neil <ada@example.com>",
+    );
+    expect(await git(seed, "log", "-1", "--format=%B", "FETCH_HEAD")).toBe(
+      "Make it pass\n\nCo-Authored-By: Bo <bo@example.com>",
     );
 
     await results.remove();

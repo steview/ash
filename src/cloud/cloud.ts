@@ -201,6 +201,14 @@ if [ -f "$ash/in/builder" ]; then
   if [ -n "$(git status --porcelain)" ]; then
     git add --all && git commit --quiet --message "Add changes the agent left uncommitted"
   fi
+  # Before the push and the checks, which record the commit they ran on.
+  if [ -f "$ash/in/commit_filter" ]; then
+    range=(HEAD "^origin/$work" "^$(cat "$ash/in/base")")
+    if [ "$(git rev-list --count "\${range[@]}")" != 0 ]; then
+      FILTER_BRANCH_SQUELCH_WARNING=1 git filter-branch --force \\
+        --msg-filter "$(cat "$ash/in/commit_filter")" -- "\${range[@]}" >/dev/null || exit 1
+    fi
+  fi
   git push --quiet --force origin "HEAD:refs/heads/$work"
 fi
 if [ -f "$ash/in/run_checks" ] && [ ! -f "$ash/out/stop.md" ]; then
