@@ -181,7 +181,7 @@ Work is organised as epics with sub-issues, linked by GitHub's "blocked by" rela
 
 ### The sandbox
 
-[`sandbox/pantry/scenario.yml`](sandbox/pantry/scenario.yml) describes an epic and its tickets for `steview/ash-sandbox`, a private rehearsal repository with a small Rust and Axum API. `ash sandbox reset` puts that repository back to its start: it closes pull requests and issues, resets `main` to the `baseline` tag, deletes every other branch, recreates the epic and tickets with their links, draws the tree, then checks the result.
+[`sandbox/pantry/scenario.yml`](sandbox/pantry/scenario.yml) describes an epic and its tickets for [`steview/ash-sandbox`](https://github.com/steview/ash-sandbox), a rehearsal repository with a small Rust and Axum API. `ash sandbox reset` puts that repository back to its start: it closes pull requests and issues, resets `main` to the `baseline` tag, deletes every other branch, recreates the epic and tickets with their links, draws the tree, then checks the result.
 
 It only runs on a repository with the `ash-sandbox` topic, and only with `--yes`. `--tickets-only` recreates the issues and leaves the code alone.
 
