@@ -13,6 +13,7 @@ import {
   type Vulnerability,
 } from "../src/security/scan.js";
 import { exec, run, type Exec } from "../src/util/exec.js";
+import { isWorker, parseRun, runLocally } from "./fake-container.js";
 import { fakeScanner } from "./fake-scanners.js";
 
 const vulnerability = (over: Partial<Vulnerability> = {}): Vulnerability => ({
@@ -244,14 +245,9 @@ describe("the security gate in a run", () => {
       const ok = { code: 0, stdout: "", stderr: "", timedOut: false };
       const scan = await fakeScanner(args);
       if (scan) return extra.broken ? { ...ok, code: 1, stderr: "no space left" } : scan;
-      const name = args[args.indexOf("--name") + 1] ?? "";
-      if (args[0] !== "run" || !args.at(-1)?.includes("ASH_PROMPT")) return ok;
-      const box = join(dir, "home", "runs", "o-r-5");
-      const command = (args.at(-1) ?? "")
-        .replaceAll("/ash/in", join(box, "in"))
-        .replaceAll("/ash/out", join(box, "out"))
-        .replaceAll("/workspace", join(box, "workspace"));
-      return exec("sh", ["-c", `ROLE=${name.split("-worker-")[1] ?? ""}; ${command}`]);
+      const r = parseRun(args);
+      if (!r || !isWorker(r)) return ok;
+      return runLocally(r, opts, { ROLE: r.name.split("-worker-")[1] ?? "" });
     };
     const comment = (body: string): Comment => ({
       id: body,
