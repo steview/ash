@@ -178,7 +178,7 @@ roles:
   correctness_review: { provider: claude-code, model: opus }
 ```
 
-**OpenCode (not yet proven on a whole ticket).** Ash installs [OpenCode](https://opencode.ai) 2 and runs it against OpenCode's own gateway, so a model is always named `opencode/<model>`. The gateway has free models that need no account; `OPENCODE_API_KEY`, a key from its Console, opens the paid ones. Ash insists on a named model, because some of the free ones keep or train on the code they are sent. [OpenCode's list](https://opencode.ai/docs/zen) says which, and `ash doctor` warns about them. Ash also turns off OpenCode's helper agents, which could pick a different model. On 27 December 2026, `deepseek-v4.1-flash-free` and `hy4-flash-free` were the ones stated to keep nothing. Free models come and go, and share a usage limit OpenCode doesn't publish. If OpenCode stops on that limit, the run fails and says so on the ticket; add `ash:go` to try again later.
+**OpenCode.** Ash installs [OpenCode](https://opencode.ai) 2 and runs it against OpenCode's own gateway, where a model is named `opencode/<model>`, or against [your own model server](#your-own-model-server). It has taken one small ticket from start to draft pull request on a local model, but hasn't yet done a whole ticket on the gateway. The gateway has free models that need no account; `OPENCODE_API_KEY`, a key from its Console, opens the paid ones. Ash insists on a named model, because some of the free ones keep or train on the code they are sent. [OpenCode's list](https://opencode.ai/docs/zen) says which, and `ash doctor` warns about them. Ash also turns off OpenCode's helper agents, which could pick a different model. On 27 December 2026, `deepseek-v4.1-flash-free` and `hy4-flash-free` were the ones stated to keep nothing. Free models come and go, and share a usage limit OpenCode doesn't publish. If OpenCode stops on that limit, the run fails and says so on the ticket; add `ash:go` to try again later.
 
 #### Your own model server
 
@@ -198,7 +198,7 @@ agent:
 - **Set a large context on the server too, and give `context` the same number.** Ollama's default can be as little as 4,096 tokens, less than OpenCode's own instructions, and it drops what doesn't fit without saying so. Start it with `OLLAMA_CONTEXT_LENGTH=65536`, memory allowing.
 - **The model must support tool calls**, or it can't read or change files.
 - **A server that wants a key** gets the one in `ASH_ENDPOINT_API_KEY`. Never put a key in the address.
-- **Local models are slower and weaker than hosted ones.** If runs time out, raise `timeouts.agent_minutes`. Ash's checks and reviews are the same whichever model does the work, but a small model's approval is worth less, so consider keeping a stronger one for the reviewers.
+- **Local models are slower and weaker than hosted ones.** If runs time out, raise `timeouts.agent_minutes`. Ash's checks and reviews are the same whichever model does the work, but small models struggle with the reviewer's job, so consider a stronger one there. In a trial with a 4-billion-parameter model (`qwen3:4b`), it built a one-function ticket and fixed its own failing test, but never wrote its reviews where Ash asked, so Ash opened a draft for a person.
 
 `endpoint` also works under a role, and `ash doctor` checks that the server answers and offers the model.
 
