@@ -84,6 +84,19 @@ import {
   type Stop,
 } from "./phase.js";
 import { CREDIT_FILTER, dropCredit } from "./credit.js";
+import {
+  needsFix,
+  possibleSecrets,
+  securityDetails,
+  securityFindings,
+  securityMet,
+  securityProblem,
+  securityRows,
+  securitySummary,
+  whyHeld,
+  worthCombining,
+} from "../security/report.js";
+import { DEPENDENCIES_HOST, SecurityScanner, type SecurityResult } from "../security/scan.js";
 
 /** The role, "fix" for a fix round, or a cloud run's check-only step such as "check-only". */
 export type AgentRecordRole = Role | "fix" | `${string}-only`;
@@ -144,6 +157,8 @@ export interface Gate {
   unverified?: string;
   /** The builder committed after the last check and reviews, then stopped. */
   stale?: true;
+  /** What the scans for secrets and vulnerable dependencies found, once they have run. */
+  security?: SecurityResult;
 }
 
 export interface AgentRunRecord {
@@ -537,6 +552,9 @@ class TicketRun {
   /** The project has rules from people's reviews, given to agents as `/ash/in/rules.md`. */
   private hasRules = false;
   private extraCa: string | undefined;
+  private scanner: SecurityScanner | undefined;
+  /** The commit the latest security scan looked at. */
+  private scanned = "";
   /** The end of the last mutation testing output, kept for rounds that skip it. */
   private mutationTail = "";
   /** Whether mutation testing hit its time limit in any round. */
@@ -608,7 +626,9 @@ class TicketRun {
       for (const d of [workspace, this.dirs.home, output]) {
         await run(this.execFn, "chown", ["-R", `${user.uid}:${user.gid}`, d]);
       }
-      await run(this.execFn, "git", ["config", "--global", "--add", "safe.directory", workspace]);
+      // The second is what a fetch from the workspace asks about.
+      for (const d of [workspace, join(workspace, ".git")])
+        await run(this.execFn, "git", ["config", "--global", "--add", "safe.directory", d]);
     }
 
     if (this.cloud) {
@@ -648,6 +668,8 @@ class TicketRun {
     // Learning only reads, so it needs no database or other service.
     this.services =
       this.record.phase === "learn" ? [] : await loadServices(workspace, this.config.services);
+    const changesCode = this.record.phase === "build" || this.record.phase === "respond";
+    if (changesCode) await this.securityScanner().prepare();
     const image = await this.imageFor(this.agent("build").agent);
     for (const path of this.config.caches) {
       await this.docker.prepareVolume(
@@ -703,7 +725,8 @@ class TicketRun {
   private async startEgress(): Promise<void> {
     const name = names.egress(this.ticket);
     const agentHosts = ROLES.flatMap((r) => this.agent(r).agent.hosts);
-    const allow = allowList(agentHosts, this.config.egress.allow);
+    const scanHosts = this.config.security.dependencies ? [DEPENDENCIES_HOST] : [];
+    const allow = allowList([...agentHosts, ...scanHosts], this.config.egress.allow);
     const upstream = upstreamProxy(this.env);
     if (upstream.skipped)
       this.log(`Egress: not chaining to ${upstream.skipped}, which only this machine can reach`);
@@ -867,6 +890,8 @@ class TicketRun {
     let mutationTail: string;
     let checkTail: string;
     for (;;) {
+      // First, because it can combine commits, and the check's result belongs to one commit.
+      const security = await this.security();
       this.log(`Running the check: ${this.config.check}`);
       const check = await this.runCheck(
         "check",
@@ -887,10 +912,11 @@ class TicketRun {
       reviews = [];
       mutationTail = await this.mutation(ok);
       if (checkSettled) {
-        reviews = await this.review(plan !== undefined, mutationTail);
+        reviews = await this.review(plan !== undefined, mutationTail, possibleSecrets(security));
       }
       const approved = checkSettled && reviews.every((r) => r.verdict === "approve");
-      if (approved || this.record.fixRounds >= this.config.review.max_fix_rounds) break;
+      if (approved && !needsFix(security)) break;
+      if (this.record.fixRounds >= this.config.review.max_fix_rounds) break;
 
       this.record.fixRounds += 1;
       this.log(
@@ -898,7 +924,9 @@ class TicketRun {
       );
       await this.writeInput(
         "findings.md",
-        findings(this.config.check, checkSettled, checkTail, reviews),
+        [securityFindings(security), findings(this.config.check, checkSettled, checkTail, reviews)]
+          .filter(Boolean)
+          .join("\n"),
       );
       await rm(join(this.dirs.output, "stop.md"), { force: true });
       const reviewed = await this.git("rev-parse", "HEAD");
@@ -917,6 +945,7 @@ class TicketRun {
         if ((await this.git("rev-parse", "HEAD")) !== reviewed) {
           this.record.gate.check = null;
           this.record.gate.stale = true;
+          await this.security();
         }
         break;
       }
@@ -927,6 +956,104 @@ class TicketRun {
       evidence: r.evidence !== false,
     }));
     return { reviews, checkTail, mutationTail, ...(stop ? { stop } : {}) };
+  }
+
+  private securityScanner(): SecurityScanner {
+    this.scanner ??= new SecurityScanner(this.execFn, this.docker, {
+      dir: join(this.dirs.workspace, "..", "scan"),
+      logs: this.dirs.logs,
+      ...this.config.security,
+      name: names.worker(this.ticket),
+      ...(this.cloud ? {} : { network: this.network }),
+      ...(this.cloud || this.config.egress.mode === "off" ? {} : { env: proxyEnv([]) }),
+      ...(this.extraCa ? { extraCa: this.extraCa } : {}),
+    });
+    return this.scanner;
+  }
+
+  /**
+   * Scans the branch as it stands for secrets and vulnerable dependencies. If
+   * only earlier commits hold a secret, combines them so that it's gone.
+   */
+  private async security(): Promise<SecurityResult> {
+    const head = await this.git("rev-parse", "HEAD");
+    const before = this.record.gate.security;
+    if (before && this.scanned === head) return before;
+    let result = await this.scanSecurity(head);
+    let combined = before?.combined;
+    if (worthCombining(result)) {
+      combined = (combined ?? 0) + (await this.combineCommits());
+      result = await this.scanSecurity(await this.git("rev-parse", "HEAD"));
+    }
+    if (combined) result.combined = combined;
+    this.scanned = await this.git("rev-parse", "HEAD");
+    this.record.gate.security = result;
+    this.log(securitySummary(result));
+    return result;
+  }
+
+  private async scanSecurity(head: string): Promise<SecurityResult> {
+    const { secrets, dependencies } = this.config.security;
+    if (this.cloud && (secrets || dependencies)) {
+      // Cloud runs are for machines without a container runtime, so scanning is a bonus there.
+      const reason = "it needs Docker on the machine that runs Ash";
+      if (!(await this.docker.available())) {
+        return {
+          secrets: { status: secrets ? "failed" : "off", reason, now: [], past: [], published: [] },
+          dependencies: {
+            status: dependencies ? "failed" : "off",
+            reason,
+            added: [],
+            minor: [],
+            existing: 0,
+          },
+          optional: true,
+        };
+      }
+    }
+    if (secrets || dependencies) this.log("Scanning the change for secrets and vulnerabilities");
+    return this.securityScanner().scan({
+      workspace: this.dirs.workspace,
+      base: this.record.base,
+      head,
+      ...(this.pull ? { published: this.pull.head.sha } : {}),
+    });
+  }
+
+  /** Makes one commit of those not pushed yet, with the same files. Returns how many there were. */
+  private async combineCommits(): Promise<number> {
+    const { base } = this.record;
+    const from = this.pull?.head.sha ?? base;
+    const n = Number(await this.git("rev-list", "--count", "HEAD", `^${from}`, `^${base}`));
+    const hasBase = await this.execFn("git", [
+      "-C",
+      this.dirs.workspace,
+      "merge-base",
+      "--is-ancestor",
+      base,
+      from,
+    ]);
+    const commit = await this.git(
+      "commit-tree",
+      "HEAD^{tree}",
+      "-p",
+      from,
+      ...(hasBase.code === 0 ? [] : ["-p", base]),
+      "-m",
+      `(${this.tracker.ticketName(this.ticket.number)}) ${this.issue.title}`,
+    );
+    await this.git("reset", "--quiet", "--soft", commit);
+    this.record.commits = await this.countCommits();
+    this.log(`Combined ${String(n)} commits into one: an earlier one held a possible secret`);
+    return n;
+  }
+
+  /** Stops for a person, without pushing, if the branch may hold a secret. */
+  private async heldBack(stop: Stop | undefined): Promise<boolean> {
+    const why = whyHeld(this.record.gate.security);
+    if (!why) return false;
+    await this.stopFor(stop ? withWork(stop, why) : { kind: "Gate", text: why }, "build");
+    return true;
   }
 
   /**
@@ -1050,6 +1177,7 @@ class TicketRun {
       if (gate.stop) await this.stopFor(gate.stop, "build");
       return;
     }
+    if (await this.heldBack(gate.stop)) return;
     await this.git(
       "push",
       `--force-with-lease=refs/heads/${this.record.branch}:${pull.head.sha}`,
@@ -1075,8 +1203,7 @@ class TicketRun {
         ],
       }),
     );
-    const approved =
-      this.record.gate.check === true && gate.reviews.every((r) => r.verdict === "approve");
+    const approved = gateMet(this.record, gate.reviews);
     this.record.outcome = "pr-updated";
     if (this.record.gate.unverified) {
       await this.forge.labelPull(pull.number, [LABELS.unverified]);
@@ -1225,8 +1352,7 @@ class TicketRun {
   /** Pushes the branch and opens the pull request: a draft if the gate wasn't met. */
   private async publish(plan: Comment | undefined, gate: GateResult): Promise<void> {
     const { reviews, checkTail, mutationTail, stop } = gate;
-    const approved =
-      this.record.gate.check === true && reviews.every((r) => r.verdict === "approve");
+    const approved = gateMet(this.record, reviews);
     if (!this.opts.publish) {
       this.record.outcome = "tried";
       this.log(
@@ -1236,6 +1362,7 @@ class TicketRun {
       if (stop) await this.stopFor(stop, "build");
       return;
     }
+    if (await this.heldBack(stop)) return;
     await this.git("push", "--force", "origin", `HEAD:refs/heads/${this.record.branch}`);
     const summary = (await this.readOutput("summary.md")).trim();
     const pr = await this.forge.createPull({
@@ -1281,10 +1408,12 @@ class TicketRun {
       ? `Ash couldn't verify the change, because ${this.record.gate.unverified}`
       : !this.record.gate.check
         ? `\`${this.config.check}\` still fails`
-        : `reviewers still ask for changes: ${reviews
-            .filter((r) => r.verdict !== "approve")
-            .map((r) => roleName(r.role))
-            .join(", ")}`;
+        : reviews.every((r) => r.verdict === "approve") && this.record.gate.security
+          ? securityProblem(this.record.gate.security)
+          : `reviewers still ask for changes: ${reviews
+              .filter((r) => r.verdict !== "approve")
+              .map((r) => roleName(r.role))
+              .join(", ")}`;
     await this.stopFor(
       {
         kind: "Gate",
@@ -1296,9 +1425,10 @@ class TicketRun {
   }
 
   /** Runs both reviewers in turn and reads their verdicts. */
-  private async review(hasPlan: boolean, mutationTail: string): Promise<Review[]> {
+  private async review(hasPlan: boolean, mutationTail: string, secrets: string): Promise<Review[]> {
     const head = await this.git("rev-parse", "HEAD");
     if (mutationTail) await this.writeInput("mutation.md", mutationTail);
+    if (secrets) await this.writeInput("secrets.md", secrets);
     const values = {
       branch: this.record.branch,
       base: `${this.config.base} (${this.record.base.slice(0, 7)})`,
@@ -1306,6 +1436,9 @@ class TicketRun {
       plan_note: hasPlan ? " The plan a person approved is in `/ash/in/plan.md`." : "",
       mutation_note: mutationTail
         ? "Mutation testing ran on the changed code; its output is in `/ash/in/mutation.md`. Mutants that survived usually mean a missing test: treat them as findings."
+        : "",
+      secrets_note: secrets
+        ? "Ash's scan found values in this change that might be secrets; `/ash/in/secrets.md` says where. Look at each one. A made-up value, or a default that only a local or test service uses, is fine. A real credential is a finding: say where it is, but never copy its value."
         : "",
       rules_note: this.hasRules
         ? "The project has rules, in `/ash/in/rules.md`, which come from what people corrected in earlier reviews. Check the change against every one that applies to it. A broken rule is a finding, unless the ticket asks for what broke it."
@@ -1781,6 +1914,12 @@ class TicketRun {
   }
 }
 
+/** Whether a finished branch passes everything Ash asks of it. */
+const gateMet = (r: RunRecord, reviews: readonly Review[]): boolean =>
+  r.gate.check === true &&
+  reviews.every((x) => x.verdict === "approve") &&
+  securityMet(r.gate.security);
+
 /** What the gate found, and why the builder stopped if it did so in a fix round. */
 interface GateResult {
   reviews: Review[];
@@ -2075,7 +2214,7 @@ export function prBody(p: {
   pushes?: readonly Push[];
 }): string {
   const r = p.record;
-  const approved = r.gate.check === true && p.reviews.every((x) => x.verdict === "approve");
+  const approved = gateMet(r, p.reviews);
   const fence = (text: string): string => `\`\`\`\n${text}\n\`\`\``;
   const lines = [
     p.closingLine ?? `Closes #${String(p.ticket.number)}`,
@@ -2102,11 +2241,14 @@ export function prBody(p: {
     `| \`${p.check}\` on the base | ${yesNo(r.gate.baseline)} |`,
     `| \`${p.check}\` on this branch | ${yesNo(r.gate.check)} |`,
     `| Mutation testing on the changed code | ${MUTATION_WORDS[r.gate.mutation]} |`,
+    ...(r.gate.security ? securityRows(r.gate.security) : []),
     ...p.reviews.map((x) => `| ${roleName(x.role)} | ${verdictCell(x)} |`),
     `| Fix rounds | ${String(r.fixRounds)} |`,
     ...(r.egress ? [`| Network | ${egressCell(r.egress)} |`] : []),
     "",
   ];
+  const scans = r.gate.security ? securityDetails(r.gate.security) : "";
+  if (scans) lines.push(details("What the security scans found", scans), "");
   if (r.gate.check === false)
     lines.push(details("Check output (last lines)", fence(p.checkTail)), "");
   if (p.mutationTail) {

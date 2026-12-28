@@ -109,6 +109,21 @@ export class Docker {
     return r.code === 0;
   }
 
+  /** Fetches an image, unless it is here already. */
+  async pull(image: string): Promise<void> {
+    if (!(await this.imageExists(image))) await this.docker(["pull", "--quiet", image]);
+  }
+
+  /** Whether the runtime is installed and running. */
+  async available(): Promise<boolean> {
+    const r = await this.execFn(this.bin, [
+      "version",
+      "--format",
+      this.runtime.versionFormat,
+    ]).catch(() => undefined);
+    return r?.code === 0;
+  }
+
   /** Builds an image from a Containerfile on disk, with the given folder as context. */
   async buildFile(tag: string, file: string, context: string, opts?: ExecOptions): Promise<void> {
     await this.docker(["build", "--tag", tag, "--file", file, context], opts);

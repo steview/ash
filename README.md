@@ -10,16 +10,17 @@ Ash is inspired by [Bishop](https://github.com/andypike/bishop), Andy Pike's tic
 
 Each part below can be swapped on its own, and each has a working default.
 
-| Part                 | What it is                                                                                                                                                                             | Options today                                                                                            |
-| -------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------- |
-| **Tracker**          | Where tickets live. Ash reads a ticket, posts its plan and questions as comments, and shows progress with `ash:` labels.                                                               | GitHub Issues (default), GitLab issues, Linear                                                           |
-| **Code host**        | Where the repository lives. Ash pushes a branch there and opens the pull request.                                                                                                      | GitHub (default), GitLab                                                                                 |
-| **Coding agent**     | The AI tool that does the work. Each role can use a different one: planner, builder, the two reviewers, the fixer and the learner.                                                     | Claude Code (default), OpenCode                                                                          |
-| **Sandbox**          | Where agents run. Each worker is isolated, with only the ticket's checkout, its services (such as a database) and a filtered network.                                                  | Docker (default, which includes OrbStack, Docker Desktop and Colima), Podman, Claude Code cloud sessions |
-| **Egress proxy**     | The worker's only way out to the internet. It allows the agent's own hosts, package registries and anything you list, and logs the rest.                                               | `enforce` (default), `log`, `off`                                                                        |
-| **Check**            | The project's own definition of done: `.ash/check` runs its tests, linters and so on, and an optional `.ash/mutate` runs mutation testing on the changed code. Both run before review. | Any scripts your stack needs                                                                             |
-| **Control plane**    | `ash serve`. It watches for tickets labelled `ash:go`, runs them in parallel, and records each run in a ledger.                                                                        | Any machine, a server with GitHub App webhooks, or the `ghcr.io/steview/ash` image                       |
-| **Project settings** | `.ash/config.yml` in the project's repository, created by `ash init` and checked by `ash doctor`.                                                                                      | One file per project                                                                                     |
+| Part                 | What it is                                                                                                                                                                             | Options today                                                                                                                          |
+| -------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------- |
+| **Tracker**          | Where tickets live. Ash reads a ticket, posts its plan and questions as comments, and shows progress with `ash:` labels.                                                               | GitHub Issues (default), GitLab issues, Linear                                                                                         |
+| **Code host**        | Where the repository lives. Ash pushes a branch there and opens the pull request.                                                                                                      | GitHub (default), GitLab                                                                                                               |
+| **Coding agent**     | The AI tool that does the work. Each role can use a different one: planner, builder, the two reviewers, the fixer and the learner.                                                     | Claude Code (default), OpenCode                                                                                                        |
+| **Sandbox**          | Where agents run. Each worker is isolated, with only the ticket's checkout, its services (such as a database) and a filtered network.                                                  | Docker (default, which includes OrbStack, Docker Desktop and Colima), Podman, Claude Code cloud sessions                               |
+| **Egress proxy**     | The worker's only way out to the internet. It allows the agent's own hosts, package registries and anything you list, and logs the rest.                                               | `enforce` (default), `log`, `off`                                                                                                      |
+| **Check**            | The project's own definition of done: `.ash/check` runs its tests, linters and so on, and an optional `.ash/mutate` runs mutation testing on the changed code. Both run before review. | Any scripts your stack needs                                                                                                           |
+| **Security gate**    | Scans each change for secrets and for known vulnerabilities in the dependencies it adds, before anything is pushed.                                                                    | [Betterleaks](https://github.com/betterleaks/betterleaks) and [OSV-Scanner](https://google.github.io/osv-scanner/), each on by default |
+| **Control plane**    | `ash serve`. It watches for tickets labelled `ash:go`, runs them in parallel, and records each run in a ledger.                                                                        | Any machine, a server with GitHub App webhooks, or the `ghcr.io/steview/ash` image                                                     |
+| **Project settings** | `.ash/config.yml` in the project's repository, created by `ash init` and checked by `ash doctor`.                                                                                      | One file per project                                                                                                                   |
 
 ## Commands
 
@@ -66,9 +67,9 @@ Git signs in to GitLab with the token through an extra header in its environment
 1. **Plan.** A ticket with no plan gets one. The planner investigates without changing anything and writes a plan with a short **Digest** for people first, then the full **Detail** for the builder. Ash posts it on the ticket and labels it `ash:plan-review`.
 2. **Approve.** A person reads the digest, replies with any changes, and adds `ash:go`. Small, fully specified tickets can be labelled `ash:no-plan` to skip planning.
 3. **Build.** Ash runs the project's check on the base first, so a failure that was already there is known. The builder works test first in small commits, following the plan and any replies.
-4. **Gate.** Ash runs the check on the branch, then mutation testing on the changed code if the project has `.ash/mutate` (it gets `ASH_BASE`, has a time limit, and reports rather than fails).
+4. **Gate.** Ash scans the change for secrets and unsafe dependencies (see [Security gate](#security-gate)). It runs the check on the branch, then mutation testing on the changed code if the project has `.ash/mutate` (it gets `ASH_BASE`, has a time limit, and reports rather than fails).
 5. **Review.** Two reviewers read the change: one for code quality, one for whether it does what the ticket asks. Each gives a verdict and an **Evidence** section that names the code and the test behind each behaviour and acceptance criterion. An approval with no evidence is sent back once; if it still has none, the pull request says so, so a person checks that part. On Claude Code, reviewers use the `opus` model unless `roles.code_review` or `roles.correctness_review` names another. Anything a reviewer changes is thrown away.
-6. **Fix.** If the check fails or a reviewer asks for changes, the builder carries on in the same session and fixes it, up to `review.max_fix_rounds` times (default 2).
+6. **Fix.** If the check fails, the security gate finds something or a reviewer asks for changes, the builder carries on in the same session and fixes it, up to `review.max_fix_rounds` times (default 2).
 7. **Pull request.** Ash pushes the branch and opens a pull request with the summary, the plan, the gate results and both reviews, and labels the ticket `ash:pr-open`. If the gate still isn't met, the pull request is a draft and the ticket is labelled `ash:needs-human`. If the check can't tell anything about the change, because its command can't start or the base already fails it, Ash doesn't spend fix rounds on it: the reviewers still read the code, and the pull request is a draft titled `[unverified]` and labelled `ash:unverified`.
 
 8. **After the pull request opens.** Comment on the pull request as you would for a person: general comments, a review, or comments on lines. Then add `ash:go` to the ticket. Ash merges the base into the branch, the builder works through the comments since Ash's last reply, and the change goes through the gate again. Ash pushes the new commits to the same branch, updates the description and replies on the pull request, taking each comment in turn. If the pull request has merge conflicts, `ash serve` does the same by itself, once for each head commit, so a failed attempt isn't repeated until the branch moves.
@@ -100,6 +101,32 @@ Coding agents may also credit themselves in commit messages, with a co-author li
 **Network.** Workers run on a private network with no route out. The only way out is Ash's egress proxy, a small container running [`egress/proxy.js`](egress/proxy.js), which lets through only the allowed hosts. Those are the agent's own (for Claude Code, `api.anthropic.com`, `platform.claude.com` and `claude.ai`; for OpenCode, `opencode.ai` and `models.opencode.ai`), the common package registries and GitHub's download hosts, and anything in `egress.allow` in `.ash/config.yml` (`*.example.com` matches subdomains). Services are reached directly. `egress.mode` is `enforce` by default. Set it to `log` to let everything through but list unlisted hosts, or to `off` to give workers the open network. Every decision is in the run folder's `logs/egress.log`, and the pull request's gate table says what was blocked.
 
 Claude Code signs in with `CLAUDE_CODE_OAUTH_TOKEN` (from `claude setup-token`, for your own subscription) or `ANTHROPIC_API_KEY`. Credentials are passed to the container by name, never on a command line. On networks whose proxy inspects TLS, set `ASH_EXTRA_CA_CERT` to the proxy's certificate file.
+
+### Security gate
+
+Before Ash pushes a branch, it scans the change on the machine that runs it. Each scanner runs in its own container, on a copy of the commits, and the results go in the pull request's gate table.
+
+**Secrets.** [Betterleaks](https://github.com/betterleaks/betterleaks) reads every commit the change adds, commit messages included, with no network access.
+
+- **A sure match**, such as a provider's token or a private key, goes back to the builder to take out. Ash then combines the commits into one, so the secret isn't left in the history. If it's still there after the last fix round, **Ash doesn't push the branch**, and says on the ticket which file and line to look at. It never repeats the value.
+- **A possible match**, such as a password in a local database's settings, goes to the code reviewer to judge, and is listed in the pull request for you to check. It doesn't stop the push.
+- **A secret that's already on the pull request's branch** can't be taken back. Ash still pushes the fix, but the gate isn't met, and the pull request says to replace the secret.
+- If the scan can't run, Ash doesn't push.
+
+**Dependencies.** [OSV-Scanner](https://google.github.io/osv-scanner/) reads the lockfiles and manifests of most stacks, and looks each package up in the [OSV](https://osv.dev) database. Ash compares the branch with its base, so only vulnerabilities the change adds count. The builder is asked to fix those scored high or above, those with no score, and known malware. Lesser ones are listed. If any that must be fixed is left, the pull request is a draft. Package names and versions, private ones included, are sent to `api.osv.dev`; code isn't.
+
+Both are on for every project. To change that, in `.ash/config.yml`:
+
+```yaml
+security:
+  secrets: true
+  dependencies: true
+  severity: high # or low, medium, critical
+```
+
+To settle a false alarm or accept a risk, use the scanners' own files at the root of the base branch: `.betterleaksignore` (a fingerprint per line, from the run folder's `run.json`), `.betterleaks.toml` and `osv-scanner.toml`. Ash reads them only from the base, and ignores "allow" comments in the code, so a change can't excuse itself.
+
+Limits: a Maven or Gradle project without a lockfile has only its direct dependencies checked. With `sandbox: claude-cloud`, sessions push their work to a temporary branch before Ash can scan it, and Ash scans only if the machine running it has Docker; otherwise the pull request says the scans didn't run.
 
 ### Learning from reviews
 

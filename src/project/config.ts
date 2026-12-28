@@ -2,6 +2,7 @@ import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { parse } from "yaml";
 import { z } from "zod";
+import type { Severity } from "../security/scan.js";
 import { COMMIT_EMAIL, COMMIT_NAME } from "./identity.js";
 
 /** The version of each coding agent Ash installs unless a project names another. */
@@ -95,6 +96,22 @@ export const ConfigSchema = z
      * with ASH_BASE set to the base commit. Runs only if the file exists.
      */
     mutation: z.string().min(1).default(".ash/mutate"),
+    /**
+     * What Ash scans a finished branch for before it leaves this machine.
+     * Settle false alarms in the scanners' own files on the base branch:
+     * `.betterleaksignore`, `.betterleaks.toml` and `osv-scanner.toml`.
+     */
+    security: z
+      .object({
+        /** Look for secrets in every commit, and never push a branch that holds one. */
+        secrets: z.boolean().default(true),
+        /** Look for known vulnerabilities in the dependencies the branch adds. */
+        dependencies: z.boolean().default(true),
+        /** The least serious added vulnerability that must be fixed. The rest are only listed. */
+        severity: z.enum(["low", "medium", "high", "critical"]).default("high"),
+      })
+      .strict()
+      .default({ secrets: true, dependencies: true, severity: "high" satisfies Severity }),
     /**
      * Where to tell people when a run ends, besides GitHub. Each target names
      * the environment variable that holds its URL, because webhook URLs are secrets.
