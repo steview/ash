@@ -279,10 +279,9 @@ describe("Linear", () => {
 
 describe("branch names", () => {
   it("names a Linear ticket's branch and run as Linear links them", async () => {
-    const { branchName, runId } = await import("../src/naming.js");
+    const { runId } = await import("../src/naming.js");
     const { isTicketBranch } = await import("../src/hosts/types.js");
     const t = { owner: "steview", repo: "ash-sandbox", number: 12, key: "ash-12" };
-    expect(branchName(t, "Add serving sizes")).toBe("ash/ash-12-add-serving-sizes");
     expect(runId(t)).toBe("steview-ash-sandbox-ash-12");
     expect(isTicketBranch("ash/ash-12-add-serving-sizes", "ash-12")).toBe(true);
     expect(isTicketBranch("ash/12-add-serving-sizes", "ash-12")).toBe(false);

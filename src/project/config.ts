@@ -3,6 +3,14 @@ import { join } from "node:path";
 import { parse } from "yaml";
 import { z } from "zod";
 import type { Severity } from "../security/scan.js";
+import {
+  bodyProblem,
+  branchProblem,
+  DEFAULT_BODY,
+  DEFAULT_BRANCH,
+  DEFAULT_TITLE,
+  titleProblem,
+} from "./conventions.js";
 import { COMMIT_EMAIL, COMMIT_NAME } from "./identity.js";
 
 /** The version of each coding agent Ash installs unless a project names another. */
@@ -62,6 +70,34 @@ const RoleSchema = z
   })
   .strict();
 
+/** A template that `problem` finds nothing wrong with. */
+const template = (problem: (text: string) => string | undefined) =>
+  z.string().superRefine((text, ctx) => {
+    const message = problem(text);
+    if (message) ctx.addIssue({ code: "custom", message });
+  });
+
+/** How branches and pull requests are named and described. See docs/pull-requests.md. */
+const PullsSchema = z
+  .object({
+    /** A branch's name, from {key}, {ticket}, {slug} and {type}. */
+    branch: template(branchProblem).default(DEFAULT_BRANCH),
+    /** A pull request's title, from {ticket}, {key}, {title} and {type}. */
+    title: template(titleProblem).default(DEFAULT_TITLE),
+    /** Its description, from {closes}, {ticket}, {url}, {summary}, {screenshots} and {report}. */
+    body: template(bodyProblem).default(DEFAULT_BODY),
+    /**
+     * The project's own pull request template, for the builder to fill in as its
+     * summary. Unset means the file GitHub or GitLab would use; false means none.
+     */
+    template: z.union([z.literal(false), z.string().min(1)]).optional(),
+    /** What {type} says for a ticket with a label. `default` is for tickets with none of them. */
+    types: z
+      .record(z.string(), z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_-]*$/, "isn't one plain word"))
+      .default({}),
+  })
+  .strict();
+
 export const ROLES = ["plan", "build", "code_review", "correctness_review", "learn"] as const;
 export type Role = (typeof ROLES)[number];
 
@@ -85,6 +121,12 @@ export const ConfigSchema = z
       })
       .strict()
       .default({ credit_agent: true }),
+    pulls: PullsSchema.default({
+      branch: DEFAULT_BRANCH,
+      title: DEFAULT_TITLE,
+      body: DEFAULT_BODY,
+      types: {},
+    }),
     /** The coding agent for every role, unless a role says otherwise. */
     agent: AgentSchema.default({ provider: "claude-code", version: AGENT_VERSIONS["claude-code"] }),
     /** Per-role agent and model: plan, build, code_review, correctness_review, learn. */

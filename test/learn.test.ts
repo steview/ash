@@ -12,7 +12,6 @@ import {
   pushesMarker,
   rulesChange,
   rulesPullBody,
-  ticketOfBranch,
 } from "../src/learn/rules.js";
 import type { TicketHistory } from "../src/hosts/trust.js";
 import { MARKERS, parseReview } from "../src/run/phase.js";
@@ -29,17 +28,6 @@ const comment = (body: string, login = "steven", created_at = "2026-12-28T10:00:
   user: { login },
 });
 const silence: Conversation = { comments: [], reviews: [], lineComments: [] };
-
-describe("which pull requests are Ash's", () => {
-  it("reads the ticket from the branch, whatever the tracker", () => {
-    expect(ticketOfBranch("ash/12-add-serving-sizes")).toBe(12);
-    expect(ticketOfBranch("ash/12")).toBe(12);
-    expect(ticketOfBranch("ash/12-3-new-things")).toBe(12);
-    expect(ticketOfBranch("ash/team-7-3-new-things")).toBe(7);
-    expect(ticketOfBranch("ash/rules")).toBeUndefined();
-    expect(ticketOfBranch("feature/12-x")).toBeUndefined();
-  });
-});
 
 describe("what people pushed themselves", () => {
   const [a, b, c, d] = ["aaaaaaa", "bbbbbbb", "ccccccc", "ddddddd"];

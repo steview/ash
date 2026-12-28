@@ -1,8 +1,8 @@
 import { refreshEpicTree } from "../hosts/epic.js";
 import { LABELS } from "../hosts/labels.js";
-import { isTicketBranch, type Hosts, type Issue } from "../hosts/types.js";
+import { isTicketPull, ticketOfPull, type Hosts, type Issue } from "../hosts/types.js";
 import { whyNotReleased } from "../hosts/trust.js";
-import { RULES_BRANCH, ticketOfBranch } from "../learn/rules.js";
+import { RULES_BRANCH } from "../learn/rules.js";
 import { learnKey, type TicketRef } from "../naming.js";
 import type { AgentUsage } from "../agents/usage.js";
 import type { RunRecord } from "../run/run.js";
@@ -295,8 +295,7 @@ export class Daemon {
     };
     add(stopped, `Ash stopped. Read its last comment, reply, then add ${LABELS.go}`);
     add(plans, `Read the plan, reply with any changes, then add ${LABELS.go}`);
-    const pullOf = (i: Issue) =>
-      open.find((p) => isTicketBranch(p.head.ref, tracker.branchKey(i.number)));
+    const pullOf = (i: Issue) => open.find((p) => isTicketPull(p, tracker.branchKey(i.number)));
     add(
       inReview.filter((i) => pullOf(i)),
       `Review the pull request: merge it, or comment on it and add ${LABELS.go} to the ticket`,
@@ -349,7 +348,7 @@ export class Daemon {
       const key = ticketKey(repo, issue.number);
       if (this.settling(key)) continue;
       const branchKey = repo.tracker.branchKey(issue.number);
-      const listed = open.find((p) => isTicketBranch(p.head.ref, branchKey));
+      const listed = open.find((p) => isTicketPull(p, branchKey));
       if (!listed) continue;
       const pull = await repo.forge.getPull(listed.number);
       if (pull.mergeable !== false) continue;
@@ -374,7 +373,7 @@ export class Daemon {
     const { store } = this.opts;
     const since = Date.parse(store.watchedSince(repo.forge.path, this.now()));
     for (const pull of await repo.forge.closedPulls()) {
-      if (ticketOfBranch(pull.head.ref) === undefined) continue;
+      if (ticketOfPull(pull) === undefined) continue;
       const closedAt = Date.parse(pull.closed_at ?? "");
       if (!(closedAt >= since && closedAt <= this.now().getTime() - LEARN_AFTER_MS)) continue;
       const key = pullKey(repo, pull.number);
@@ -467,7 +466,7 @@ export class Daemon {
     const open = inReview.length ? await repo.forge.openPulls() : [];
     for (const issue of inReview) {
       const branchKey = repo.tracker.branchKey(issue.number);
-      if (open.some((p) => isTicketBranch(p.head.ref, branchKey))) continue;
+      if (open.some((p) => isTicketPull(p, branchKey))) continue;
       await repo.tracker.setLabels(issue.number, {
         remove: [LABELS.review, LABELS.needsHuman],
       });

@@ -6,6 +6,7 @@ import { runtimeFor } from "../docker/docker.js";
 import { parseProject, projectName, type ProjectSpec } from "../hosts/resolve.js";
 import type { Exec } from "../util/exec.js";
 import { parseConfig, readOptional, type Config } from "./config.js";
+import { branchProblem, DEFAULT_BRANCH, DEFAULT_TITLE, titleProblem } from "./conventions.js";
 import {
   chosenIdentity,
   COMMIT_EMAIL,
@@ -21,6 +22,12 @@ import { looksSecret } from "./secrets.js";
 
 const SANDBOXES = ["docker", "podman", "claude-cloud"] as const;
 const AGENTS = ["claude-code", "opencode"] as const;
+
+/** Ready-made ways to name branches and pull requests. */
+const NAMING = {
+  ash: { branch: DEFAULT_BRANCH, title: DEFAULT_TITLE },
+  conventional: { branch: "{type}/{key}-{slug}", title: "{type}: {title} ({ticket})" },
+} as const;
 
 /** An answer given on the command line. Its question isn't asked. */
 export interface InitFlags {
@@ -38,6 +45,8 @@ export interface InitFlags {
   commitName?: string;
   commitEmail?: string;
   creditAgent?: boolean;
+  branchName?: string;
+  pullTitle?: string;
   labels?: boolean;
 }
 
@@ -191,6 +200,11 @@ function checkFlags(flags: InitFlags): void {
     throw new Error("--commit-name isn't a name git can use");
   if (flags.commitEmail !== undefined && !COMMIT_EMAIL.test(flags.commitEmail))
     throw new Error("--commit-email isn't an email address");
+  for (const [flag, problem] of [
+    ["--branch-name", flags.branchName && branchProblem(flags.branchName)],
+    ["--pull-title", flags.pullTitle && titleProblem(flags.pullTitle)],
+  ])
+    if (problem) throw new Error(`${flag ?? ""} ${problem}`);
   if (flags.baseImage !== undefined && !/^\S+$/.test(flags.baseImage))
     throw new Error("--base-image must be an image's name");
 }
@@ -439,6 +453,38 @@ export async function planSetup(
         )
       : old.commits.credit_agent);
   set(["commits", "credit_agent"], credit, old.commits.credit_agent);
+
+  // What branches and pull requests are called.
+  let { branch, title } = old.pulls;
+  if (ask && !flags.branchName && !flags.pullTitle) {
+    const now = Object.entries(NAMING).find(([, n]) => n.branch === branch && n.title === title);
+    const style = await ask.select(
+      "How should branches and pull requests be named?",
+      [
+        { value: "ash", label: "ash/12-add-search and (#12) Add search" },
+        {
+          value: "conventional",
+          label: "feat/12-add-search and feat: Add search (#12)",
+          hint: "Conventional Commits",
+        },
+        { value: "own", label: "My own way" },
+      ],
+      now?.[0] ?? "own",
+    );
+    if (style === "ash" || style === "conventional") ({ branch, title } = NAMING[style]);
+    else {
+      branch = await text("How should branches be named? Use {key}, {ticket}, {slug} and {type}", {
+        initial: branch,
+        validate: branchProblem,
+      });
+      title = await text(
+        "How should pull requests be titled? Use {ticket}, {key}, {title} and {type}",
+        { initial: title, validate: titleProblem },
+      );
+    }
+  }
+  set(["pulls", "branch"], flags.branchName ?? branch, old.pulls.branch);
+  set(["pulls", "title"], flags.pullTitle ?? title, old.pulls.title);
 
   if (flags.labels && !project) throw new Error("--labels needs --repo, to know where to add them");
   const labels =

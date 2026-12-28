@@ -26,6 +26,6 @@ You are inside a disposable container. {{environment_note}} You cannot reach Git
 Then write two files:
 
 - `/ash/out/reply.md`: your reply on the pull request, addressed to the people who commented. Take each comment in turn and say what you did or why you didn't. Mention a resolved conflict in one line. Keep it short.
-- `/ash/out/summary.md`: the whole change as it now stands, for the pull request's description.
+- `/ash/out/summary.md`: the whole change as it now stands, for the pull request's description. {{template_note}}
 
 If you can't go on without a person, write `/ash/out/stop.md`: its first line starts with `Decision:`, `Information:` or `Access:`, then the question.
