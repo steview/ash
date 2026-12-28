@@ -55,9 +55,14 @@ export const ConfigSchema = z
       .object({
         name: z.string().regex(COMMIT_NAME, "isn't a name git can use").optional(),
         email: z.string().regex(COMMIT_EMAIL, "isn't an email address").optional(),
+        /**
+         * Keep the lines agents add to commit messages to credit themselves, such as
+         * a co-author line. ASH_COMMIT_CREDIT_AGENT wins over this.
+         */
+        credit_agent: z.boolean().default(true),
       })
       .strict()
-      .default({}),
+      .default({ credit_agent: true }),
     /** The coding agent for every role, unless a role says otherwise. */
     agent: AgentSchema.default({ provider: "claude-code", version: AGENT_VERSIONS["claude-code"] }),
     /** Per-role agent and model: plan, build, code_review, correctness_review, learn. */

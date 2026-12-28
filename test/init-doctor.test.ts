@@ -118,6 +118,18 @@ describe("ash doctor", () => {
     expect(await commits({ ASH_COMMIT_NAME: "Bo", ASH_COMMIT_EMAIL: "bo@example.com" })).toEqual([
       { status: "ok", what: "Commits are from Bo <bo@example.com>" },
     ]);
+    expect(
+      await commits({
+        ASH_COMMIT_NAME: "Bo",
+        ASH_COMMIT_EMAIL: "bo@example.com",
+        ASH_COMMIT_CREDIT_AGENT: "false",
+      }),
+    ).toMatchObject([
+      { what: "Commits are from Bo <bo@example.com>, with no credit to the agent" },
+    ]);
+    expect(await commits({ ASH_COMMIT_CREDIT_AGENT: "no" })).toMatchObject([
+      { status: "fail", what: "ASH_COMMIT_CREDIT_AGENT must be true or false" },
+    ]);
     expect(await commits({ ASH_COMMIT_EMAIL: "nope" })).toMatchObject([
       { status: "fail", what: "ASH_COMMIT_EMAIL isn't an email address" },
     ]);

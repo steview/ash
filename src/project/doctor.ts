@@ -9,7 +9,7 @@ import { mayKeepCode, openCodeModelProblem } from "../agents/opencode.js";
 import { ROUTINE_ID_ENV, ROUTINE_TOKEN_ENV } from "../cloud/cloud.js";
 import type { Exec } from "../util/exec.js";
 import { agentSettings, loadConfig, ROLES, type Config } from "./config.js";
-import { chosenIdentity, commitIdentity } from "./identity.js";
+import { chosenIdentity, commitIdentity, creditsAgent } from "./identity.js";
 import { loadServices } from "./services.js";
 
 /** One line of `ash doctor`: what was checked, how it went, and what to do about it. */
@@ -127,12 +127,13 @@ async function checkIdentity(
   input: DoctorInput,
   add: (f: Finding) => void,
 ): Promise<void> {
-  const commits = config?.commits ?? {};
+  const commits = config?.commits ?? { credit_agent: true };
   try {
     const chosen = chosenIdentity(commits, input.env);
     const { name, email } = await commitIdentity(input.exec, commits, input.env);
     const from = chosen.name && chosen.email ? "" : ", partly or wholly from git's global settings";
-    add({ status: "ok", what: `Commits are from ${name} <${email}>${from}` });
+    const credit = creditsAgent(commits, input.env) ? "" : ", with no credit to the agent";
+    add({ status: "ok", what: `Commits are from ${name} <${email}>${from}${credit}` });
     if (config?.sandbox === "claude-cloud" && from)
       add({
         status: "warn",

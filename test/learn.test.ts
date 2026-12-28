@@ -485,6 +485,42 @@ describe("learning from a finished pull request", () => {
     },
   );
 
+  it.each([
+    ["keeps the agent's credit unless told otherwise", undefined, true],
+    ["leaves the agent's credit out when asked to", "false", false],
+  ])("%s", async (_what, setting, kept) => {
+    const { hosts, fakeRuntime } = setUp("o-r-5");
+    const message = `List them\n\nCo-authored-by: Bo <bo@example.com>\nCo-Authored-By: Claude Opus <noreply@anthropic.com>`;
+    const approve = `printf 'VERDICT: approve\n## Evidence\n- two.txt:1, test t\n'`;
+    const record = await runTicket(
+      hosts,
+      fakeRuntime,
+      { owner: "o", repo: "r", number: 5 },
+      {
+        ...options(
+          `case $ROLE in
+            build) cd /workspace && echo two > two.txt && git add . && git commit -qm '${message}' && echo left > left.txt ;;
+            code-review) ${approve} > /ash/out/review-code_review.md ;;
+            *) ${approve} > /ash/out/review-correctness_review.md ;;
+          esac`,
+          setting ? { ASH_COMMIT_CREDIT_AGENT: setting } : {},
+        ),
+        skipPlan: true,
+      },
+    );
+    expect(record.commits).toBe(2);
+    const log = await run(exec, "git", [
+      "-C",
+      origin,
+      "log",
+      "--format=%B",
+      `main..${record.branch}`,
+    ]);
+    expect(log.includes("noreply@anthropic.com")).toBe(kept);
+    expect(log).toContain("List them\n\nCo-authored-by: Bo <bo@example.com>");
+    expect(log).toContain("Add changes the agent left uncommitted");
+  });
+
   it("keeps a record in the run folder", async () => {
     conversation = { ...silence, comments: [comment("This must be paged")] };
     const { folder } = await learn(PAGE);
