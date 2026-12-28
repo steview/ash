@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import {
+  cloudPrompt,
   fireRoutine,
   payloadText,
   ResultsBranch,
@@ -87,6 +88,14 @@ describe("firing a routine", () => {
     expect(text).toContain(startCommand("claude/ash-results/r1", "1-build"));
     expect(text).toContain("bash /ash/finish.sh");
     expect(text.length).toBeLessThan(1000);
+  });
+
+  it("tells every agent to leave the environment's settings alone, after its task", () => {
+    const text = cloudPrompt("# Build this ticket\n");
+    expect(text.startsWith("# Build this ticket\n\n## About this cloud session")).toBe(true);
+    expect(text).toContain("Don't print, list or check environment variables");
+    expect(text).toContain("don't try to get the same thing another way");
+    expect(text).toContain("`/ash/out/stop.md`, starting with `Access:`");
   });
 
   it("reads the cloud settings from the config", () => {

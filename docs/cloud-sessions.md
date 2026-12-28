@@ -9,6 +9,8 @@ The API can start a session but can't say how it is going, so Ash and the sessio
 
 Each session first runs `.ash/cloud-start`, if the project has one: put what the check needs at the start of every session there, such as starting its database. The builder's session runs `.ash/check` (and `.ash/mutate`, if the check passes) after it finishes, and the base's check before it starts. Ash records what the session reports, and the reviewers run the check again in their own sessions.
 
+Claude Code's auto mode can block a command in a cloud session, and has blocked ones that also read environment or database settings. Ash tells agents there to leave those settings to the project's own commands, and not to work around a block. If the work needs the blocked command, the agent stops and Ash asks on the ticket.
+
 To set it up once:
 
 1. Connect GitHub to Claude and install the Claude GitHub App on the repository.

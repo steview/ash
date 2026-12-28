@@ -114,6 +114,24 @@ Rules:
 - Push only by running the payload's last command. Don't push any branch yourself.
 - If a command in the payload fails, write what happened to /ash/out/stop.md, starting with "Access:", then run the last command anyway.`;
 
+/**
+ * What every agent in a cloud session is told besides its task. Claude Code's
+ * auto mode has blocked commands that also read the environment or database
+ * settings, which the work never needed.
+ */
+export const CLOUD_NOTE = `## About this cloud session
+
+What the project's check needs, such as a database, is already set up, and the project's own commands find their settings by themselves.
+
+- Leave those settings alone. Don't print, list or check environment variables, credentials or connection settings, and don't connect to the database or another service yourself. To learn how something behaves, write a test and run the project's commands.
+- Give each command one job. Don't combine reading files, editing them and running the check in one command.
+- If a command is blocked, don't try to get the same thing another way. If the work doesn't need it, carry on and mention it in your summary. If it does, stop and write \`/ash/out/stop.md\`, starting with \`Access:\`.`;
+
+/** An agent's prompt as a cloud session gets it. */
+export function cloudPrompt(prompt: string): string {
+  return `${prompt.trimEnd()}\n\n${CLOUD_NOTE}\n`;
+}
+
 /** What the payload asks of one session. */
 export function payloadText(results: string, step: string): string {
   return [
