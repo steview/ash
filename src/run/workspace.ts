@@ -2,6 +2,10 @@
  * Git for a run. Git on the workspace runs in a container, like everything
  * else that works on it, and commits come out as a bundle, into a repository
  * that only Ash writes to. Ash reads, scans and pushes from that one.
+ *
+ * Workers can write to the workspace's `.git` folder too, and git runs commands
+ * that a repository's hooks and settings name. So once a worker has started,
+ * Ash must never run git on this machine in the workspace.
  */
 
 import { lstat, rm } from "node:fs/promises";
