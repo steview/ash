@@ -79,7 +79,7 @@ Any agent can stop instead of guessing by writing `/ash/out/stop.md` starting wi
 
 `ash init` in a project's checkout writes a starting `.ash/` folder for the stack it finds (Node, Python, Go, Rust or Ruby, or a placeholder) and never overwrites a file that is there; `--repo owner/name` (or any project name, above) also adds Ash's labels. `ash doctor --repo owner/name` checks Node, git, Docker, the GitHub token and its access (or that a GitLab or Linear project can be read with its token), the labels, the agent's credentials (by name only) and the `.ash/` folder, says how to fix each problem, and prints every setting in effect. It changes nothing.
 
-A project's `.ash/` folder holds `Containerfile`, `check`, and optionally `services.yml` and `config.yml`, which only lists what differs from the defaults. See [steview/ash-sandbox](https://github.com/steview/ash-sandbox/tree/main/.ash) for an example.
+A project's `.ash/` folder holds `Containerfile`, `check`, and optionally `services.yml` and `config.yml`, which only lists what differs from the defaults. `ash init` writes a starting set.
 
 **Notifications.** GitHub is the record, but Ash can also nudge people when a run ends. List targets under `notify` in `.ash/config.yml`: `type` is `slack` (an incoming webhook) or `webhook` (any URL that takes JSON). `url_env` names the environment variable that holds the URL, because webhook URLs are secrets, and `on` can limit which outcomes are sent, such as `[stopped, draft-pr-opened]`. A failed notification is logged and never fails the run.
 
@@ -163,7 +163,7 @@ Work is organised as epics with sub-issues, linked by GitHub's "blocked by" rela
 
 ### The sandbox
 
-[`sandbox/pantry/scenario.yml`](sandbox/pantry/scenario.yml) describes an epic and its tickets for [steview/ash-sandbox](https://github.com/steview/ash-sandbox), a small Rust and Axum API. `ash sandbox reset` puts that repository back to its start: it closes pull requests and issues, resets `main` to the `baseline` tag, deletes every other branch, recreates the epic and tickets with their links, draws the tree, then checks the result.
+[`sandbox/pantry/scenario.yml`](sandbox/pantry/scenario.yml) describes an epic and its tickets for `steview/ash-sandbox`, a private rehearsal repository with a small Rust and Axum API. `ash sandbox reset` puts that repository back to its start: it closes pull requests and issues, resets `main` to the `baseline` tag, deletes every other branch, recreates the epic and tickets with their links, draws the tree, then checks the result.
 
 It only runs on a repository with the `ash-sandbox` topic, and only with `--yes`. `--tickets-only` recreates the issues and leaves the code alone.
 
