@@ -38,12 +38,20 @@ const say = (line: string): void => {
   console.log(`ash: ${line}`);
 };
 
+/** Example commands for the end of a command's help, each with what it does. */
+const examples = (...rows: readonly (readonly [command: string, does: string])[]): string =>
+  ["\nExamples:", ...rows.map(([command, does]) => `  ${command}\n      ${does}`)].join("\n");
+
 const program = new Command()
   .name("ash")
   .description("A software factory that turns tickets into reviewed pull requests.")
   .addHelpText(
     "after",
-    "\nNew here? Run `ash init` in your project's checkout. It asks how Ash should work there and sets it up.",
+    `
+Run \`ash help <command>\` for a command's options and examples.
+
+New here? Run \`ash init\` in your project's checkout. It asks how Ash should work there and sets it up.
+How it all works: https://github.com/steview/ash/blob/main/docs/README.md`,
   );
 
 program
@@ -59,6 +67,14 @@ program
   .option("-f, --file", "read the tree from a scenario file instead of GitHub")
   .option("-m, --mermaid", "print Mermaid instead of text")
   .option("-u, --update", "also rewrite the tree in the epic's description")
+  .addHelpText(
+    "after",
+    examples(
+      ["ash tree owner/name#12", "Show an epic's tree"],
+      ["ash tree owner/name#12 --update", "Also redraw it in the epic's description"],
+      ["ash tree --file scenario.yml --mermaid", "Draw a scenario file's tree as Mermaid"],
+    ),
+  )
   .action(
     async (
       epic: string,
@@ -104,6 +120,18 @@ program
   )
   .option("--quiet", "don't show the agent's output as it works")
   .option("--verbose", "show all of the check's output as it runs, not only the end when it fails")
+  .addHelpText(
+    "after",
+    examples(
+      ["ash run owner/name#30", "Post a plan, or build the ticket and open a pull request"],
+      ["ash run owner/name#30 --no-plan", "Build straight away, without a reviewed plan"],
+      ["ash run owner/name#30 --no-pr", "Write nothing to GitHub: keep the result here"],
+      [
+        "ash run linear:ASH-12 --repo gitlab:group/name",
+        "Work on a Linear ticket whose code is on GitLab",
+      ],
+    ),
+  )
   .action(
     async (
       ref: string,
@@ -162,6 +190,13 @@ program
   .option(
     "--script <command>",
     "run this shell command instead of a coding agent (for testing Ash)",
+  )
+  .addHelpText(
+    "after",
+    examples(
+      ["ash learn owner/name 71", "Propose rules from pull request 71"],
+      ["ash learn owner/name 71 --no-pr", "Show them without proposing anything"],
+    ),
   )
   .action(
     async (name: string, pull: string, opts: { pr: boolean; model?: string; script?: string }) => {
@@ -252,6 +287,16 @@ program
   .option(
     "--script <command>",
     "run this shell command instead of a coding agent (for testing Ash)",
+  )
+  .addHelpText(
+    "after",
+    examples(
+      ["ash serve --repo owner/name", "Watch one project"],
+      [
+        "ash serve --repo owner/name gitlab:group/name@linear:ASH --max-runs 4",
+        "Watch two, one with its tickets in Linear, running up to four tickets at once",
+      ],
+    ),
   )
   .action(
     async (opts: {
@@ -407,7 +452,9 @@ program
 
 program
   .command("ledger")
-  .description("Show the runs the control plane has recorded, oldest first")
+  .description(
+    "Show the runs the control plane has recorded, oldest first, and how much of the usage limits is spent",
+  )
   .option("--limit <n>", "how many of the latest runs to show", "30")
   .action((opts: { limit: string }) => {
     const store = new Store(storePath());
