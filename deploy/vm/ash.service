@@ -1,0 +1,27 @@
+[Unit]
+Description=Ash control plane (ash serve)
+After=network-online.target docker.service
+Wants=network-online.target
+Requires=docker.service
+
+[Service]
+User=ash
+Group=ash
+WorkingDirectory=/srv/ash/app
+EnvironmentFile=/etc/ash/env
+Environment=ASH_HOME=/srv/ash
+Environment=COREPACK_ENABLE_DOWNLOAD_PROMPT=0
+ExecStartPre=/usr/bin/corepack pnpm install --frozen-lockfile
+# Node directly, not through pnpm: pnpm doesn't pass the stop signal on.
+ExecStart=/usr/bin/node --import tsx src/cli.ts serve --webhook-port 8080 $ASH_SERVE_ARGS
+# One SIGINT to Ash alone lets runs in progress finish before it stops. Runs
+# are in their own process groups, and mixed keeps systemd from signalling
+# them too; anything left after the timeout is killed.
+KillMode=mixed
+KillSignal=SIGINT
+TimeoutStopSec=2h
+Restart=on-failure
+RestartSec=30
+
+[Install]
+WantedBy=multi-user.target

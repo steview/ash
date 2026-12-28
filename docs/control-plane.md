@@ -25,6 +25,15 @@ The page names private tickets and has no sign-in, so it only answers on the mac
 
 With `--webhook-port 8080` and `ASH_WEBHOOK_SECRET` set, `ash serve` also listens for GitHub webhooks. A signed delivery about issues, comments, pull requests or reviews on a watched repository wakes the next poll at once. Repeats, other repositories and Ash's own events are ignored, and polling slows to every 5 minutes as a backstop. A webhook only makes Ash look sooner: what it does always comes from reading GitHub. With `ASH_GITHUB_APP_ID` and `ASH_GITHUB_APP_PRIVATE_KEY_FILE` set, Ash signs in as that GitHub App instead of with a personal token. It uses hour-long installation tokens, refreshed as they run out, for both the API and git, so its comments and pushes come from the App's bot. The App needs read and write access to Issues, Pull requests and Contents, and the Issues, Issue comment, Pull request, Pull request review and Pull request review comment events.
 
+## On a server
+
+[`deploy/vm`](../deploy/vm) runs `ash serve` as a systemd service on a fresh Ubuntu 24.04 machine, such as a free Oracle Cloud Arm VM, with Caddy in front for HTTPS. A host name like `203.0.113.7.sslip.io` needs no DNS set-up, and Caddy gets its certificate by itself. Open TCP 80 and 443 in the cloud's firewall, then:
+
+1. Copy Ash to the server and run `sudo bash deploy/vm/setup.sh <ip>.sslip.io` there. It installs Docker, Node 22 and Caddy, lets web traffic through the server's own firewall, and creates an `ash` user and `/etc/ash/env`.
+2. Copy Ash's code into `/srv/ash/app`, owned by `ash`.
+3. Fill in `/etc/ash/env` (the Claude token, the App's ID, the webhook secret and the repositories to watch) and put the App's private key at `/etc/ash/github-app.pem`, readable by the `ash` group.
+4. Point the GitHub App's webhook at `https://<ip>.sslip.io/`, then `sudo systemctl start ash`. Follow it with `journalctl -u ash -f`.
+
 ## Stopping
 
 Ctrl-C stops claiming new work and waits for runs in progress to finish; a second Ctrl-C stops at once, and the next start marks those runs abandoned. Runs start in their own process group, so Ctrl-C doesn't reach them.
