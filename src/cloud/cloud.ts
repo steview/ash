@@ -15,10 +15,9 @@
  *     <step>/done.json            written last: the step is over
  */
 
-import { mkdir, writeFile } from "node:fs/promises";
-import { dirname, join } from "node:path";
 import type { Exec } from "../util/exec.js";
 import { run } from "../util/exec.js";
+import { writeInside } from "../util/files.js";
 
 export const ROUTINE_TOKEN_ENV = "ASH_ROUTINE_TOKEN";
 /** The routine's trigger id, when it isn't in the project's config. */
@@ -321,10 +320,9 @@ export class ResultsBranch {
     ]);
   }
 
-  private async write(path: string, text: string): Promise<void> {
-    const full = join(this.dir, path);
-    await mkdir(dirname(full), { recursive: true });
-    await writeFile(full, text);
+  /** Sessions push to this branch too, so it can hold links. */
+  private write(path: string, text: string): Promise<void> {
+    return writeInside(this.dir, path, text);
   }
 
   private async commitAndPush(message: string): Promise<void> {

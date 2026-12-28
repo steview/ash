@@ -19,6 +19,7 @@ import { MARKERS, parseReview } from "../src/run/phase.js";
 import { fakeScanner } from "./fake-scanners.js";
 import { learnFromPull, runTicket, unbacked, verdictWords } from "../src/run/run.js";
 import { exec, run, type Exec } from "../src/util/exec.js";
+import { isWorker, parseRun, runLocally } from "./fake-container.js";
 
 const comment = (body: string, login = "steven", created_at = "2026-12-28T10:00:00Z"): Comment => ({
   id: body,
@@ -208,21 +209,17 @@ describe("learning from a finished pull request", () => {
     history = { released: [owner], written: [owner] };
   });
 
-  const setUp = (runName: string) => {
+  const setUp = () => {
     const fakeRuntime: Exec = async (cmd, args, opts) => {
       if (cmd !== "docker") return exec(cmd, args, opts);
       const ok = { code: 0, stdout: "", stderr: "", timedOut: false };
       const name = args[args.indexOf("--name") + 1] ?? "";
       const scan = await fakeScanner(args);
       if (scan) return scan;
-      if (args[0] !== "run" || !args.at(-1)?.includes("ASH_PROMPT")) return ok;
-      agentRuns += 1;
-      const box = join(dir, "home", "runs", runName);
-      const command = (args.at(-1) ?? "")
-        .replaceAll("/ash/in", join(box, "in"))
-        .replaceAll("/ash/out", join(box, "out"))
-        .replaceAll("/workspace", join(box, "workspace"));
-      return exec("sh", ["-c", `ROLE=${name.split("-worker-")[1] ?? ""}; ${command}`]);
+      const r = parseRun(args);
+      if (!r || !isWorker(r)) return ok;
+      if (r.command[0] !== "git") agentRuns += 1;
+      return runLocally(r, opts, { ROLE: name.split("-worker-")[1] ?? "" });
     };
     const hosts = {
       tracker: {
@@ -277,7 +274,7 @@ describe("learning from a finished pull request", () => {
     env,
   });
   const learn = (script: string, env?: NodeJS.ProcessEnv) => {
-    const { hosts, fakeRuntime } = setUp("o-r-learn-7");
+    const { hosts, fakeRuntime } = setUp();
     return learnFromPull(hosts, fakeRuntime, { owner: "o", repo: "r" }, 7, options(script, env));
   };
   const PAGE = `printf -- '- Page every list.\\n' > /ash/out/rules.md; echo 'Steven asked for pages.' > /ash/out/why.md`;
@@ -394,7 +391,7 @@ describe("learning from a finished pull request", () => {
     });
 
     it("doesn't start work unless a person runs it by hand", async () => {
-      const { hosts, fakeRuntime } = setUp("o-r-5");
+      const { hosts, fakeRuntime } = setUp();
       const ref = { owner: "o", repo: "r", number: 5 };
       const opts = { ...options("grep -q 'As asked' /ash/in/ticket.md"), skipPlan: true };
       expect((await runTicket(hosts, fakeRuntime, ref, opts)).outcome).toBe("waiting");
@@ -415,7 +412,7 @@ describe("learning from a finished pull request", () => {
     // The builder also tries to change the rules it will be judged by.
     const build = `cd /workspace && echo two > two.txt && echo '- No rules.' > .ash/rules.md`;
     const approve = `printf 'VERDICT: approve\n## Evidence\n- two.txt:1, test t\n'`;
-    const { hosts, fakeRuntime } = setUp("o-r-5");
+    const { hosts, fakeRuntime } = setUp();
     const ref = { owner: "o", repo: "r", number: 5 };
     const record = await runTicket(hosts, fakeRuntime, ref, {
       ...options(`grep -q 'Page every list' /ash/in/rules.md || exit 9
@@ -454,7 +451,7 @@ describe("learning from a finished pull request", () => {
       await write(".ash/check", "true\n");
       await run(exec, "chmod", ["+x", join(work, ".ash/check")]);
       await git("push", "--quiet", "origin", "main");
-      const { hosts, fakeRuntime } = setUp("o-r-5");
+      const { hosts, fakeRuntime } = setUp();
       const record = await runTicket(
         hosts,
         fakeRuntime,
@@ -492,7 +489,7 @@ describe("learning from a finished pull request", () => {
     ["keeps the agent's credit unless told otherwise", undefined, true],
     ["leaves the agent's credit out when asked to", "false", false],
   ])("%s", async (_what, setting, kept) => {
-    const { hosts, fakeRuntime } = setUp("o-r-5");
+    const { hosts, fakeRuntime } = setUp();
     const message = `List them\n\nCo-authored-by: Bo <bo@example.com>\nCo-Authored-By: Claude Opus <noreply@anthropic.com>`;
     const approve = `printf 'VERDICT: approve\n## Evidence\n- two.txt:1, test t\n'`;
     const record = await runTicket(

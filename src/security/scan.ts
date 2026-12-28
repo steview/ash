@@ -90,8 +90,8 @@ export interface SecurityResult {
 }
 
 export interface ScanRange {
-  /** The checkout whose commits to scan. */
-  workspace: string;
+  /** The repository whose commits to scan: Ash's own, not the one workers write to. */
+  repo: string;
   base: string;
   head: string;
   /** The branch's head on the forge, if it is there already. */
@@ -176,7 +176,7 @@ export class SecurityScanner {
     this.fromBase.clear();
     await run(this.execFn, "git", ["init", "--quiet", "--bare", this.repo]);
     const commits = [range.base, range.head, ...(range.published ? [range.published] : [])];
-    await this.git("fetch", "--quiet", "--no-tags", range.workspace, ...new Set(commits));
+    await this.git("fetch", "--quiet", "--no-tags", range.repo, ...new Set(commits));
     for (const path of [SECRETS_CONFIG, SECRETS_IGNORE, DEPENDENCIES_CONFIG]) {
       const r = await this.execFn("git", ["-C", this.repo, "show", `${range.base}:${path}`]);
       if (r.code === 0) this.fromBase.add(path);

@@ -65,6 +65,7 @@ import {
 } from "../project/identity.js";
 import { loadServices, workerEnvFromServices, type Service } from "../project/services.js";
 import { run, type Exec, type ExecResult } from "../util/exec.js";
+import { insidePath, readInside, readRegular, writeInside } from "../util/files.js";
 import { KeyedMutex } from "../util/mutex.js";
 import { notifyRun } from "../notify/notify.js";
 import {
@@ -84,6 +85,7 @@ import {
   type Stop,
 } from "./phase.js";
 import { CREDIT_FILTER, dropCredit } from "./credit.js";
+import { commitId, Workspace } from "./workspace.js";
 import {
   collectImages,
   compareImages,
@@ -214,7 +216,12 @@ interface Dirs {
   input: string;
   output: string;
   logs: string;
+  /** Where commits come out of the workspace. Workers don't see it. */
+  transfer: string;
 }
+
+/** The most of one file a worker leaves in /ash/out that Ash reads, in bytes. */
+const MAX_OUTPUT = 1024 * 1024;
 
 const PROMPTS = new URL("../../prompts/", import.meta.url);
 const EGRESS_SCRIPT = new URL("../../egress/proxy.js", import.meta.url);
@@ -549,6 +556,7 @@ class TicketRun {
   private readonly tracker: Tracker;
   private readonly forge: Forge;
   private readonly network: string;
+  private readonly workspace: Workspace;
   private readonly started: string[] = [];
   /** Agents run as Claude Code cloud sessions, not containers here. */
   private readonly cloud: boolean;
@@ -598,22 +606,39 @@ class TicketRun {
       input: join(folder, "in"),
       output: join(folder, "out"),
       logs: join(folder, "logs"),
+      transfer: join(folder, "transfer"),
     };
     this.tracker = hosts.tracker;
     this.forge = hosts.forge;
     this.network = names.network(ticket);
+    this.workspace = new Workspace(execFn, {
+      dir: this.dirs.workspace,
+      store: join(folder, "commits.git"),
+      transfer: this.dirs.transfer,
+      ...(this.cloud
+        ? {}
+        : {
+            container: {
+              docker: this.docker,
+              name: `${names.worker(ticket)}-git`,
+              image: () => this.imageFor(this.agent("build").agent),
+            },
+          }),
+    });
   }
 
+  /** Runs git in the workspace: in a container, unless no worker runs on this machine. */
   private git(...args: string[]): Promise<string> {
-    return run(this.execFn, "git", ["-C", this.dirs.workspace, ...args]);
+    return this.workspace.git(...args);
   }
 
   /** Fresh folders and workspace, images, caches, network and services. */
   async setUp(): Promise<void> {
     // `home` is kept between runs, so agent sessions and settings survive.
-    const { workspace, input, output, logs } = this.dirs;
-    for (const d of [workspace, input, output, logs]) await rm(d, { recursive: true, force: true });
-    for (const d of [workspace, this.dirs.home, input, output, logs]) {
+    const { workspace, input, output, logs, transfer } = this.dirs;
+    for (const d of [workspace, input, output, logs, transfer])
+      await rm(d, { recursive: true, force: true });
+    for (const d of [workspace, this.dirs.home, input, output, logs, transfer]) {
       await mkdir(d, { recursive: true });
     }
 
@@ -634,16 +659,16 @@ class TicketRun {
       this.pull ? `origin/${this.pull.head.ref}` : base,
       identity,
     );
+    // Still untouched by any worker, so this machine's git can read it.
+    const start = await run(this.execFn, "git", ["-C", workspace, "rev-parse", "HEAD"]);
+    await this.workspace.setUp(this.mirror, [base, start]);
     this.log(`Branch ${this.record.branch} from ${this.config.base} at ${base.slice(0, 7)}`);
 
     const user = workerUser();
-    if (user.handOver) {
-      for (const d of [workspace, this.dirs.home, output]) {
+    if (user.handOver && !this.cloud) {
+      for (const d of [workspace, this.dirs.home, output, transfer]) {
         await run(this.execFn, "chown", ["-R", `${user.uid}:${user.gid}`, d]);
       }
-      // The second is what a fetch from the workspace asks about.
-      for (const d of [workspace, join(workspace, ".git")])
-        await run(this.execFn, "git", ["config", "--global", "--add", "safe.directory", d]);
     }
 
     if (this.cloud) {
@@ -657,7 +682,7 @@ class TicketRun {
     );
     // From the base, not the branch, so a change can't alter the rules it is judged by.
     // Learning starts from the open proposal instead, which may hold rules not accepted yet.
-    const rules = await this.fileAt(this.record.phase === "learn" ? "HEAD" : base, RULES_PATH);
+    const rules = await this.fileAt(this.record.phase === "learn" ? start : base, RULES_PATH);
     this.hasRules = rules.trim() !== "";
     if (this.hasRules) await this.writeInput("rules.md", rules);
   }
@@ -820,7 +845,7 @@ class TicketRun {
         ? "People have commented on this ticket since Ash last spoke; their comments are in `/ash/in/feedback.md`. Take them into account."
         : "",
     });
-    const head = await this.git("rev-parse", "HEAD");
+    const head = await this.workspace.head();
     await this.runAgent("plan", prompt);
     await this.discardChanges(head, "the planner");
 
@@ -944,7 +969,7 @@ class TicketRun {
           .join("\n"),
       );
       await rm(join(this.dirs.output, "stop.md"), { force: true });
-      const reviewed = await this.git("rev-parse", "HEAD");
+      const reviewed = await this.workspace.head();
       await this.runAgent(
         "build",
         await this.prompt("fix.md", { branch: this.record.branch }),
@@ -957,7 +982,7 @@ class TicketRun {
       if (stop) {
         this.record.stop = stop;
         // The check and the reviews didn't see what the builder committed before it stopped.
-        if ((await this.git("rev-parse", "HEAD")) !== reviewed) {
+        if ((await this.workspace.head()) !== reviewed) {
           this.record.gate.check = null;
           this.record.gate.stale = true;
           await this.security();
@@ -991,17 +1016,17 @@ class TicketRun {
    * only earlier commits hold a secret, combines them so that it's gone.
    */
   private async security(): Promise<SecurityResult> {
-    const head = await this.git("rev-parse", "HEAD");
+    const head = await this.workspace.bring();
     const before = this.record.gate.security;
     if (before && this.scanned === head) return before;
     let result = await this.scanSecurity(head);
     let combined = before?.combined;
     if (worthCombining(result)) {
       combined = (combined ?? 0) + (await this.combineCommits());
-      result = await this.scanSecurity(await this.git("rev-parse", "HEAD"));
+      result = await this.scanSecurity(await this.workspace.bring());
     }
     if (combined) result.combined = combined;
-    this.scanned = await this.git("rev-parse", "HEAD");
+    this.scanned = await this.workspace.head();
     this.record.gate.security = result;
     this.log(securitySummary(result));
     return result;
@@ -1028,7 +1053,7 @@ class TicketRun {
     }
     if (secrets || dependencies) this.log("Scanning the change for secrets and vulnerabilities");
     return this.securityScanner().scan({
-      workspace: this.dirs.workspace,
+      repo: this.workspace.store,
       base: this.record.base,
       head,
       ...(this.pull ? { published: this.pull.head.sha } : {}),
@@ -1039,18 +1064,12 @@ class TicketRun {
   private async combineCommits(): Promise<number> {
     const { base } = this.record;
     const from = this.pull?.head.sha ?? base;
-    const n = Number(await this.git("rev-list", "--count", "HEAD", `^${from}`, `^${base}`));
-    const hasBase = await this.execFn("git", [
-      "-C",
-      this.dirs.workspace,
-      "merge-base",
-      "--is-ancestor",
-      base,
-      from,
-    ]);
+    const head = await this.workspace.bring();
+    const n = Number(await this.workspace.own("rev-list", "--count", head, `^${from}`, `^${base}`));
+    const hasBase = await this.workspace.tryOwn("merge-base", "--is-ancestor", base, from);
     const commit = await this.git(
       "commit-tree",
-      "HEAD^{tree}",
+      `${head}^{tree}`,
       "-p",
       from,
       ...(hasBase.code === 0 ? [] : ["-p", base]),
@@ -1092,17 +1111,7 @@ class TicketRun {
       await this.baselineFirst();
       await this.git("checkout", "--quiet", this.record.branch);
     }
-    const merged = await this.execFn("git", [
-      "-C",
-      this.dirs.workspace,
-      "merge",
-      "--no-edit",
-      this.record.base,
-    ]);
-    const user = workerUser();
-    if (user.handOver) {
-      await run(this.execFn, "chown", ["-R", `${user.uid}:${user.gid}`, this.dirs.workspace]);
-    }
+    const merged = await this.workspace.tryGit("merge", "--no-edit", this.record.base);
     const conflicts = await this.unmerged();
     if (merged.code !== 0 && !conflicts.length) {
       throw new Error(`git merge of the base failed: ${(merged.stderr || merged.stdout).trim()}`);
@@ -1170,7 +1179,7 @@ class TicketRun {
     }
     await this.commitLeftovers();
     this.record.commits = await this.countCommits();
-    const added = Number(await this.git("rev-list", "--count", `${pull.head.sha}..HEAD`));
+    const added = await this.commitsSince(pull.head.sha);
     const reply = (await this.readOutput("reply.md")).trim();
     if (added === 0) {
       this.log("No new commits: replying only");
@@ -1195,11 +1204,9 @@ class TicketRun {
     }
     if (await this.heldBack(gate.stop)) return;
     await this.screenshots();
-    await this.git(
-      "push",
+    const pushed = await this.push(
+      this.record.branch,
       `--force-with-lease=refs/heads/${this.record.branch}:${pull.head.sha}`,
-      "origin",
-      `HEAD:refs/heads/${this.record.branch}`,
     );
     const summary = (await this.readOutput("summary.md")).trim();
     await this.forge.setPullBody(
@@ -1214,10 +1221,7 @@ class TicketRun {
         planUrl: plan?.html_url,
         reviews: gate.reviews,
         closingLine: this.tracker.closingLine(this.ticket.number),
-        pushes: [
-          ...parsePushes(pull.body),
-          { from: pull.head.sha, to: await this.git("rev-parse", "HEAD") },
-        ],
+        pushes: [...parsePushes(pull.body), { from: pull.head.sha, to: pushed }],
         screenshots: screenshotSection(this.record.gate.screenshots, this.forge),
       }),
     );
@@ -1260,7 +1264,7 @@ class TicketRun {
     ]);
     if (diff.code === 0 && diff.stdout) await this.writeInput("change.diff", cut(diff.stdout));
 
-    const head = await this.git("rev-parse", "HEAD");
+    const head = await this.workspace.head();
     await this.runAgent(
       "learn",
       await this.prompt("learn.md", {
@@ -1270,7 +1274,7 @@ class TicketRun {
     );
     await this.discardChanges(head, "the learner");
 
-    const before = await this.fileAt("HEAD", RULES_PATH);
+    const before = await this.fileAt(head, RULES_PATH);
     const written = await this.readOutput("rules.md");
     const change = rulesChange(before, written);
     // A file with nothing new in it can only have lost rules, which isn't the agent's call.
@@ -1284,9 +1288,7 @@ class TicketRun {
     const rules = finishRules(before, written, link);
     for (const rule of rulesChange(before, rules).added) this.log(`New rule: ${rule}`);
     for (const rule of change.removed) this.log(`Replaces: ${rule}`);
-    const path = join(this.dirs.workspace, RULES_PATH);
-    await mkdir(join(path, ".."), { recursive: true });
-    await writeFile(path, rules);
+    await writeInside(this.dirs.workspace, RULES_PATH, rules);
     await this.git("add", "--force", RULES_PATH);
     await this.git(
       "commit",
@@ -1302,13 +1304,8 @@ class TicketRun {
 
     // With a proposal open, add to it and never overwrite the owner's edits. Without one,
     // the branch is at most a leftover from a proposal that is already settled.
-    await this.git(
-      "push",
-      ...(this.pull ? [] : ["--force"]),
-      "origin",
-      `HEAD:refs/heads/${RULES_BRANCH}`,
-    );
-    const forked = await this.git("merge-base", this.record.base, "HEAD");
+    const pushed = await this.push(RULES_BRANCH, ...(this.pull ? [] : ["--force"]));
+    const forked = await this.workspace.own("merge-base", this.record.base, pushed);
     const body = rulesPullBody(rulesChange(await this.fileAt(forked, RULES_PATH), rules));
     let proposal = this.pull;
     if (proposal) await this.forge.setPullBody(proposal.number, body);
@@ -1334,8 +1331,15 @@ class TicketRun {
 
   /** A file as it is at a commit, or "" if it isn't there. */
   private async fileAt(ref: string, path: string): Promise<string> {
-    const r = await this.execFn("git", ["-C", this.dirs.workspace, "show", `${ref}:${path}`]);
+    const r = await this.workspace.tryOwn("show", `${ref}:${path}`);
     return r.code === 0 ? r.stdout : "";
+  }
+
+  /** Pushes the workspace's current commit to a branch of the forge, and returns its id. */
+  private async push(branch: string, ...flags: string[]): Promise<string> {
+    const head = await this.workspace.bring();
+    await this.workspace.own("push", ...flags, this.forge.cloneUrl, `${head}:refs/heads/${branch}`);
+    return head;
   }
 
   /** Files left with merge conflicts. */
@@ -1383,7 +1387,7 @@ class TicketRun {
     }
     if (await this.heldBack(stop)) return;
     await this.screenshots();
-    await this.git("push", "--force", "origin", `HEAD:refs/heads/${this.record.branch}`);
+    const pushed = await this.push(this.record.branch, "--force");
     const summary = (await this.readOutput("summary.md")).trim();
     const pr = await this.forge.createPull({
       title: `${this.record.gate.unverified ? "[unverified] " : ""}(${this.tracker.ticketName(this.ticket.number)}) ${this.issue.title}`,
@@ -1400,7 +1404,7 @@ class TicketRun {
         planUrl: plan?.html_url,
         reviews,
         closingLine: this.tracker.closingLine(this.ticket.number),
-        pushes: [{ from: this.record.base, to: await this.git("rev-parse", "HEAD") }],
+        pushes: [{ from: this.record.base, to: pushed }],
         screenshots: screenshotSection(this.record.gate.screenshots, this.forge),
       }),
     });
@@ -1447,7 +1451,7 @@ class TicketRun {
 
   /** Runs both reviewers in turn and reads their verdicts. */
   private async review(hasPlan: boolean, mutationTail: string, secrets: string): Promise<Review[]> {
-    const head = await this.git("rev-parse", "HEAD");
+    const head = await this.workspace.head();
     if (mutationTail) await this.writeInput("mutation.md", mutationTail);
     if (secrets) await this.writeInput("secrets.md", secrets);
     const values = {
@@ -1553,7 +1557,7 @@ class TicketRun {
    */
   private async screenshots(): Promise<void> {
     if (!(await exists(join(this.dirs.workspace, this.config.screenshots)))) return;
-    const head = await this.git("rev-parse", "HEAD");
+    const head = await this.workspace.head();
     let result: ScreenshotResult;
     try {
       result = await this.takeScreenshots();
@@ -1616,10 +1620,6 @@ class TicketRun {
     await this.git("clean", "-fd");
     if (!(await exists(join(this.dirs.workspace, this.config.screenshots)))) {
       return `\`${this.config.base}\` has no \`${this.config.screenshots}\` yet`;
-    }
-    const user = workerUser();
-    if (user.handOver) {
-      await run(this.execFn, "chown", ["-R", `${user.uid}:${user.gid}`, this.dirs.workspace]);
     }
     this.log(`Taking the same screenshots on ${this.config.base}`);
     const before = await this.runScreenshots("screenshots-base");
@@ -1705,7 +1705,7 @@ class TicketRun {
       return;
     }
     if (role === "build" && !creditsAgent(this.config.commits, this.env)) {
-      this.turnStart = await this.git("rev-parse", "HEAD");
+      this.turnStart = await this.workspace.head();
     }
     const { settings, agent } = this.agent(role);
     const image = await this.imageFor(agent);
@@ -1807,7 +1807,7 @@ class TicketRun {
       inputs[name] = await readFile(join(this.dirs.input, name), "utf8");
     }
     for (const name of await readdir(this.dirs.output)) {
-      inputs[`out/${name}`] = await readFile(join(this.dirs.output, name), "utf8");
+      inputs[`out/${name}`] = await this.readOutput(name);
     }
     await results.addStep(step, inputs);
     const startedAt = Date.now();
@@ -1833,20 +1833,18 @@ class TicketRun {
       );
     }
     for (const [name, text] of result.out) {
-      const path = join(this.dirs.output, name);
-      await mkdir(join(path, ".."), { recursive: true });
-      await writeFile(path, text);
+      await writeInside(this.dirs.output, name, text);
     }
     for (const c of result.checks) this.cloudChecks.set(`${c.label}@${c.sha}`, c);
     if (builder && result.head) {
       await this.git("fetch", "--quiet", "origin", `+refs/heads/${this.workBranch}:refs/ash/work`);
-      await this.git("reset", "--quiet", "--hard", result.head);
+      await this.git("reset", "--quiet", "--hard", commitId(result.head));
     }
     this.log(`${roleName(label)}: the cloud session finished`);
   }
 
   private async cloudReported(label: string): Promise<boolean> {
-    return this.cloudChecks.has(`${label}@${await this.git("rev-parse", "HEAD")}`);
+    return this.cloudChecks.has(`${label}@${await this.workspace.head()}`);
   }
 
   /**
@@ -1854,7 +1852,7 @@ class TicketRun {
    * commit, or else a session that runs only the check.
    */
   private async cloudCheck(label: string): Promise<ExecResult> {
-    const sha = label === "baseline" ? this.record.base : await this.git("rev-parse", "HEAD");
+    const sha = label === "baseline" ? this.record.base : await this.workspace.head();
     const key = (): string => `${label}@${sha}`;
     if (!this.cloudChecks.has(key())) {
       if (label === "baseline") this.cloudBaseline = true;
@@ -1976,12 +1974,14 @@ class TicketRun {
   }
 
   private async readOutput(name: string): Promise<string> {
-    return readFile(join(this.dirs.output, name), "utf8").catch(() => "");
+    const data = await readRegular(join(this.dirs.output, name), MAX_OUTPUT);
+    if (data === "too big") this.log(`Left out ${name}: it is over 1 MB`);
+    return Buffer.isBuffer(data) ? data.toString("utf8") : "";
   }
 
   /** Puts the workspace back to a commit if an agent that mustn't change it did. */
   private async discardChanges(head: string, who: string): Promise<boolean> {
-    const now = await this.git("rev-parse", "HEAD");
+    const now = await this.workspace.head();
     const dirty = await this.git("status", "--porcelain");
     if (now === head && !dirty) return false;
     this.log(`Discarding changes ${who} made`);
@@ -1998,13 +1998,18 @@ class TicketRun {
       this.log("Committed changes the agent left uncommitted");
     }
     if (this.turnStart) {
-      await dropCredit(this.execFn, this.dirs.workspace, this.turnStart, this.record.base);
+      await dropCredit((...args) => this.git(...args), this.turnStart, this.record.base);
       this.turnStart = undefined;
     }
   }
 
   private async countCommits(): Promise<number> {
-    return Number(await this.git("rev-list", "--count", `${this.record.base}..HEAD`));
+    return this.commitsSince(this.record.base);
+  }
+
+  private async commitsSince(from: string): Promise<number> {
+    const head = await this.workspace.bring();
+    return Number(await this.workspace.own("rev-list", "--count", `${from}..${head}`));
   }
 
   /** The question the builder left for a person, if it stopped. */
@@ -2228,16 +2233,19 @@ async function buildImages(
   logs: string,
   extraCa: string | undefined,
 ): Promise<string> {
-  const containerfile = join(workspace, config.image);
-  const stackText = await readFile(containerfile, "utf8").catch(() => {
+  // The branch can be an agent's work, so neither may lead out of the checkout.
+  const stackText = await readInside(workspace, config.image);
+  const containerfile = await insidePath(workspace, config.image);
+  if (stackText === undefined || containerfile === undefined) {
     throw new Error(
       `No stack image: ${config.image} is missing. Add one, or set "image" in .ash/config.yml.`,
     );
-  });
+  }
+  const context = (await insidePath(workspace, ".ash")) ?? join(workspace, ".ash");
   const stackTag = names.stackImage(t.repo, hash(stackText));
   if (!(await docker.imageExists(stackTag))) {
     log(`Building stack image ${stackTag}`);
-    await docker.buildFile(stackTag, containerfile, join(workspace, ".ash"), {
+    await docker.buildFile(stackTag, containerfile, context, {
       logFile: join(logs, "build.log"),
     });
   }
