@@ -261,15 +261,15 @@ describe("learning from a finished pull request", () => {
     } as unknown as Hosts;
     return { hosts, fakeRuntime };
   };
-  const options = (script: string) => ({
+  const options = (script: string, env: NodeJS.ProcessEnv = {}) => ({
     home: join(dir, "home"),
     publish: true,
     agentOverride: { provider: "script" as const, script },
-    env: {},
+    env,
   });
-  const learn = (script: string) => {
+  const learn = (script: string, env?: NodeJS.ProcessEnv) => {
     const { hosts, fakeRuntime } = setUp("o-r-learn-7");
-    return learnFromPull(hosts, fakeRuntime, { owner: "o", repo: "r" }, 7, options(script));
+    return learnFromPull(hosts, fakeRuntime, { owner: "o", repo: "r" }, 7, options(script, env));
   };
   const PAGE = `printf -- '- Page every list.\\n' > /ash/out/rules.md; echo 'Steven asked for pages.' > /ash/out/why.md`;
 
@@ -290,6 +290,22 @@ describe("learning from a finished pull request", () => {
     // Only the rules file changes.
     const files = ["-C", origin, "diff", "--name-only", "main", "ash/rules"];
     expect(await run(exec, "git", files)).toBe(".ash/rules.md");
+  });
+
+  it("commits as whoever the project or the machine names", async () => {
+    conversation = { ...silence, comments: [comment("This must be paged")] };
+    await git("checkout", "--quiet", "main");
+    await write(
+      ".ash/config.yml",
+      "egress: { mode: 'off' }\ncommits: { name: Ada, email: ada@example.com }\n",
+    );
+    await git("push", "--quiet", "origin", "main");
+    const who = () =>
+      run(exec, "git", ["-C", origin, "log", "-1", "--format=%an <%ae> %cn <%ce>", "ash/rules"]);
+    await learn(PAGE);
+    expect(await who()).toBe("Ada <ada@example.com> Ada <ada@example.com>");
+    await learn(PAGE, { ASH_COMMIT_EMAIL: "bo@example.com" });
+    expect(await who()).toBe("Ada <bo@example.com> Ada <bo@example.com>");
   });
 
   it("learns from commits a person pushed without a word", async () => {

@@ -2,6 +2,7 @@ import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { parse } from "yaml";
 import { z } from "zod";
+import { COMMIT_EMAIL, COMMIT_NAME } from "./identity.js";
 
 /** The version of each coding agent Ash installs unless a project names another. */
 const AGENT_VERSIONS = { "claude-code": "2.1.353", opencode: "2.6.7", script: "none" } as const;
@@ -46,6 +47,17 @@ export const ConfigSchema = z
   .object({
     /** The branch Ash works from and opens pull requests against. */
     base: z.string().min(1).default("main"),
+    /**
+     * The name and email on Ash's commits. ASH_COMMIT_NAME and ASH_COMMIT_EMAIL
+     * win over these. Unset means the machine's global git identity.
+     */
+    commits: z
+      .object({
+        name: z.string().regex(COMMIT_NAME, "isn't a name git can use").optional(),
+        email: z.string().regex(COMMIT_EMAIL, "isn't an email address").optional(),
+      })
+      .strict()
+      .default({}),
     /** The coding agent for every role, unless a role says otherwise. */
     agent: AgentSchema.default({ provider: "claude-code", version: AGENT_VERSIONS["claude-code"] }),
     /** Per-role agent and model: plan, build, code_review, correctness_review, learn. */

@@ -9,6 +9,7 @@ import { mayKeepCode, openCodeModelProblem } from "../agents/opencode.js";
 import { ROUTINE_ID_ENV, ROUTINE_TOKEN_ENV } from "../cloud/cloud.js";
 import type { Exec } from "../util/exec.js";
 import { agentSettings, loadConfig, ROLES, type Config } from "./config.js";
+import { chosenIdentity, commitIdentity } from "./identity.js";
 import { loadServices } from "./services.js";
 
 /** One line of `ash doctor`: what was checked, how it went, and what to do about it. */
@@ -79,6 +80,7 @@ export async function doctor(input: DoctorInput): Promise<DoctorReport> {
   if (input.dir) config = await checkProject(input.dir, add);
 
   const cloud = config?.sandbox === "claude-cloud";
+  if (git.code === 0) await checkIdentity(config, input, add);
   if (config && cloud) checkCloud(config, input.env, add);
   if (!cloud) {
     const runtime = runtimeFor(config?.sandbox === "podman" ? "podman" : "docker");
@@ -117,6 +119,29 @@ export async function doctor(input: DoctorInput): Promise<DoctorReport> {
   }
   if (config && !cloud) checkOpenCode(config, input.env, add);
   return config ? { findings, config } : { findings };
+}
+
+/** Who Ash's commits will be from, so an address nobody meant to publish shows up first. */
+async function checkIdentity(
+  config: Config | undefined,
+  input: DoctorInput,
+  add: (f: Finding) => void,
+): Promise<void> {
+  const commits = config?.commits ?? {};
+  try {
+    const chosen = chosenIdentity(commits, input.env);
+    const { name, email } = await commitIdentity(input.exec, commits, input.env);
+    const from = chosen.name && chosen.email ? "" : ", partly or wholly from git's global settings";
+    add({ status: "ok", what: `Commits are from ${name} <${email}>${from}` });
+    if (config?.sandbox === "claude-cloud" && from)
+      add({
+        status: "warn",
+        what: "Cloud sessions commit with their own git identity where none is chosen",
+        fix: "set commits.name and commits.email in .ash/config.yml",
+      });
+  } catch (err) {
+    add({ status: "fail", what: message(err), fix: "correct it, or unset it" });
+  }
 }
 
 /** For roles that run OpenCode: its key, by name only, and each model. */
