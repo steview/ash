@@ -27,6 +27,12 @@ export interface ContainerSpec {
   readonly user?: string;
   readonly workdir?: string;
   readonly command?: readonly string[];
+  /**
+   * Runs the image as its own users, without the runtime's user mapping. For
+   * services such as databases, which start as root and hand their data
+   * folders to their own user: kept on the host's id they can't.
+   */
+  readonly imageUsers?: boolean;
 }
 
 /** The container runtimes Ash can drive through their Docker-compatible command lines. */
@@ -179,7 +185,7 @@ export class Docker {
       "--detach",
       "--label",
       "ash=run",
-      ...this.runtime.runArgs,
+      ...(spec.imageUsers ? [] : this.runtime.runArgs),
       ...containerArgs(spec),
     ]);
   }
@@ -203,7 +209,14 @@ export class Docker {
     try {
       const r = await this.execFn(
         this.bin,
-        ["run", "--rm", "--label", "ash=run", ...this.runtime.runArgs, ...containerArgs(spec)],
+        [
+          "run",
+          "--rm",
+          "--label",
+          "ash=run",
+          ...(spec.imageUsers ? [] : this.runtime.runArgs),
+          ...containerArgs(spec),
+        ],
         rest,
       );
       return { ...r, timedOut: state.timedOut || r.timedOut };
