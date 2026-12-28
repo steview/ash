@@ -6,6 +6,21 @@ Ash is inspired by [Bishop](https://github.com/andypike/bishop), Andy Pike's tic
 
 **Status:** early. Ash is being built against a rehearsal sandbox before it works on real projects.
 
+## How Ash fits together
+
+Each part below can be swapped on its own, and each has a working default.
+
+| Part                 | What it is                                                                                                                                                                             | Options today                                                                                            |
+| -------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------- |
+| **Tracker**          | Where tickets live. Ash reads a ticket, posts its plan and questions as comments, and shows progress with `ash:` labels.                                                               | GitHub Issues (default), GitLab issues, Linear                                                           |
+| **Code host**        | Where the repository lives. Ash pushes a branch there and opens the pull request.                                                                                                      | GitHub (default), GitLab                                                                                 |
+| **Coding agent**     | The AI tool that does the work. Each role can use a different one: planner, builder, the two reviewers and the fixer.                                                                  | Claude Code (default), OpenCode                                                                          |
+| **Sandbox**          | Where agents run. Each worker is isolated, with only the ticket's checkout, its services (such as a database) and a filtered network.                                                  | Docker (default, which includes OrbStack, Docker Desktop and Colima), Podman, Claude Code cloud sessions |
+| **Egress proxy**     | The worker's only way out to the internet. It allows the agent's own hosts, package registries and anything you list, and logs the rest.                                               | `enforce` (default), `log`, `off`                                                                        |
+| **Check**            | The project's own definition of done: `.ash/check` runs its tests, linters and so on, and an optional `.ash/mutate` runs mutation testing on the changed code. Both run before review. | Any scripts your stack needs                                                                             |
+| **Control plane**    | `ash serve`. It watches for tickets labelled `ash:go`, runs them in parallel, and records each run in a ledger.                                                                        | Any machine, a server with GitHub App webhooks, or the `ghcr.io/steview/ash` image                       |
+| **Project settings** | `.ash/config.yml` in the project's repository, created by `ash init` and checked by `ash doctor`.                                                                                      | One file per project                                                                                     |
+
 ## Commands
 
 ```sh
