@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, writeFile, mkdir, chmod } from "node:fs/promises";
+import { mkdtemp, readdir, readFile, symlink, writeFile, mkdir, chmod } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
@@ -199,5 +199,31 @@ describe("a cloud step, end to end with a local forge", () => {
 
     await results.remove();
     expect(await git(seed, "ls-remote", "origin", "refs/heads/claude/ash-results/r1")).toBe("");
+  });
+});
+
+describe("a cloud session that leaves links", () => {
+  it("can't have the next step's inputs written through one", async () => {
+    const root = await mkdtemp(join(tmpdir(), "ash-cloud-links-"));
+    const forge = join(root, "forge.git");
+    await run(exec, "git", ["init", "--quiet", "--bare", "--initial-branch", "main", forge]);
+    const results = new ResultsBranch(exec, join(root, "results"), "claude/ash-results/r1");
+    await results.create(forge);
+    await results.addStep("1-build", { "prompt.md": "Go." });
+
+    const session = join(root, "session");
+    const target = join(root, "target");
+    await mkdir(target);
+    await run(exec, "git", ["clone", "--quiet", "--branch", results.branch, forge, session]);
+    await writeFile(join(session, "1-build", "done.json"), '{"head":""}');
+    await symlink(target, join(session, "2-fix"));
+    const git = ["-C", session, "-c", "user.name=s", "-c", "user.email=s@s"];
+    await run(exec, "git", [...git, "add", "--all"]);
+    await run(exec, "git", [...git, "commit", "--quiet", "--message", "Done"]);
+    await run(exec, "git", [...git, "push", "--quiet", "origin", "HEAD"]);
+
+    expect(await results.poll("1-build")).toBeDefined();
+    await expect(results.addStep("2-fix", { "out/x": "text" })).rejects.toThrow(/won't write/);
+    expect(await readdir(target)).toEqual([]);
   });
 });

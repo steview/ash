@@ -1,4 +1,7 @@
-/** Reading and writing in folders that Ash shares with containers. */
+/**
+ * Reading and writing in folders that Ash shares with containers. What runs in
+ * them can leave a link there, which could lead anywhere on this machine.
+ */
 
 import { constants } from "node:fs";
 import { lstat, mkdir, open, realpath, rm, writeFile } from "node:fs/promises";
