@@ -447,6 +447,11 @@ program
   .option("--commit-email <email>", "the email on Ash's commits")
   .option("--credit-agent", "keep the agent's credit to itself in commit messages")
   .option("--no-credit-agent", "leave the agent's credit out of commit messages")
+  .option("--branch-name <template>", "how to name branches, such as feature/{ticket}-{slug}")
+  .option(
+    "--pull-title <template>",
+    'how to title pull requests, such as "{type}: {title} ({ticket})"',
+  )
   .option("--labels", "add Ash's labels to the project (with --yes, --repo does this too)")
   .option("--no-labels", "don't add Ash's labels")
   .addHelpText(

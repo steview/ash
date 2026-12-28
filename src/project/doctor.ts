@@ -8,6 +8,7 @@ import { runtimeFor } from "../docker/docker.js";
 import { ENDPOINT_KEY_ENV, mayKeepCode, openCodeModelProblem } from "../agents/opencode.js";
 import { ROUTINE_ID_ENV, ROUTINE_TOKEN_ENV } from "../cloud/cloud.js";
 import type { Exec } from "../util/exec.js";
+import { branchFor, pullTitle } from "./conventions.js";
 import { agentSettings, loadConfig, ROLES, type Config, type Endpoint } from "./config.js";
 import { chosenIdentity, commitIdentity, creditsAgent } from "./identity.js";
 import { loadServices } from "./services.js";
@@ -394,6 +395,20 @@ async function checkProject(dir: string, add: (f: Finding) => void): Promise<Con
     });
   } else {
     add({ status: "ok", what: `${config.check} is there and executable` });
+  }
+
+  const { pulls } = config;
+  const example = { ticket: "#12", key: "12", title: "Add search", labels: [] };
+  add({
+    status: "ok",
+    what: `A ticket "Add search" gets a branch like ${branchFor(pulls, example)} and a pull request titled "${pullTitle(pulls, example)}"`,
+  });
+  if (pulls.template && !(await isFile(join(dir, pulls.template)))) {
+    add({
+      status: "fail",
+      what: `The pull request template ${pulls.template} is missing`,
+      fix: "add the file, or change pulls.template in .ash/config.yml",
+    });
   }
 
   for (const [script, on] of [

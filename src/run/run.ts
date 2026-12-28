@@ -28,7 +28,10 @@ import { EXTRA_CA_FILE, hash, workerContainerfile } from "../docker/images.js";
 import { Docker, runtimeFor, type ContainerSpec, type Mount } from "../docker/docker.js";
 import { LABELS } from "../hosts/labels.js";
 import {
+  isTicketBranch,
   openPullFor,
+  ticketMarker,
+  ticketOfPull,
   type Comment,
   type Forge,
   type Hosts,
@@ -47,10 +50,18 @@ import {
   RULES_PATH,
   rulesChange,
   rulesPullBody,
-  ticketOfBranch,
   type Push,
 } from "../learn/rules.js";
-import { branchName, learnKey, names, runId, type TicketRef } from "../naming.js";
+import {
+  branchFor,
+  DEFAULT_BODY,
+  fillBody,
+  findTemplate,
+  pullTitle,
+  TEMPLATE_FOLDERS,
+  type TicketNames,
+} from "../project/conventions.js";
+import { learnKey, names, runId, type TicketRef } from "../naming.js";
 import {
   agentSettings,
   ROLES,
@@ -270,11 +281,7 @@ export async function runTicket(
   const { tracker, forge } = hosts;
 
   const issue = await tracker.getIssue(ticket.number);
-  const record = newRecord(
-    ticketLabel(hosts, ticket.number),
-    branchName(ticket, issue.title),
-    folder,
-  );
+  const record = newRecord(ticketLabel(hosts, ticket.number), "", folder);
   log(`Ticket: ${record.ticket} "${issue.title}"`);
 
   const mirror = await perRepo.run(forge.cloneUrl, () => updateMirror(execFn, ashHome, forge));
@@ -285,9 +292,17 @@ export async function runTicket(
   const pull = inReview ? await openPullFor(forge, ticket.key ?? ticket.number) : undefined;
   if (inReview && !pull) {
     throw new Error(
-      `${record.ticket} is labelled ${LABELS.review} but has no open pull request on an ash/${ticket.key ?? String(ticket.number)} branch`,
+      `${record.ticket} is labelled ${LABELS.review}, but Ash can't find its open pull request. It knows it by the hidden first line of the description, or by a branch named ash/${ticket.key ?? String(ticket.number)}-…`,
     );
   }
+  record.branch =
+    pull?.head.ref ??
+    (await freeBranch(
+      execFn,
+      mirror,
+      branchFor(config.pulls, ticketNames(tracker, ticket, issue)),
+      ticket,
+    ));
   const phase = decidePhase({
     issue,
     comments,
@@ -316,7 +331,6 @@ export async function runTicket(
   }
   record.phase = phase.kind;
   if (phase.kind === "respond" && pull) {
-    record.branch = pull.head.ref;
     record.pullRequest = pull.html_url;
   }
 
@@ -408,7 +422,7 @@ async function learnOne(
   const log = opts.log ?? (() => undefined);
   const name = `${forge.path}${forge.kind === "gitlab" ? "!" : "#"}${String(n)}`;
   const pull = await forge.getPull(n);
-  const number = ticketOfBranch(pull.head.ref);
+  const number = ticketOfPull(pull);
   if (number === undefined) throw new Error(`Ash didn't open ${name}: there's no ticket behind it`);
   if (pull.fork) throw new Error(`Ash didn't open ${name}: it comes from a fork`);
   if (!pull.closed_at) throw new Error(`${name} is still open: Ash learns once people finish it`);
@@ -521,6 +535,45 @@ async function peoplesCommits(execFn: Exec, mirror: string, pull: PullRequest): 
   return cut(parts.join("\n\n"));
 }
 
+const ticketNames = (tracker: Tracker, ticket: TicketRef, issue: Issue): TicketNames => ({
+  ticket: tracker.ticketName(ticket.number),
+  key: ticket.key ?? String(ticket.number),
+  title: issue.title,
+  labels: issue.labels.map((l) => l.name),
+});
+
+/**
+ * A name for a new branch that nobody else's branch has. In Ash's own
+ * namespace, an earlier branch for the same ticket is Ash's to replace.
+ */
+async function freeBranch(
+  execFn: Exec,
+  mirror: string,
+  wanted: string,
+  ticket: TicketRef,
+): Promise<string> {
+  const refs = await run(execFn, "git", [
+    "-C",
+    mirror,
+    "for-each-ref",
+    "--format=%(refname)",
+    "refs/heads/",
+  ]);
+  const branches = refs.split("\n").map((r) => r.replace(/^refs\/heads\//, ""));
+  const above = branches.find((b) => b && wanted.startsWith(`${b}/`));
+  if (above) {
+    throw new Error(
+      `Git can't have a branch ${wanted} beside one called ${above}. Delete that one, or change pulls.branch in .ash/config.yml.`,
+    );
+  }
+  if (isTicketBranch(wanted, ticket.key ?? ticket.number)) return wanted;
+  const taken = (name: string): boolean =>
+    branches.some((b) => b === name || b.startsWith(`${name}/`));
+  let name = wanted;
+  for (let n = 2; taken(name); n += 1) name = `${wanted}-${String(n)}`;
+  return name;
+}
+
 function newRecord(ticket: string, branch: string, folder: string): RunRecord {
   return {
     ticket,
@@ -580,6 +633,8 @@ class TicketRun {
   private services: Service[] = [];
   /** The project has rules from people's reviews, given to agents as `/ash/in/rules.md`. */
   private hasRules = false;
+  /** The project has its own pull request template, given to the builder. */
+  private hasTemplate = false;
   private extraCa: string | undefined;
   private scanner: SecurityScanner | undefined;
   /** The commit the latest security scan looked at. */
@@ -692,6 +747,7 @@ class TicketRun {
     const rules = await this.fileAt(this.record.phase === "learn" ? start : base, RULES_PATH);
     this.hasRules = rules.trim() !== "";
     if (this.hasRules) await this.writeInput("rules.md", rules);
+    if (this.record.phase === "build" || this.record.phase === "respond") await this.pullTemplate();
   }
 
   /** For cloud runs: the results branch, which carries each step's inputs and outputs. */
@@ -1097,7 +1153,7 @@ class TicketRun {
       from,
       ...(hasBase.code === 0 ? [] : ["-p", base]),
       "-m",
-      `(${this.tracker.ticketName(this.ticket.number)}) ${this.issue.title}`,
+      this.title(),
     );
     await this.git("reset", "--quiet", "--soft", commit);
     this.record.commits = await this.countCommits();
@@ -1244,6 +1300,9 @@ class TicketRun {
         planUrl: plan?.html_url,
         reviews: gate.reviews,
         closingLine: this.tracker.closingLine(this.ticket.number),
+        layout: this.config.pulls.body,
+        ticketName: this.tracker.ticketName(this.ticket.number),
+        ticketUrl: this.issue.html_url,
         pushes: [...parsePushes(pull.body), { from: pull.head.sha, to: pushed }],
         screenshots: screenshotSection(this.record.gate.screenshots, this.forge),
       }),
@@ -1410,10 +1469,17 @@ class TicketRun {
     }
     if (await this.heldBack(stop)) return;
     await this.screenshots();
-    const pushed = await this.push(this.record.branch, "--force");
+    // Only a branch in Ash's own namespace can be a leftover to replace. Any other
+    // must still be new, or this would overwrite someone's work.
+    const { branch } = this.record;
+    const own = isTicketBranch(branch, this.ticket.key ?? this.ticket.number);
+    const pushed = await this.push(
+      branch,
+      own ? "--force" : `--force-with-lease=refs/heads/${branch}:`,
+    );
     const summary = (await this.readOutput("summary.md")).trim();
     const pr = await this.forge.createPull({
-      title: `${this.record.gate.unverified ? "[unverified] " : ""}(${this.tracker.ticketName(this.ticket.number)}) ${this.issue.title}`,
+      title: `${this.record.gate.unverified ? "[unverified] " : ""}${this.title()}`,
       head: this.record.branch,
       base: this.config.base,
       draft: !approved,
@@ -1427,6 +1493,9 @@ class TicketRun {
         planUrl: plan?.html_url,
         reviews,
         closingLine: this.tracker.closingLine(this.ticket.number),
+        layout: this.config.pulls.body,
+        ticketName: this.tracker.ticketName(this.ticket.number),
+        ticketUrl: this.issue.html_url,
         pushes: [{ from: this.record.base, to: pushed }],
         screenshots: screenshotSection(this.record.gate.screenshots, this.forge),
       }),
@@ -1470,6 +1539,28 @@ class TicketRun {
       "build",
       false,
     );
+  }
+
+  /** The title of the ticket's pull request. */
+  private title(): string {
+    return pullTitle(this.config.pulls, ticketNames(this.tracker, this.ticket, this.issue));
+  }
+
+  /** Gives the builder the project's own pull request template, if it has one. */
+  private async pullTemplate(): Promise<void> {
+    const { template } = this.config.pulls;
+    if (template === false) return;
+    const { base } = this.record;
+    const list = async (...paths: string[]): Promise<string[]> =>
+      (await this.workspace.own("ls-tree", "--name-only", base, ...paths)).split("\n");
+    const path =
+      template ??
+      findTemplate(this.forge.kind, [...(await list()), ...(await list(...TEMPLATE_FOLDERS))]);
+    // From the base, like the rules: what people merged, not what the branch says.
+    const text = path === undefined ? "" : await this.fileAt(base, path);
+    if (template && !text.trim()) this.log(`No pull request template: ${template} isn't there`);
+    this.hasTemplate = text.trim() !== "";
+    if (this.hasTemplate) await this.writeInput("pull-request-template.md", text);
   }
 
   /** Runs both reviewers in turn and reads their verdicts. */
@@ -1969,6 +2060,9 @@ class TicketRun {
       environment_note: this.cloud
         ? ""
         : `This container and its services come from \`${this.config.image}\` and \`${this.config.services}\` on \`${this.config.base}\`. You may change those files if the ticket needs it, but nothing here or in Ash's checks sees the change until people merge it: if your work depends on that, say so in your summary.`,
+      template_note: this.hasTemplate
+        ? 'This project has its own pull request template, in `/ash/in/pull-request-template.md`. Write `/ash/out/summary.md` by filling that in, in place of any other shape described here. Keep its headings and their order, and leave out its instructions and comments. Tick a box only if it is true and you made sure of it; leave the others unticked. Write "Not applicable" where a part doesn\'t apply. Ash adds the link to the ticket and the results of its checks itself.'
+        : "",
       check: this.config.check,
       base: `${this.config.base} (${this.record.base.slice(0, 7)})`,
       rules_note: this.hasRules
@@ -2393,6 +2487,10 @@ export function prBody(p: {
   reviews: readonly Review[];
   /** Links the pull request to its ticket. Default `Closes #<number>`. */
   closingLine?: string;
+  /** The description's template, and how people name and reach the ticket. */
+  layout?: string;
+  ticketName?: string;
+  ticketUrl?: string;
   /** Ash's own pushes, so it can later tell which commits people added. */
   pushes?: readonly Push[];
   /** The part that shows how the change looks. */
@@ -2402,13 +2500,6 @@ export function prBody(p: {
   const approved = gateMet(r, p.reviews);
   const fence = (text: string): string => `\`\`\`\n${text}\n\`\`\``;
   const lines = [
-    p.closingLine ?? `Closes #${String(p.ticket.number)}`,
-    "",
-    p.summary || "_The agent did not write a summary._",
-    "",
-    ...(p.screenshots ? [p.screenshots, ""] : []),
-    "---",
-    "",
     approved
       ? "**Ash's quality gate was met.**"
       : r.gate.unverified
@@ -2452,6 +2543,18 @@ export function prBody(p: {
   lines.push(
     `Run by Ash from \`${r.base.slice(0, 7)}\`, ${String(r.commits)} ${r.commits === 1 ? "commit" : "commits"}. Agents: ${agents || "none"}.`,
   );
-  if (p.pushes?.length) lines.push("", pushesMarker(p.pushes));
-  return lines.join("\n");
+  const body = fillBody(p.layout ?? DEFAULT_BODY, {
+    closes: p.closingLine ?? `Closes #${String(p.ticket.number)}`,
+    ticket: p.ticketName ?? `#${String(p.ticket.number)}`,
+    url: p.ticketUrl ?? "",
+    summary: p.summary || "_The agent did not write a summary._",
+    screenshots: p.screenshots ?? "",
+    report: lines.join("\n"),
+  });
+  return [
+    ticketMarker(p.ticket.key ?? p.ticket.number),
+    // Agents wrote parts of this: only Ash's own hidden lines may look like Ash's.
+    body.replace(/<!--\s*ash:/gi, "<!-- "),
+    ...(p.pushes?.length ? ["", pushesMarker(p.pushes)] : []),
+  ].join("\n");
 }

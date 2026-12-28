@@ -69,7 +69,7 @@ const UNKNOWN: Stack = {
 
 /** A new project's `.ash/config.yml`, before anyone changes a setting. */
 export const CONFIG_TEMPLATE =
-  "# Only the settings this project changes from Ash's defaults.\n# `ash doctor` prints every setting in effect.\n#\n# plan_review: true\n# commits:\n#   name: Your Name\n#   email: you@example.com\n# agent:\n#   model: sonnet\n# review:\n#   max_fix_rounds: 2\n# caches:\n#   - /root/.cache\n";
+  '# Only the settings this project changes from Ash\'s defaults.\n# `ash doctor` prints every setting in effect.\n#\n# plan_review: true\n# commits:\n#   name: Your Name\n#   email: you@example.com\n# pulls:\n#   branch: ash/{key}-{slug}\n#   title: "({ticket}) {title}"\n# agent:\n#   model: sonnet\n# review:\n#   max_fix_rounds: 2\n# caches:\n#   - /root/.cache\n';
 
 /** The check Ash suggests for a stack, on one line. */
 export const defaultCheck = (stack: Stack, files: ReadonlySet<string>): string =>

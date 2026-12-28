@@ -28,3 +28,5 @@ Finish by writing `/ash/out/summary.md` for the person reviewing the pull reques
 - **What changed**: two to five bullet points.
 - **How it was checked**: the tests you added and the result of `{{check}}`.
 - **Anything for the reviewer**: decisions you made, anything left undone, or questions. Write "Nothing" if there is nothing.
+
+{{template_note}}
