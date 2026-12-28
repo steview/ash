@@ -1,6 +1,6 @@
 {
   "name": "@steview/ash",
-  "version": "0.1.1",
+  "version": "0.2.0",
   "description": "A stack-agnostic software factory that turns tickets into reviewed pull requests.",
   "license": "Apache-2.0",
   "author": "Steven Wake",

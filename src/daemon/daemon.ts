@@ -1,6 +1,7 @@
 import { refreshEpicTree } from "../hosts/epic.js";
 import { LABELS } from "../hosts/labels.js";
 import { isTicketBranch, type Hosts, type Issue } from "../hosts/types.js";
+import { whyNotReleased } from "../hosts/trust.js";
 import { ticketOfBranch } from "../learn/rules.js";
 import { learnKey, type TicketRef } from "../naming.js";
 import type { AgentUsage } from "../agents/usage.js";
@@ -190,15 +191,12 @@ export class Daemon {
     const released = await repo.tracker.issuesWithLabel(LABELS.go);
     const releasedKeys = new Set(released.map((i) => ticketKey(repo, i.number)));
     for (const key of await this.claimConflicted(repo)) releasedKeys.add(key);
+    const active = new Set(this.opts.store.active().map((r) => r.ticket));
     for (const issue of released) {
       const key = ticketKey(repo, issue.number);
-      const reason = await this.whyNot(repo, issue);
-      if (reason) {
-        if (this.skipped.get(key) !== reason) this.log(`${key}: not starting: ${reason}`);
-        this.skipped.set(key, reason);
-        continue;
-      }
-      this.skipped.delete(key);
+      // Already queued or running: a run looks again as it starts, so don't ask every poll.
+      if (active.has(key)) continue;
+      if (this.skip(key, await this.whyNot(repo, issue))) continue;
       if (this.opts.store.claim(key, this.now()) !== undefined) {
         this.log(`${key}: queued "${issue.title}"`);
       }
@@ -213,6 +211,17 @@ export class Daemon {
     }
   }
 
+  /** Logs why a ticket isn't starting, once for each reason. False when there is none. */
+  private skip(key: string, reason: string | undefined): boolean {
+    if (!reason) {
+      this.skipped.delete(key);
+      return false;
+    }
+    if (this.skipped.get(key) !== reason) this.log(`${key}: not starting: ${reason}`);
+    this.skipped.set(key, reason);
+    return true;
+  }
+
   /** Why a released ticket can't start now, or undefined if it can. */
   private async whyNot(repo: Hosts, issue: Issue): Promise<string | undefined> {
     if (has(issue, LABELS.epic)) return "it is an epic; release its sub-issues instead";
@@ -220,7 +229,7 @@ export class Daemon {
     if (blockers.length) {
       return `blocked by ${blockers.map((b) => repo.tracker.ticketName(b.number)).join(", ")}`;
     }
-    return undefined;
+    return whyNotReleased(await repo.tracker.history(issue.number), true);
   }
 
   /**
@@ -246,6 +255,7 @@ export class Daemon {
       if (pull.mergeable !== false) continue;
       keys.push(key);
       if (this.conflictTried.get(key) === pull.head.sha) continue;
+      if (this.skip(key, whyNotReleased(await repo.tracker.history(issue.number), false))) continue;
       if (this.opts.store.claim(key, this.now()) !== undefined) {
         this.conflictTried.set(key, pull.head.sha);
         this.log(`${key}: queued: its pull request has merge conflicts`);

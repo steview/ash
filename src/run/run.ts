@@ -34,6 +34,7 @@ import {
   type PullRequest,
   type Tracker,
 } from "../hosts/types.js";
+import { whyNotReleased } from "../hosts/trust.js";
 import {
   finishRules,
   parsePushes,
@@ -91,6 +92,8 @@ export interface RunOptions {
   agentOverride?: Partial<AgentSettings>;
   /** Build without a reviewed plan, as if the ticket were labelled ash:no-plan. */
   skipPlan?: boolean;
+  /** A person named this ticket to Ash themselves, which releases it as `ash:go` would. */
+  byHand?: boolean;
   log?: (line: string) => void;
   /** Show agent output as it happens, and the end of a check's output when it fails. */
   echo?: boolean;
@@ -243,8 +246,18 @@ export async function runTicket(
   if (phase.kind === "refuse") {
     throw new Error(`Ash won't work on ${record.ticket}: ${phase.reason}`);
   }
-  if (phase.kind === "wait") {
-    log(`Nothing to do yet: ${phase.reason}`);
+  // Asked after the ticket was read, so a change made since then counts too.
+  const held =
+    phase.kind === "wait"
+      ? phase.reason
+      : opts.byHand
+        ? undefined
+        : whyNotReleased(
+            await tracker.history(ticket.number),
+            issue.labels.some((l) => l.name === LABELS.go),
+          );
+  if (phase.kind === "wait" || held) {
+    log(`Nothing to do yet: ${held ?? ""}`);
     record.outcome = "waiting";
     record.endedAt = new Date().toISOString();
     return record;
@@ -345,12 +358,21 @@ async function learnOne(
   const pull = await forge.getPull(n);
   const number = ticketOfBranch(pull.head.ref);
   if (number === undefined) throw new Error(`Ash didn't open ${name}: there's no ticket behind it`);
+  if (pull.fork) throw new Error(`Ash didn't open ${name}: it comes from a fork`);
   if (!pull.closed_at) throw new Error(`${name} is still open: Ash learns once people finish it`);
 
   const ref: TicketRef = { owner: repo.owner, repo: repo.repo, number, key: learnKey(n) };
   const ashHome = opts.home ?? process.env.ASH_HOME ?? join(homedir(), ".ash");
   const folder = join(ashHome, "runs", runId(ref));
-  const issue = await tracker.getIssue(number);
+  const ticket = await tracker.getIssue(number);
+  const unread = whyNotReleased(await tracker.history(number), false);
+  const issue: Issue = unread
+    ? {
+        ...ticket,
+        title: "(left out)",
+        body: "Ash left out this ticket's text: it changed after the ticket was released.",
+      }
+    : ticket;
   const record = newRecord(name, RULES_BRANCH, folder);
   record.phase = "learn";
   log(`Learning from ${name} "${pull.title}"`);

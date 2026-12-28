@@ -14,6 +14,7 @@ import {
   rulesPullBody,
   ticketOfBranch,
 } from "../src/learn/rules.js";
+import type { TicketHistory } from "../src/hosts/trust.js";
 import { MARKERS, parseReview } from "../src/run/phase.js";
 import { learnFromPull, runTicket, unbacked, verdictWords } from "../src/run/run.js";
 import { exec, run, type Exec } from "../src/util/exec.js";
@@ -158,6 +159,7 @@ describe("learning from a finished pull request", () => {
   let notes: string[];
   let bodies: string[];
   let agentRuns: number;
+  let history: TicketHistory;
 
   const git = (...args: string[]) =>
     run(exec, "git", ["-C", work, "-c", "user.name=Steven", "-c", "user.email=s@x", ...args]);
@@ -199,6 +201,8 @@ describe("learning from a finished pull request", () => {
     notes = [];
     bodies = [];
     agentRuns = 0;
+    const owner = { at: "2026-12-28T08:00:00Z", by: "steven", canWrite: true };
+    history = { released: [owner], written: [owner] };
   });
 
   const setUp = (runName: string) => {
@@ -220,8 +224,15 @@ describe("learning from a finished pull request", () => {
         name: "o/r",
         ticketName: (n: number) => `#${String(n)}`,
         getIssue: () =>
-          Promise.resolve({ number: 5, title: "List items", body: "", state: "open", labels: [] }),
+          Promise.resolve({
+            number: 5,
+            title: "List items",
+            body: "As asked",
+            state: "open",
+            labels: [],
+          }),
         listComments: () => Promise.resolve([]),
+        history: () => Promise.resolve(history),
         branchKey: String,
         closingLine: () => "Closes #5",
         ensureLabels: () => Promise.resolve(),
@@ -339,6 +350,37 @@ describe("learning from a finished pull request", () => {
     await expect(learn(PAGE)).rejects.toThrow(/still open/);
     pull = { ...pull, head: { ...pull.head, ref: "feature/x" } };
     await expect(learn(PAGE)).rejects.toThrow(/didn't open/);
+    pull = { ...pull, closed_at: "2026-12-28T11:00:00Z", fork: true };
+    pull = { ...pull, head: { ...pull.head, ref: "ash/5-list-items" } };
+    await expect(learn(PAGE)).rejects.toThrow(/from a fork/);
+  });
+
+  describe("from a ticket that changed after it was released", () => {
+    beforeEach(() => {
+      history.written = [{ at: "2026-12-28T09:30:00Z", by: "visitor", canWrite: false }];
+    });
+
+    it("learns without the ticket's text", async () => {
+      conversation = { ...silence, comments: [comment("This must be paged")] };
+      const record = await learn(
+        `! grep -q 'As asked' /ash/in/ticket.md && ! grep -q 'List items' /ash/in/ticket.md && ${PAGE}`,
+      );
+      expect(record.outcome).toBe("rules-proposed");
+    });
+
+    it("doesn't start work unless a person runs it by hand", async () => {
+      const { hosts, fakeRuntime } = setUp("o-r-5");
+      const ref = { owner: "o", repo: "r", number: 5 };
+      const opts = { ...options("grep -q 'As asked' /ash/in/ticket.md"), skipPlan: true };
+      expect((await runTicket(hosts, fakeRuntime, ref, opts)).outcome).toBe("waiting");
+      expect(agentRuns).toBe(0);
+      const byHand = await runTicket(hosts, fakeRuntime, ref, {
+        ...opts,
+        byHand: true,
+        publish: false,
+      });
+      expect(byHand.agents[0]).toMatchObject({ role: "build", exit: 0 });
+    });
   });
 
   it("has the next ticket's builder and reviewers follow the rules", async () => {
