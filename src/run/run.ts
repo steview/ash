@@ -457,9 +457,23 @@ class TicketRun {
         network: this.network,
         alias: s.name,
         env: s.env,
+        imageUsers: true,
       });
       this.started.push(name);
-      if (s.ready) await this.docker.waitUntil(name, s.ready);
+      if (s.ready) {
+        try {
+          await this.docker.waitUntil(name, s.ready);
+        } catch (err) {
+          // Keep the service's own output: it says why it never became ready.
+          const log = await this.docker.logs(name).catch(() => "");
+          await writeFile(join(this.dirs.logs, `service-${s.name}.log`), log);
+          const tail = log.trim().split("\n").slice(-5).join("\n");
+          throw new Error(
+            `${err instanceof Error ? err.message : String(err)}${tail ? `\n${s.name} said:\n${tail}` : ""}`,
+            { cause: err },
+          );
+        }
+      }
       this.log(`Started ${s.name}`);
     }
   }

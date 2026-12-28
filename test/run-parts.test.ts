@@ -337,6 +337,23 @@ describe("container timeouts", () => {
 });
 
 describe("container runtimes", () => {
+  it("lets services run as their image's own users under rootless Podman", async () => {
+    const { runtimeFor, Docker } = await import("../src/docker/docker.js");
+    const calls: string[][] = [];
+    const podman = new Docker(
+      async (cmd, args) => {
+        await Promise.resolve();
+        calls.push([cmd, ...args]);
+        return { code: 0, stdout: "", stderr: "", timedOut: false };
+      },
+      runtimeFor("podman", true),
+    );
+    await podman.start({ name: "db", image: "postgres:17", imageUsers: true });
+    await podman.start({ name: "worker", image: "w" });
+    expect(calls[0]).not.toContain("--userns=keep-id");
+    expect(calls[1]).toContain("--userns=keep-id");
+  });
+
   it("drives Podman like Docker, keeping the host user's id when rootless", async () => {
     const { runtimeFor, Docker } = await import("../src/docker/docker.js");
     expect(runtimeFor("docker")).toMatchObject({
