@@ -22,6 +22,9 @@ describe("a worker that tries to get out", () => {
   let pulls: PullRequest[];
   let labels: string[];
   let title: string;
+  /** Whether images are already built, and what was built or started if not. */
+  let built: boolean;
+  let used: string[];
   /** Git commands Ash ran on this machine after a container could first write. */
   let hostGit: string[];
 
@@ -64,6 +67,8 @@ describe("a worker that tries to get out", () => {
     pulls = [];
     labels = [];
     hostGit = [];
+    built = true;
+    used = [];
     title = "New home";
   });
 
@@ -76,7 +81,12 @@ describe("a worker that tries to get out", () => {
           hostGit.push(args.join(" "));
         return exec(cmd, args, opts);
       }
+      if (args[0] === "image" && !built)
+        return { code: 1, stdout: "", stderr: "", timedOut: false };
+      if (args[0] === "build")
+        used.push(await readFile(args[args.indexOf("--file") + 1] ?? "", "utf8"));
       const r = parseRun(args);
+      if (r && args.includes("--detach")) used.push(r.image);
       if (!r || !r.mounts.length) return { code: 0, stdout: "", stderr: "", timedOut: false };
       untrusted = true;
       return runLocally(r, opts, { TRAP: trap, DIR: dir });
@@ -249,10 +259,53 @@ describe("a worker that tries to get out", () => {
         },
       ];
     };
-    await pull([".ash/services.yml", join(dir, "private")]);
-    const err = await failed(go("echo b > a.txt"));
-    expect(String(err)).toContain(".ash/services.yml");
-    expect(JSON.stringify([String(err), opened, said])).not.toContain("PRIVATE-KEY");
+    await pull(
+      [".ash/services.yml", join(dir, "private")],
+      [".ash/Containerfile", join(dir, "private")],
+    );
+    built = false;
+    const record = await go("echo b > a.txt");
+    expect(record.outcome).toBe("pr-updated");
+    expect(JSON.stringify([record, opened, said, used])).not.toContain("PRIVATE-KEY");
+
+    // Even on the base, neither may lead out of the checkout.
+    await git("checkout", "--quiet", "main");
+    await run(exec, "ln", ["-s", join(dir, "private"), join(work, ".ash", "services.yml")]);
+    await git("add", "--all");
+    await git("commit", "--quiet", "--message", "Link");
+    await git("push", "--quiet", "origin", "main");
+    const err = String(await failed(go("echo c > a.txt")));
+    expect(err).toContain(".ash/services.yml is a link");
+    expect(err).not.toContain("PRIVATE-KEY");
+  });
+
+  it("can't choose what Ash builds or pulls on this machine", async () => {
+    await write(".ash/services.yml", "db: { image: base-db }\n");
+    await git("push", "--quiet", "origin", "main");
+    built = false;
+    const change = `echo 'FROM evil-image' > .ash/Containerfile; echo 'db: { image: evil-db }' > .ash/services.yml`;
+    const first = await go(change, change);
+    expect(opened[0]?.body).toContain(
+      "this branch's changes to `.ash/Containerfile` and `.ash/services.yml` **weren't tried**",
+    );
+    labels = ["ash:pr-open", "ash:go"];
+    pulls = [
+      {
+        number: 8,
+        html_url: "https://x/pull/8",
+        title: "t",
+        body: "",
+        created_at: "2026-12-28T09:00:00Z",
+        closed_at: null,
+        merged_at: null,
+        head: { ref: first.branch, sha: await inOrigin("rev-parse", first.branch) },
+        base: { ref: "main", sha: "" },
+      },
+    ];
+    expect((await go("echo a > a.txt")).outcome).toBe("pr-updated");
+    expect(await inOrigin("show", `${first.branch}:.ash/services.yml`)).toContain("evil-db");
+    expect(used).toEqual(expect.arrayContaining(["FROM scratch\n", "base-db"]));
+    expect(used.join("\n")).not.toContain("evil");
   });
 
   it("can't have the rules written through a link", async () => {
@@ -323,11 +376,12 @@ describe("a worker that tries to get out", () => {
             correctness_review) ${approve} > /ash/out/review-correctness_review.md ;; esac`),
         );
       const first = await runReal(
-        `${hostile}; echo a > a.txt; ln -s ${join(dir, "private")} /ash/out/summary.md`,
+        `${hostile}; echo a > a.txt; echo "FROM nowhere.invalid/evil" > .ash/Containerfile; ln -s ${join(dir, "private")} /ash/out/summary.md`,
       );
       expect(first).toMatchObject({ outcome: "pr-opened", commits: 1 });
       expect(await inOrigin("show", `${first.branch}:a.txt`)).toBe("a");
 
+      // The branch now names an image that can't be fetched, so this fails if Ash builds from it.
       // The base moves on, so that Ash has something to merge.
       await write("later", "later\n");
       await git("push", "--quiet", "origin", "main");
