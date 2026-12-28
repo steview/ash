@@ -479,9 +479,17 @@ program
     "--repo <project>",
     "the project, such as owner/name, gitlab:group/name or owner/name@linear:TEAM (default: from the origin remote)",
   )
+  .option(
+    "--config <path>",
+    "a config outside the project for several projects to share, made if it isn't there",
+  )
+  .option(
+    "--containerfile <path>",
+    "the Dockerfile for the containers agents work in, made if it isn't there. Outside the project, several projects can share it",
+  )
   .option("--base <branch>", "the branch Ash works from (default: the remote's default branch)")
   .option("--check <command>", "the command that says whether the project is healthy")
-  .option("--base-image <image>", "the container image to start .ash/Containerfile from")
+  .option("--base-image <image>", "the container image a new Containerfile starts from")
   .option("--sandbox <where>", "where agents run: docker, podman or claude-cloud")
   .option("--routine <id>", "for claude-cloud: the routine's API trigger id")
   .option("--agent <agent>", "the coding agent: claude-code or opencode")

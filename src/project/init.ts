@@ -1,5 +1,6 @@
 import { access, chmod, mkdir, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
+import { isShared, locate } from "./shared.js";
 
 /**
  * A starting point for a project's `.ash/` folder, chosen from the files at
@@ -71,6 +72,16 @@ const UNKNOWN: Stack = {
 export const CONFIG_TEMPLATE =
   '# Only the settings this project changes from Ash\'s defaults.\n# `ash doctor` prints every setting in effect.\n#\n# plan_review: true\n# commits:\n#   name: Your Name\n#   email: you@example.com\n# pulls:\n#   branch: ash/{key}-{slug}\n#   title: "({ticket}) {title}"\n# agent:\n#   model: sonnet\n# review:\n#   max_fix_rounds: 2\n# caches:\n#   - /root/.cache\n';
 
+const CONFIG = ".ash/config.yml";
+
+/** The top of a config that several projects share. */
+export const SHARED_HEADER =
+  "# Ash settings that several projects share. A project uses them by naming this\n# file as `extends` in its own .ash/config.yml, where anything it sets wins.\n# A change here applies to all of them from their next run.\n";
+
+/** The top of the config of a project that extends a shared one. */
+export const EXTENDS_HEADER =
+  "# This project starts from the shared settings in the file named here.\n# Anything set below wins over them. `ash doctor` prints every setting in effect.\n";
+
 /** The check Ash suggests for a stack, on one line. */
 export const defaultCheck = (stack: Stack, files: ReadonlySet<string>): string =>
   stack.check(files).replaceAll("\n", " && ");
@@ -92,51 +103,59 @@ export interface InitResult {
 export interface InitFiles {
   /** The body of `.ash/check`. */
   check?: string;
-  /** The image `.ash/Containerfile` starts from. */
+  /** The image a new Containerfile starts from. */
   baseImage?: string;
+  /** Where the Containerfile is, as the config names it. Default `.ash/Containerfile`. */
+  image?: string;
+  /** A new config for several projects to share. One that is there is kept. */
+  sharedConfig?: { path: string; text: string };
   /** The text of `.ash/config.yml`. Unlike the others, it replaces a file that is there. */
   config?: string;
 }
 
 /**
- * Writes `.ash/Containerfile`, `.ash/check` and `.ash/config.yml` into a
- * checkout. A file that is already there is kept, unless `own.config` changes it.
+ * Writes the Containerfile, `.ash/check` and `.ash/config.yml` for a checkout,
+ * and the shared config if there is a new one. A file that is already there is
+ * kept, unless `own.config` changes it.
  */
 export async function initProject(
   dir: string,
   files: ReadonlySet<string>,
   own: InitFiles = {},
+  env: NodeJS.ProcessEnv = process.env,
 ): Promise<InitResult> {
   const found = detectStacks(files);
   const stack = found[0] ?? UNKNOWN;
-  const ash = join(dir, ".ash");
-  await mkdir(ash, { recursive: true });
   const plan: [string, string, number][] = [
     [
-      "Containerfile",
+      own.image ?? ".ash/Containerfile",
       own.baseImage
         ? `${header("add the tools your check needs")}FROM ${own.baseImage}\n`
         : stack.containerfile,
       0o644,
     ],
     [
-      "check",
+      ".ash/check",
       `#!/bin/sh\n# Ash runs this from the repository root to decide whether the project is healthy.\n# It must exit 0 on a healthy project. Keep it the same as your CI.\nset -eu\n${own.check ?? stack.check(files)}\n`,
       0o755,
     ],
-    ["config.yml", own.config ?? CONFIG_TEMPLATE, 0o644],
+    ...(own.sharedConfig
+      ? [[own.sharedConfig.path, own.sharedConfig.text, 0o644] as [string, string, number]]
+      : []),
+    [CONFIG, own.config ?? CONFIG_TEMPLATE, 0o644],
   ];
   const written: string[] = [];
   const kept: string[] = [];
   for (const [name, text, mode] of plan) {
-    const path = join(ash, name);
-    if ((await exists(path)) && !(name === "config.yml" && own.config !== undefined)) {
-      kept.push(`.ash/${name}`);
+    const path = isShared(name) ? locate(name, env) : join(dir, name);
+    if ((await exists(path)) && !(name === CONFIG && own.config !== undefined)) {
+      kept.push(name);
       continue;
     }
+    await mkdir(dirname(path), { recursive: true });
     await writeFile(path, text, { mode });
     await chmod(path, mode);
-    written.push(`.ash/${name}`);
+    written.push(name);
   }
   return { stack: stack.name, others: found.slice(1).map((s) => s.name), written, kept };
 }
