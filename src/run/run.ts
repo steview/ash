@@ -175,6 +175,8 @@ export interface Gate {
   stale?: true;
   /** What the scans for secrets and vulnerable dependencies found, once they have run. */
   security?: SecurityResult;
+  /** The image and services files the branch changes. The run used the base's. */
+  environment?: string[];
   /** How the change looks, if the project takes screenshots. */
   screenshots?: ScreenshotResult;
 }
@@ -219,6 +221,8 @@ interface Dirs {
   logs: string;
   /** Where commits come out of the workspace. Workers don't see it. */
   transfer: string;
+  /** The base as people merged it, which the images and services come from. Workers don't see it. */
+  base: string;
 }
 
 /** The most of one file a worker leaves in /ash/out that Ash reads, in bytes. */
@@ -608,6 +612,7 @@ class TicketRun {
       output: join(folder, "out"),
       logs: join(folder, "logs"),
       transfer: join(folder, "transfer"),
+      base: join(folder, "base"),
     };
     this.tracker = hosts.tracker;
     this.forge = hosts.forge;
@@ -637,7 +642,7 @@ class TicketRun {
   async setUp(): Promise<void> {
     // `home` is kept between runs, so agent sessions and settings survive.
     const { workspace, input, output, logs, transfer } = this.dirs;
-    for (const d of [workspace, input, output, logs, transfer])
+    for (const d of [workspace, input, output, logs, transfer, this.dirs.base])
       await rm(d, { recursive: true, force: true });
     for (const d of [workspace, this.dirs.home, input, output, logs, transfer]) {
       await mkdir(d, { recursive: true });
@@ -701,14 +706,16 @@ class TicketRun {
   }
 
   private async setUpContainers(): Promise<void> {
-    const { workspace } = this.dirs;
+    // Not from the branch: building an image and pulling a service's aren't held to the egress
+    // allowlist, so what they fetch has to be something people have merged.
+    await this.workspace.checkOut(this.record.base, this.dirs.base);
     const user = workerUser();
     this.extraCa = this.env.ASH_EXTRA_CA_CERT
       ? await readFile(this.env.ASH_EXTRA_CA_CERT, "utf8")
       : undefined;
     // Learning only reads, so it needs no database or other service.
     this.services =
-      this.record.phase === "learn" ? [] : await loadServices(workspace, this.config.services);
+      this.record.phase === "learn" ? [] : await loadServices(this.dirs.base, this.config.services);
     const changesCode = this.record.phase === "build" || this.record.phase === "respond";
     if (changesCode) await this.securityScanner().prepare();
     const image = await this.imageFor(this.agent("build").agent);
@@ -998,7 +1005,19 @@ class TicketRun {
       verdict: r.verdict,
       evidence: r.evidence !== false,
     }));
+    const environment = await this.environmentChanges();
+    if (environment.length) this.record.gate.environment = environment;
     return { reviews, checkTail, mutationTail, ...(stop ? { stop } : {}) };
+  }
+
+  /** Which of the files that say what workers run in the branch changes. */
+  private async environmentChanges(): Promise<string[]> {
+    // A cloud session has an environment of its own.
+    if (this.cloud) return [];
+    const range = `${this.record.base}...${await this.workspace.bring()}`;
+    const files = [this.config.image, this.config.services];
+    const changed = await this.workspace.own("diff", "--name-only", range, "--", ...files);
+    return changed.split("\n").filter(Boolean);
   }
 
   private securityScanner(): SecurityScanner {
@@ -1926,7 +1945,7 @@ class TicketRun {
       buildImages(
         this.docker,
         this.ticket,
-        this.dirs.workspace,
+        this.dirs.base,
         this.config,
         agent,
         this.log,
@@ -1946,6 +1965,9 @@ class TicketRun {
       screens_note: takesScreenshots
         ? `This project shows its user interface in the pull request: after you finish, Ash runs \`${screenshots}\` on the base and on your branch, and shows the images that differ. If your change alters what people see, make sure the script takes a picture of each screen or state you changed, and commit any change to it. To see your work, run it with \`ASH_SCREENSHOTS\` set to a new folder under \`/tmp\`, then look at the images.`
         : "",
+      environment_note: this.cloud
+        ? ""
+        : `This container and its services come from \`${this.config.image}\` and \`${this.config.services}\` on \`${this.config.base}\`. You may change those files if the ticket needs it, but nothing here or in Ash's checks sees the change until people merge it: if your work depends on that, say so in your summary.`,
       check: this.config.check,
       base: `${this.config.base} (${this.record.base.slice(0, 7)})`,
       rules_note: this.hasRules
@@ -2236,22 +2258,22 @@ async function prepareWorkspace(
 async function buildImages(
   docker: Docker,
   t: TicketRef,
-  workspace: string,
+  /** The checkout to build from. */
+  dir: string,
   config: Config,
   agent: AgentProvider,
   log: (line: string) => void,
   logs: string,
   extraCa: string | undefined,
 ): Promise<string> {
-  // The branch can be an agent's work, so neither may lead out of the checkout.
-  const stackText = await readInside(workspace, config.image);
-  const containerfile = await insidePath(workspace, config.image);
+  const stackText = await readInside(dir, config.image);
+  const containerfile = await insidePath(dir, config.image);
   if (stackText === undefined || containerfile === undefined) {
     throw new Error(
-      `No stack image: ${config.image} is missing. Add one, or set "image" in .ash/config.yml.`,
+      `No stack image: ${config.image} is missing on ${config.base}. Add one, or set "image" in .ash/config.yml.`,
     );
   }
-  const context = (await insidePath(workspace, ".ash")) ?? join(workspace, ".ash");
+  const context = (await insidePath(dir, ".ash")) ?? join(dir, ".ash");
   const stackTag = names.stackImage(t.repo, hash(stackText));
   if (!(await docker.imageExists(stackTag))) {
     log(`Building stack image ${stackTag}`);
@@ -2342,6 +2364,10 @@ function verdictCell(r: Review): string {
     : "approved, with evidence";
 }
 
+/** How the pull request's gate table says that Ash didn't try the branch's own image or services. */
+const environmentCell = (r: RunRecord): string =>
+  `the base's: this branch's changes to ${(r.gate.environment ?? []).map((f) => `\`${f}\``).join(" and ")} **weren't tried**, and take effect once merged`;
+
 /** How the pull request's gate table describes what the egress proxy saw. */
 function egressCell(e: NonNullable<RunRecord["egress"]>): string {
   if (e.blocked.length) {
@@ -2401,6 +2427,7 @@ export function prBody(p: {
     `| \`${p.check}\` on this branch | ${yesNo(r.gate.check)} |`,
     `| Mutation testing on the changed code | ${MUTATION_WORDS[r.gate.mutation]} |`,
     ...(r.gate.security ? securityRows(r.gate.security) : []),
+    ...(r.gate.environment ? [`| Worker image and services | ${environmentCell(r)} |`] : []),
     ...(r.gate.screenshots ? [`| Screenshots | ${screenshotWords(r.gate.screenshots)} |`] : []),
     ...p.reviews.map((x) => `| ${roleName(x.role)} | ${verdictCell(x)} |`),
     `| Fix rounds | ${String(r.fixRounds)} |`,

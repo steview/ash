@@ -218,6 +218,7 @@ describe("prompt and pull request text", () => {
       answers_note: "",
       rules_note: "",
       rules_section: "",
+      environment_note: "x",
       screens_note: "",
       secrets_note: "",
       missing: "no evidence",
