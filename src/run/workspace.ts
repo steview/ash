@@ -112,6 +112,11 @@ export class Workspace {
     return this.execFn("git", ["-C", this.store, ...args]);
   }
 
+  /** Checks a commit out from Ash's own repository, to a folder that workers don't see. */
+  async checkOut(commit: string, dir: string): Promise<void> {
+    await this.own("worktree", "add", "--quiet", "--detach", dir, commit);
+  }
+
   private async has(commit: string): Promise<boolean> {
     return (await this.tryOwn("cat-file", "-e", `${commit}^{commit}`)).code === 0;
   }

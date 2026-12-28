@@ -111,7 +111,7 @@ export async function setUp(dir: string, flags: InitFlags, deps: SetUpDeps): Pro
 
   const name = project ? projectName(project) : "owner/name";
   const steps = [
-    "Read .ash/check and .ash/Containerfile, and change what doesn't match your CI.",
+    "Read .ash/check and .ash/Containerfile, and change what doesn't match your CI. If the check needs a database or another service, add it in .ash/services.yml.",
     `Get the .ash folder onto ${plan.config.base}: Ash reads it from there, not from this folder.\n     git add .ash && git commit -m "Set up Ash"\n     Then push it, or open a pull request with it.`,
     ...(findings.length || secrets.length
       ? [`Check again once you've sorted out the points above:\n     ash doctor --repo ${name}`]
