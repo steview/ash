@@ -13,6 +13,7 @@ import {
 import { agentFor } from "../agents/index.js";
 import { HOST_ALIAS, onHost } from "../agents/endpoint.js";
 import {
+  cloudPrompt,
   fireRoutine,
   payloadText,
   ResultsBranch,
@@ -1810,7 +1811,7 @@ class TicketRun {
     const step = `${String(this.steps)}-${label.replace(/_/g, "-")}`;
     await this.git("push", "--quiet", "--force", "origin", `HEAD:refs/heads/${this.workBranch}`);
     const inputs: Record<string, string> = {
-      "prompt.md": prompt,
+      "prompt.md": kind === "check" ? prompt : cloudPrompt(prompt),
       branch: this.workBranch,
       base: this.record.base,
       check: this.config.check,
