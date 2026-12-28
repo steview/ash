@@ -3,7 +3,24 @@ import { join } from "node:path";
 import { parse } from "yaml";
 import { z } from "zod";
 import type { Severity } from "../security/scan.js";
+import {
+  bodyProblem,
+  branchProblem,
+  DEFAULT_BODY,
+  DEFAULT_BRANCH,
+  DEFAULT_TITLE,
+  titleProblem,
+} from "./conventions.js";
 import { COMMIT_EMAIL, COMMIT_NAME } from "./identity.js";
+import {
+  allowedFiles,
+  ashHomeOf,
+  isShared,
+  locate,
+  notAllowed,
+  readShared,
+  SharedFileError,
+} from "./shared.js";
 
 /** The version of each coding agent Ash installs unless a project names another. */
 const AGENT_VERSIONS = { "claude-code": "2.1.353", opencode: "2.6.7", script: "none" } as const;
@@ -62,11 +79,48 @@ const RoleSchema = z
   })
   .strict();
 
+/** A template that `problem` finds nothing wrong with. */
+const template = (problem: (text: string) => string | undefined) =>
+  z.string().superRefine((text, ctx) => {
+    const message = problem(text);
+    if (message) ctx.addIssue({ code: "custom", message });
+  });
+
+/** How branches and pull requests are named and described. See docs/pull-requests.md. */
+const PullsSchema = z
+  .object({
+    /** A branch's name, from {key}, {ticket}, {slug} and {type}. */
+    branch: template(branchProblem).default(DEFAULT_BRANCH),
+    /** A pull request's title, from {ticket}, {key}, {title} and {type}. */
+    title: template(titleProblem).default(DEFAULT_TITLE),
+    /** Its description, from {closes}, {ticket}, {url}, {summary}, {screenshots} and {report}. */
+    body: template(bodyProblem).default(DEFAULT_BODY),
+    /**
+     * The project's own pull request template, for the builder to fill in as its
+     * summary. Unset means the file GitHub or GitLab would use; false means none.
+     */
+    template: z.union([z.literal(false), z.string().min(1)]).optional(),
+    /** What {type} says for a ticket with a label. `default` is for tickets with none of them. */
+    types: z
+      .record(z.string(), z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_-]*$/, "isn't one plain word"))
+      .default({}),
+  })
+  .strict();
+
 export const ROLES = ["plan", "build", "code_review", "correctness_review", "learn"] as const;
 export type Role = (typeof ROLES)[number];
 
 export const ConfigSchema = z
   .object({
+    /**
+     * A config outside the project to start from, so that several projects can
+     * share one: an absolute path, or one from the home folder. What the
+     * project sets itself wins.
+     */
+    extends: z
+      .string()
+      .refine(isShared, "must be a path outside the project, starting with / or ~/")
+      .optional(),
     /** The branch Ash works from and opens pull requests against. */
     base: z.string().min(1).default("main"),
     /**
@@ -85,6 +139,12 @@ export const ConfigSchema = z
       })
       .strict()
       .default({ credit_agent: true }),
+    pulls: PullsSchema.default({
+      branch: DEFAULT_BRANCH,
+      title: DEFAULT_TITLE,
+      body: DEFAULT_BODY,
+      types: {},
+    }),
     /** The coding agent for every role, unless a role says otherwise. */
     agent: AgentSchema.default({ provider: "claude-code", version: AGENT_VERSIONS["claude-code"] }),
     /** Per-role agent and model: plan, build, code_review, correctness_review, learn. */
@@ -173,7 +233,10 @@ export const ConfigSchema = z
       .default({}),
     /** The command that says whether the project is healthy, run from the repo root. */
     check: z.string().min(1).default(".ash/check"),
-    /** The stack image definition, relative to the repo root. */
+    /**
+     * The stack image definition (a Dockerfile), relative to the repo root. An absolute
+     * path, or one starting with ~/, is a file that several projects can share.
+     */
     image: z.string().min(1).default(".ash/Containerfile"),
     /** Sidecar services, relative to the repo root. Missing file means none. */
     services: z.string().min(1).default(".ash/services.yml"),
@@ -250,15 +313,81 @@ export function agentSettings(config: Config, role: Role): AgentSettings {
   return settings;
 }
 
-/** Parses config text. Empty text gives the defaults. */
+const parseRaw = (text: string): unknown => (text.trim() ? parse(text) : undefined) ?? {};
+
+/** Parses config text as it stands, without what it extends. Empty text gives the defaults. */
 export function parseConfig(text: string): Config {
-  const raw: unknown = text.trim() ? parse(text) : {};
-  return ConfigSchema.parse(raw ?? {});
+  return ConfigSchema.parse(parseRaw(text));
+}
+
+type Raw = Record<string, unknown>;
+const isMap = (v: unknown): v is Raw => typeof v === "object" && v !== null && !Array.isArray(v);
+
+/**
+ * A project's settings on top of shared ones. Groups combine, setting by
+ * setting; lists and single values replace. A project that names a different
+ * agent takes none of the shared agent's settings, which mean nothing to it.
+ */
+function layer(shared: Raw, own: Raw): Raw {
+  const out: Raw = { ...shared };
+  for (const [key, value] of Object.entries(own)) {
+    const under = out[key];
+    const combine =
+      isMap(under) &&
+      isMap(value) &&
+      !("provider" in value && value.provider !== (under.provider ?? "claude-code"));
+    out[key] = combine ? layer(under, value) : value;
+  }
+  return out;
+}
+
+export interface ConfigPlace {
+  env?: NodeJS.ProcessEnv;
+  /** Ash's folder on this machine, if not the one `env` names. */
+  ashHome?: string;
+  /** Shared files to allow for now, as well as those allowed on this machine. */
+  allow?: readonly string[];
+}
+
+/**
+ * The settings a project's config text gives on this machine, with the shared
+ * config it extends. Refuses a shared file nobody has allowed here. A
+ * Containerfile the shared config names needs no permission of its own.
+ */
+export async function resolveConfig(
+  text: string,
+  { env = process.env, ashHome = ashHomeOf(env), allow = [] }: ConfigPlace = {},
+): Promise<{ config: Config; settings: Raw }> {
+  const own = parseRaw(text);
+  const config = ConfigSchema.parse(own);
+  if (!isMap(own)) return { config, settings: {} };
+  const allowed = await allowedFiles(ashHome);
+  for (const p of allow) allowed.add(locate(p, env));
+  if (own.image !== undefined && isShared(config.image) && !allowed.has(locate(config.image, env)))
+    throw notAllowed(config.image, "--containerfile");
+  const from = config.extends;
+  if (!from) return { config, settings: own };
+  if (!allowed.has(locate(from, env))) throw notAllowed(from, "--config");
+
+  const sharedText = await readShared(from, env);
+  let shared: unknown;
+  try {
+    shared = parseRaw(sharedText);
+    if (ConfigSchema.parse(shared).extends) throw new Error("it can't extend another config");
+  } catch (err) {
+    throw new SharedFileError(
+      `The shared config ${from} is invalid: ${err instanceof Error ? err.message : String(err)}`,
+      "correct that file",
+    );
+  }
+  const settings = layer(shared as Raw, own);
+  return { config: ConfigSchema.parse(settings), settings };
 }
 
 /** Reads `.ash/config.yml` from a checkout, or returns the defaults if there is none. */
-export async function loadConfig(repoDir: string): Promise<Config> {
-  return parseConfig(await readOptional(join(repoDir, ".ash", "config.yml")));
+export async function loadConfig(repoDir: string, place?: ConfigPlace): Promise<Config> {
+  const text = await readOptional(join(repoDir, ".ash", "config.yml"));
+  return (await resolveConfig(text, place)).config;
 }
 
 export async function readOptional(path: string): Promise<string> {

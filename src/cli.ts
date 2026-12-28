@@ -479,9 +479,17 @@ program
     "--repo <project>",
     "the project, such as owner/name, gitlab:group/name or owner/name@linear:TEAM (default: from the origin remote)",
   )
+  .option(
+    "--config <path>",
+    "a config outside the project for several projects to share, made if it isn't there",
+  )
+  .option(
+    "--containerfile <path>",
+    "the Dockerfile for the containers agents work in, made if it isn't there. Outside the project, several projects can share it",
+  )
   .option("--base <branch>", "the branch Ash works from (default: the remote's default branch)")
   .option("--check <command>", "the command that says whether the project is healthy")
-  .option("--base-image <image>", "the container image to start .ash/Containerfile from")
+  .option("--base-image <image>", "the container image a new Containerfile starts from")
   .option("--sandbox <where>", "where agents run: docker, podman or claude-cloud")
   .option("--routine <id>", "for claude-cloud: the routine's API trigger id")
   .option("--agent <agent>", "the coding agent: claude-code or opencode")
@@ -494,6 +502,11 @@ program
   .option("--commit-email <email>", "the email on Ash's commits")
   .option("--credit-agent", "keep the agent's credit to itself in commit messages")
   .option("--no-credit-agent", "leave the agent's credit out of commit messages")
+  .option("--branch-name <template>", "how to name branches, such as feature/{ticket}-{slug}")
+  .option(
+    "--pull-title <template>",
+    'how to title pull requests, such as "{type}: {title} ({ticket})"',
+  )
   .option("--labels", "add Ash's labels to the project (with --yes, --repo does this too)")
   .option("--no-labels", "don't add Ash's labels")
   .addHelpText(

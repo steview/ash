@@ -10,12 +10,6 @@ export const RULES_PATH = ".ash/rules.md";
 /** Where Ash proposes new rules: one branch, so there is never more than one open proposal. */
 export const RULES_BRANCH = "ash/rules";
 
-/** The ticket number in one of Ash's branches: `ash/12-title`, or `ash/team-12-title` for Linear. */
-export function ticketOfBranch(ref: string): number | undefined {
-  const m = /^ash\/(?:[a-z][a-z0-9_]*-)?(\d+)(?:-|$)/i.exec(ref);
-  return m?.[1] ? Number(m[1]) : undefined;
-}
-
 /** A push Ash made to a pull request's branch: the commit it built on, and the one it left. */
 export interface Push {
   from: string;

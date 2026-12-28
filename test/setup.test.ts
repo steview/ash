@@ -167,6 +167,8 @@ describe("ash init without questions", () => {
     [{ commitEmail: "nope" }, "isn't an email address"],
     [{ model: "sk-ant-oat01-abc" }, "looks like a secret"],
     [{ repo: "shop" }, "expected owner/name"],
+    [{ branchName: "feature/{slug}" }, "--branch-name needs {key} or {ticket}"],
+    [{ pullTitle: "{ticket}" }, "--pull-title needs {title}"],
   ])("refuses %j and writes nothing", async (flags, message) => {
     const dir = await checkout();
     const error = await init(dir, flags).then(
@@ -243,9 +245,30 @@ describe("ash init with questions", () => {
       { repo: "acme/shop", sandbox: "docker", planReview: true, labels: false },
       { ask: some.ask },
     );
-    expect(all.asked).toHaveLength(11);
+    expect(all.asked).toHaveLength(14);
     expect(some.asked.join("\n")).not.toMatch(/Which project|tickets live|agents run|plan|labels/);
-    expect(some.asked).toHaveLength(6);
+    expect(some.asked).toHaveLength(9);
+  });
+
+  it("sets how branches and pull requests are named", async () => {
+    const pulls = async (flags: InitFlags, ask?: Prompter) =>
+      parseConfig(
+        await (await init(await checkout(), flags, ask ? { ask } : {})).read("config.yml"),
+      ).pulls;
+    expect(await pulls({}, person({ "pull requests be named": "conventional" }).ask)).toMatchObject(
+      {
+        branch: "{type}/{key}-{slug}",
+        title: "{type}: {title} ({ticket})",
+      },
+    );
+    const own = person({
+      "pull requests be named": "own",
+      "branches be named": "work/{ticket}",
+      "requests be titled": "{ticket}: {title}",
+    });
+    const mine = { branch: "work/{ticket}", title: "{ticket}: {title}" };
+    expect(await pulls({}, own.ask)).toMatchObject(mine);
+    expect(await pulls({ branchName: mine.branch, pullTitle: mine.title })).toMatchObject(mine);
   });
 
   it("drops the old agent's model when the agent changes", async () => {

@@ -8,9 +8,11 @@ import { runtimeFor } from "../docker/docker.js";
 import { ENDPOINT_KEY_ENV, mayKeepCode, openCodeModelProblem } from "../agents/opencode.js";
 import { ROUTINE_ID_ENV, ROUTINE_TOKEN_ENV } from "../cloud/cloud.js";
 import type { Exec } from "../util/exec.js";
+import { branchFor, pullTitle } from "./conventions.js";
 import { agentSettings, loadConfig, ROLES, type Config, type Endpoint } from "./config.js";
 import { chosenIdentity, commitIdentity, creditsAgent } from "./identity.js";
 import { loadServices } from "./services.js";
+import { isShared, locate, SharedFileError } from "./shared.js";
 
 /** One line of `ash doctor`: what was checked, how it went, and what to do about it. */
 export interface Finding {
@@ -77,7 +79,7 @@ export async function doctor(input: DoctorInput): Promise<DoctorReport> {
   if (input.hosts) await checkHosts(input.hosts, add);
 
   let config: Config | undefined;
-  if (input.dir) config = await checkProject(input.dir, add);
+  if (input.dir) config = await checkProject(input.dir, input.env, add);
 
   const cloud = config?.sandbox === "claude-cloud";
   if (git.code === 0) await checkIdentity(config, input, add);
@@ -359,7 +361,11 @@ async function checkGitHub(
   );
 }
 
-async function checkProject(dir: string, add: (f: Finding) => void): Promise<Config | undefined> {
+async function checkProject(
+  dir: string,
+  env: NodeJS.ProcessEnv,
+  add: (f: Finding) => void,
+): Promise<Config | undefined> {
   if (!(await isDir(join(dir, ".ash")))) {
     add({
       status: "fail",
@@ -370,9 +376,16 @@ async function checkProject(dir: string, add: (f: Finding) => void): Promise<Con
   }
   let config: Config;
   try {
-    config = await loadConfig(dir);
-    add({ status: "ok", what: ".ash/config.yml is valid" });
+    config = await loadConfig(dir, { env });
+    add({
+      status: "ok",
+      what: `.ash/config.yml is valid${config.extends ? `, and starts from ${config.extends}` : ""}`,
+    });
   } catch (err) {
+    if (err instanceof SharedFileError) {
+      add({ status: "fail", what: message(err.what), fix: err.fix });
+      return undefined;
+    }
     add({
       status: "fail",
       what: `.ash/config.yml is invalid: ${message(err)}`,
@@ -380,9 +393,15 @@ async function checkProject(dir: string, add: (f: Finding) => void): Promise<Con
     });
     return undefined;
   }
-  if (await isFile(join(dir, config.image)))
+  const shared = isShared(config.image);
+  if (await isFile(shared ? locate(config.image, env) : join(dir, config.image)))
     add({ status: "ok", what: `${config.image} is there` });
-  else add({ status: "fail", what: `${config.image} is missing`, fix: "run `ash init`" });
+  else
+    add({
+      status: "fail",
+      what: `${config.image} is missing${shared ? " on this machine" : ""}`,
+      fix: shared ? "put the file there, or change `image`" : "run `ash init`",
+    });
 
   if (!(await isFile(join(dir, config.check)))) {
     add({ status: "fail", what: `${config.check} is missing`, fix: "run `ash init`" });
@@ -394,6 +413,20 @@ async function checkProject(dir: string, add: (f: Finding) => void): Promise<Con
     });
   } else {
     add({ status: "ok", what: `${config.check} is there and executable` });
+  }
+
+  const { pulls } = config;
+  const example = { ticket: "#12", key: "12", title: "Add search", labels: [] };
+  add({
+    status: "ok",
+    what: `A ticket "Add search" gets a branch like ${branchFor(pulls, example)} and a pull request titled "${pullTitle(pulls, example)}"`,
+  });
+  if (pulls.template && !(await isFile(join(dir, pulls.template)))) {
+    add({
+      status: "fail",
+      what: `The pull request template ${pulls.template} is missing`,
+      fix: "add the file, or change pulls.template in .ash/config.yml",
+    });
   }
 
   for (const [script, on] of [

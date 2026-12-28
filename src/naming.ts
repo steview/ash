@@ -1,6 +1,7 @@
 /**
- * Everything a run creates is named from its ticket, by these functions only:
- * the branch, containers, network, volumes and folders.
+ * Everything a run creates on this machine is named from its ticket, by these
+ * functions only: containers, network, volumes and folders. Branches and pull
+ * requests are named in `project/conventions.ts`, where projects have a say.
  */
 
 export interface TicketRef {
@@ -32,13 +33,6 @@ export const learnKey = (pull: number): string => `learn-${String(pull)}`;
 /** The run's id, used for container, network and folder names: `owner-repo-12`. */
 export function runId(t: TicketRef): string {
   return `${clean(t.owner)}-${clean(t.repo)}-${clean(t.key ?? String(t.number))}`;
-}
-
-/** The branch a run works on: `ash/12-add-serving-sizes`. */
-export function branchName(t: TicketRef, title: string): string {
-  const s = slug(title);
-  const key = t.key ?? String(t.number);
-  return s ? `ash/${key}-${s}` : `ash/${key}`;
 }
 
 export const names = {

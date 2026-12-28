@@ -157,16 +157,48 @@ export interface Hosts {
   forge: Forge;
 }
 
-/** Ash's branches are `ash/<key>` or `ash/<key>-<slug>`, where the key is the ticket's number or `team-number`. */
+/** Ash's usual branches are `ash/<key>` or `ash/<key>-<slug>`, where the key is the ticket's number or `team-number`. */
 export function isTicketBranch(ref: string, key: number | string): boolean {
   return new RegExp(`^ash/${String(key)}(-|$)`, "i").test(ref);
 }
 
-/** The open pull request Ash opened for a ticket, found by its branch, read in full. */
+/**
+ * The hidden first line of Ash's pull requests, which says whose ticket it is
+ * whatever the project calls its branches.
+ */
+export const ticketMarker = (key: number | string): string => `<!-- ash:ticket ${String(key)} -->`;
+
+/**
+ * The key of the ticket one of Ash's pull requests is for, or undefined if it
+ * isn't Ash's. The marker counts only as the very first thing in the
+ * description, and on a branch that names the ticket: other tools' pull
+ * requests can quote text that anyone wrote.
+ */
+export function ticketKeyOf(pull: Pick<PullRequest, "body" | "head">): string | undefined {
+  const { ref } = pull.head;
+  const marked = /^<!-- ash:ticket ((?:[a-z][a-z0-9_]*-)?(\d+)) -->/i.exec(pull.body ?? "");
+  if (marked?.[1] && new RegExp(`(^|\\D)${marked[2] ?? ""}(\\D|$)`).test(ref))
+    return marked[1].toLowerCase();
+  return /^ash\/((?:[a-z][a-z0-9_]*-)?\d+)(?:-|$)/i.exec(ref)?.[1]?.toLowerCase();
+}
+
+/** Whether a pull request is Ash's, for this ticket. */
+export const isTicketPull = (
+  pull: Pick<PullRequest, "body" | "head">,
+  key: number | string,
+): boolean => ticketKeyOf(pull) === String(key).toLowerCase();
+
+/** The number of the ticket one of Ash's pull requests is for. */
+export function ticketOfPull(pull: Pick<PullRequest, "body" | "head">): number | undefined {
+  const digits = /\d+$/.exec(ticketKeyOf(pull) ?? "")?.[0];
+  return digits === undefined ? undefined : Number(digits);
+}
+
+/** The open pull request Ash opened for a ticket, read in full. */
 export async function openPullFor(
   forge: Forge,
   key: number | string,
 ): Promise<PullRequest | undefined> {
-  const pr = (await forge.openPulls()).find((p) => isTicketBranch(p.head.ref, key));
+  const pr = (await forge.openPulls()).find((p) => isTicketPull(p, key));
   return pr ? forge.getPull(pr.number) : undefined;
 }

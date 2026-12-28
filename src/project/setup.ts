@@ -1,6 +1,7 @@
 import { connectOne } from "../hosts/connect.js";
 import { LABELS } from "../hosts/labels.js";
 import { projectName, type ProjectSpec } from "../hosts/resolve.js";
+import { allowFiles, isShared } from "./shared.js";
 import type { Exec } from "../util/exec.js";
 import { diagnose } from "./diagnose.js";
 import { renderDoctor, type DoctorReport } from "./doctor.js";
@@ -40,6 +41,8 @@ export async function setUp(dir: string, flags: InitFlags, deps: SetUpDeps): Pro
   try {
     plan = await planSetup(facts, flags, exec, env, ask);
     if (ask) {
+      const { sharedConfig } = plan.files;
+      if (sharedConfig) ask.note(sharedConfig.text.trimEnd(), `${sharedConfig.path} (new, shared)`);
       ask.note(plan.configText.trimEnd(), ".ash/config.yml");
       if (!(await ask.confirm("Write the .ash folder with these settings?", true)))
         throw new Cancelled("Stopped.");
@@ -50,16 +53,25 @@ export async function setUp(dir: string, flags: InitFlags, deps: SetUpDeps): Pro
     return false;
   }
 
-  const result = await initProject(facts.root, facts.files, {
-    ...plan.files,
-    ...(plan.configText === facts.configText ? {} : { config: plan.configText }),
-  });
+  const result = await initProject(
+    facts.root,
+    facts.files,
+    {
+      ...plan.files,
+      ...(plan.configText === facts.configText ? {} : { config: plan.configText }),
+    },
+    env,
+  );
+  await allowFiles(plan.shared, env);
   for (const f of result.written) say(`  wrote ${f}`);
   for (const f of result.kept) say(`  kept ${f}, which was already there`);
+  for (const f of plan.shared)
+    if (!result.written.includes(f) && !result.kept.includes(f)) say(`  uses ${f}`);
   if (flags.check && result.kept.includes(".ash/check"))
     say("  --check wasn't used: edit .ash/check instead");
-  if (flags.baseImage && result.kept.includes(".ash/Containerfile"))
-    say("  --base-image wasn't used: edit .ash/Containerfile instead");
+  const { image } = plan.config;
+  if (flags.baseImage && result.kept.includes(image))
+    say(`  --base-image wasn't used: edit ${image} instead`);
 
   const { project } = plan;
   let labelled = true;
@@ -110,9 +122,15 @@ export async function setUp(dir: string, flags: InitFlags, deps: SetUpDeps): Pro
   }
 
   const name = project ? projectName(project) : "owner/name";
+  const shared = [...new Set([...plan.shared, ...(isShared(image) ? [image] : [])])];
   const steps = [
-    "Read .ash/check and .ash/Containerfile, and change what doesn't match your CI. If the check needs a database or another service, add it in .ash/services.yml.",
-    `Get the .ash folder onto ${plan.config.base}: Ash reads it from there, not from this folder.\n     git add .ash && git commit -m "Set up Ash"\n     Then push it, or open a pull request with it.`,
+    `Read .ash/check and ${image}, and change what doesn't match your CI. If the check needs a database or another service, add it in .ash/services.yml.`,
+    ...(shared.length
+      ? [
+          `Keep ${shared.join(" and ")} on every machine that runs Ash, at the same path. Other projects can use ${shared.length > 1 ? "them" : "it"} too: a change there applies to all of them from their next run.`,
+        ]
+      : []),
+    `Get the .ash folder onto ${plan.config.base}: Ash reads it from there, not from this folder.\n     git add .ash${isShared(image) || image.startsWith(".ash/") ? "" : ` ${image}`} && git commit -m "Set up Ash"\n     Then push it, or open a pull request with it.`,
     ...(findings.length || secrets.length
       ? [`Check again once you've sorted out the points above:\n     ash doctor --repo ${name}`]
       : []),

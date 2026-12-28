@@ -2,6 +2,35 @@
 
 A project's `.ash/` folder holds `Containerfile`, `check`, and optionally `services.yml` and `config.yml`, which only lists what differs from the defaults. [`ash init`](setup.md) writes a starting set for the stack it finds: Node, Python, Go, Rust or Ruby, or a placeholder.
 
+The `Containerfile` is an ordinary Dockerfile: it says what the containers agents work in have installed. Ash adds git, the coding agent and a non-root user on top. To keep it somewhere else in the project, set `image` in `.ash/config.yml`, or give `ash init --containerfile` the path.
+
+## Sharing settings between projects
+
+Projects that belong together can use one config, one Containerfile, or both. Keep them outside the projects, and have `ash init` make them or link to them:
+
+```sh
+cd ~/Code/suite/shop
+ash init --config ~/Code/suite/ash/config.yml --containerfile ~/Code/suite/ash/Containerfile
+cd ../blog
+ash init --config ~/Code/suite/ash/config.yml
+```
+
+The first command makes both files, because they aren't there yet. The second links to the config, which already names the Containerfile. Without options, `ash init` asks where each should be. Each project's `.ash/config.yml` then starts from the shared one:
+
+```yaml
+extends: ~/Code/suite/ash/config.yml
+egress:
+  allow: [api.example.com]
+```
+
+- **The project's own settings win.** Groups such as `egress` combine setting by setting. Lists and single values replace the shared ones. A project that names a different agent takes none of the shared agent's settings.
+- **What is about one project stays with it.** When `ash init` makes a shared config, it leaves `base`, `check`, `services`, `mutation`, `screenshots`, `cloud` and an `image` inside the project in the project's own file. If the project had settings, the rest move to the shared file.
+- **A change to a shared file applies to every project from its next run**, with no commit or review in any of them. Git doesn't track it unless you keep that folder in a repository.
+- **Paths start with `/` or `~/`.** The files must be at that path on each machine that runs Ash, which includes a server but not Claude's cloud sessions: Ash reads the config itself, and [cloud sessions](cloud-sessions.md) don't use a Containerfile.
+- **You allow each file once on each machine.** The path comes from the project's repository, so Ash doesn't open the file until someone has given or confirmed it there in `ash init`. The list is in `~/.ash/shared-files.json`. A Containerfile that a shared config names needs no permission of its own.
+- **Give a shared Containerfile a folder of its own.** That folder is what its `COPY` lines can use. Ash rebuilds the image when the Containerfile changes, but not when only a file it copies does.
+- A shared config can't extend another one.
+
 ## Who commits are from
 
 Ash's commits use the machine's global git name and email unless you choose others. Set `commits` in `.ash/config.yml` for everyone who runs Ash on the project:

@@ -3,7 +3,7 @@ import { claudeCode } from "../src/agents/claude-code.js";
 import { scriptAgent } from "../src/agents/script.js";
 import { containerArgs } from "../src/docker/docker.js";
 import { EXTRA_CA_FILE, hash, workerContainerfile } from "../src/docker/images.js";
-import { branchName, names, runId, slug } from "../src/naming.js";
+import { names, runId, slug } from "../src/naming.js";
 import { parseConfig } from "../src/project/config.js";
 import { parseServices, workerEnvFromServices } from "../src/project/services.js";
 import { fill, prBody, type RunRecord } from "../src/run/run.js";
@@ -20,13 +20,6 @@ describe("naming", () => {
     expect(names.cacheVolume("ash-sandbox", "/usr/local/cargo/registry")).toBe(
       "ash-cache-ash-sandbox-usr-local-cargo-registry",
     );
-  });
-
-  it("makes a branch from the number and a short slug", () => {
-    expect(branchName(ticket, "Store nutrition facts for each item")).toBe(
-      "ash/30-store-nutrition-facts-for-each-item",
-    );
-    expect(branchName(ticket, "!!!")).toBe("ash/30");
   });
 
   it("cuts long slugs at a word", () => {
@@ -220,6 +213,7 @@ describe("prompt and pull request text", () => {
       rules_section: "",
       environment_note: "x",
       screens_note: "",
+      template_note: "",
       secrets_note: "",
       missing: "no evidence",
       ending: "merged",
@@ -276,7 +270,7 @@ describe("prompt and pull request text", () => {
 
   it("closes the ticket and shows the gate", () => {
     const body = prBody(base);
-    expect(body.startsWith("Closes #30\n")).toBe(true);
+    expect(body.startsWith("<!-- ash:ticket 30 -->\nCloses #30\n\nDid it\n\n---\n")).toBe(true);
     expect(body).toContain("quality gate was met");
     expect(body).toContain("[approved plan](https://example.test/plan)");
     expect(body).toContain("| `.ash/check` on this branch | passed |");
