@@ -23,6 +23,9 @@ import {
   subIssues,
 } from "./issues.js";
 
+/** A pull request as lists give it. The repository is null once a fork is deleted. */
+type Listed = PullRequest & { head: { repo?: { full_name: string } | null } };
+
 /** A GitHub repository, as both tracker and forge. */
 export class GitHubHost implements Tracker, Forge {
   readonly kind = "github";
@@ -91,8 +94,22 @@ export class GitHubHost implements Tracker, Forge {
     await this.gh.request("PATCH", `${repoPath(this.repo)}/issues/${String(n)}`, { body });
   }
 
-  openPulls(): Promise<PullRequest[]> {
-    return this.gh.list<PullRequest>(`${repoPath(this.repo)}/pulls?state=open`);
+  async openPulls(): Promise<PullRequest[]> {
+    const pulls = await this.gh.list<Listed>(`${repoPath(this.repo)}/pulls?state=open`);
+    return pulls.filter((p) => !this.fromFork(p));
+  }
+
+  /** Anyone can open a pull request from a fork, with a branch named like one of Ash's. */
+  private fromFork(p: Listed): boolean {
+    const from = p.head.repo;
+    return from !== undefined && from?.full_name.toLowerCase() !== this.name.toLowerCase();
+  }
+
+  async closedPulls(): Promise<PullRequest[]> {
+    const pulls = await this.gh.get<Listed[]>(
+      `${repoPath(this.repo)}/pulls?state=closed&sort=updated&direction=desc&per_page=100`,
+    );
+    return pulls.filter((p) => !this.fromFork(p));
   }
 
   getPull(n: number): Promise<PullRequest> {

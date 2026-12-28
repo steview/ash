@@ -85,6 +85,7 @@ class FakeGitHub {
   /** Branches whose pull request has merge conflicts, with the head commit. */
   conflicted = new Map<string, string>();
   parent = new Map<number, number>();
+  closedPulls: object[] = [];
   calls: string[] = [];
 
   add(number: number, labels: string[], state: "open" | "closed" = "open"): void {
@@ -119,6 +120,7 @@ class FakeGitHub {
       const branch = decodeURIComponent(pulls[1]).split(":")[1] ?? "";
       return (this.openPrBranches.has(branch) ? [{}] : []) as T;
     }
+    if (path.includes("/pulls?state=closed")) return this.closedPulls as T;
     const pull = /\/pulls\/(\d+)$/.exec(path);
     if (pull?.[1]) return this.pull(Number(pull[1])) as T;
     const parent = /\/issues\/(\d+)\/parent$/.exec(path);
@@ -442,5 +444,89 @@ describe("keyed mutex", () => {
     const m = new KeyedMutex();
     await expect(m.run("a", () => Promise.reject(new Error("x")))).rejects.toThrow("x");
     await expect(m.run("a", () => Promise.resolve(1))).resolves.toBe(1);
+  });
+});
+
+describe("learning from finished pull requests", () => {
+  const closed = (number: number, ref: string, closed_at: string, from = "o/r") => ({
+    number,
+    closed_at,
+    merged_at: null,
+    head: { ref, sha: "x", repo: { full_name: from } },
+  });
+
+  function learner() {
+    const gh = new FakeGitHub();
+    const host = new GitHubHost(gh as unknown as GitHub, repo);
+    const store = new Store(":memory:");
+    const learnt: string[] = [];
+    const clock = { now: t0 };
+    let fail = false;
+    const daemon = new Daemon({
+      store,
+      projects: [{ tracker: host, forge: host }],
+      maxRuns: 5,
+      now: () => clock.now,
+      runTicket: () => Promise.reject(new Error("not a ticket")),
+      learn: (pull, _hosts, onUsage) => {
+        onUsage({ costUsd: 0.25, limits: [] });
+        learnt.push(`${String(pull.number)} ${pull.key ?? ""}`);
+        if (fail) return Promise.reject(new Error("lost connection"));
+        return Promise.resolve({ phase: "learn", outcome: "nothing-learnt" } as RunRecord);
+      },
+    });
+    const poll = async () => {
+      await daemon.poll();
+      await daemon.idle();
+    };
+    return { gh, store, daemon, learnt, clock, poll, failNext: () => (fail = true) };
+  }
+
+  it("learns once from each of Ash's own, a few minutes after it closes", async () => {
+    const { gh, store, learnt, clock, poll } = learner();
+    gh.closedPulls = [closed(1, "ash/1-old", "2026-12-19T09:00:00Z")];
+    await poll();
+    gh.closedPulls.push(
+      closed(2, "ash/2-new", "2026-12-19T10:01:00Z"),
+      closed(3, "feature/mine", "2026-12-19T10:01:00Z"),
+      closed(4, "ash/4-fork", "2026-12-19T10:01:00Z", "stranger/r"),
+      closed(5, "ash/rules", "2026-12-19T10:01:00Z"),
+    );
+    clock.now = later(5 * 60);
+    await poll();
+    expect(learnt).toEqual([]);
+    clock.now = later(12 * 60);
+    await poll();
+    await poll();
+    expect(learnt).toEqual(["2 learn-2"]);
+    expect(store.ledger()[0]?.costUsd).toBe(0.25);
+  });
+
+  it("doesn't repeat one that failed or touch its ticket, but does repeat one cut short", async () => {
+    const { gh, store, daemon, learnt, clock, poll, failNext } = learner();
+    await poll();
+    gh.closedPulls = [closed(2, "ash/2-new", "2026-12-19T10:01:00Z")];
+    clock.now = later(12 * 60);
+    store.claim("o/r!2", clock.now);
+    store.startUpTo(5, clock.now);
+    daemon.recover();
+    failNext();
+    await poll();
+    await poll();
+    expect(learnt).toHaveLength(1);
+    expect(store.ledger().map((r) => r.outcome)).toEqual(["abandoned", "failed"]);
+    expect(gh.calls.filter((c) => c.startsWith("DELETE"))).toEqual([]);
+  });
+
+  it("can run beside the ticket with the same number", () => {
+    expect(parseTicketKey("g/s/r!12")).toEqual({
+      owner: "g/s",
+      repo: "r",
+      number: 12,
+      key: "learn-12",
+    });
+    const s = new Store(":memory:");
+    expect(s.claim("o/r#1", t0)).toBeDefined();
+    expect(s.claim("o/r!1", t0)).toBeDefined();
   });
 });

@@ -108,6 +108,10 @@ export class Store {
       );
       CREATE UNIQUE INDEX IF NOT EXISTS one_active_run_per_ticket
         ON runs (ticket) WHERE state IN ('queued', 'running');
+      CREATE TABLE IF NOT EXISTS watched (
+        project TEXT PRIMARY KEY,
+        since TEXT NOT NULL
+      );
       CREATE TABLE IF NOT EXISTS limits (
         name TEXT PRIMARY KEY,
         used REAL NOT NULL,
@@ -165,6 +169,26 @@ export class Store {
       resetsAt: r.resets_at,
       readAt: r.read_at,
     }));
+  }
+
+  /** When Ash first watched a project: now, the first time this is asked. */
+  watchedSince(project: string, now: Date): string {
+    this.db
+      .prepare("INSERT INTO watched (project, since) VALUES (?, ?) ON CONFLICT DO NOTHING")
+      .run(project, now.toISOString());
+    const row = this.db.prepare("SELECT since FROM watched WHERE project = ?").get(project);
+    return (row as unknown as { since: string }).since;
+  }
+
+  /** Whether something has been run, or is about to be. A run Ash was stopped in the middle of doesn't count. */
+  hasRun(ticket: string): boolean {
+    return (
+      this.db
+        .prepare(
+          "SELECT 1 FROM runs WHERE ticket = ? AND (outcome IS NULL OR outcome != 'abandoned')",
+        )
+        .get(ticket) !== undefined
+    );
   }
 
   /** Claims a ticket. Returns the run id, or undefined if it is already queued or running. */

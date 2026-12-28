@@ -247,6 +247,8 @@ export interface Review {
   text: string;
   /** Whether the review has an Evidence section that points at code. Unset is treated as yes. */
   evidence?: boolean;
+  /** Whether the review goes through the project's rules. Unset when it has none. */
+  rulesChecked?: boolean;
 }
 
 /**
@@ -254,17 +256,26 @@ export interface Review {
  * least one reference to a file and line, such as `src/parse.ts:42`.
  */
 export function hasEvidence(text: string): boolean {
-  const lines = text.split("\n");
-  const start = lines.findIndex((l) => /^\s*(#{1,6}\s*|\*\*)evidence\b/i.test(l));
-  if (start < 0) return false;
-  const rest = lines.slice(start + 1);
-  const end = rest.findIndex((l) => /^\s*#{1,2}\s/.test(l));
-  const section = (end < 0 ? rest : rest.slice(0, end)).join("\n");
-  return /[\w-]*[./][\w./-]*:\d+/.test(section);
+  return /[\w-]*[./][\w./-]*:\d+/.test(section(text, "evidence"));
 }
 
-/** Reads a reviewer's file. Its first line is `VERDICT: approve` or `VERDICT: changes`. */
-export function parseReview(role: string, text: string): Review {
+/** The text under a heading in a review, up to the next one, or "". */
+function section(text: string, heading: string): string {
+  const lines = text.split("\n");
+  const start = lines.findIndex((l) =>
+    new RegExp(`^\\s*(#{1,6}\\s*|\\*\\*)${heading}\\b`, "i").test(l),
+  );
+  if (start < 0) return "";
+  const rest = lines.slice(start + 1);
+  const end = rest.findIndex((l) => /^\s*#{1,2}\s/.test(l));
+  return (end < 0 ? rest : rest.slice(0, end)).join("\n").trim();
+}
+
+/**
+ * Reads a reviewer's file. Its first line is `VERDICT: approve` or
+ * `VERDICT: changes`. When the project has rules, it also needs a `Rules` section.
+ */
+export function parseReview(role: string, text: string, hasRules = false): Review {
   const trimmed = text.trim();
   const match = /^\**\s*VERDICT\s*\**\s*:\s*\**\s*(approve|changes)\b/i.exec(trimmed);
   if (!match?.[1]) {
@@ -278,5 +289,11 @@ export function parseReview(role: string, text: string): Review {
   }
   const verdict = match[1].toLowerCase() === "approve" ? "approve" : "changes";
   const rest = trimmed.includes("\n") ? trimmed.slice(trimmed.indexOf("\n") + 1).trim() : "";
-  return { role, verdict, text: rest, evidence: hasEvidence(rest) };
+  return {
+    role,
+    verdict,
+    text: rest,
+    evidence: hasEvidence(rest),
+    ...(hasRules ? { rulesChecked: section(rest, "rules") !== "" } : {}),
+  };
 }

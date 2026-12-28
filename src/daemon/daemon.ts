@@ -1,7 +1,8 @@
 import { refreshEpicTree } from "../hosts/epic.js";
 import { LABELS } from "../hosts/labels.js";
 import { isTicketBranch, type Hosts, type Issue } from "../hosts/types.js";
-import type { TicketRef } from "../naming.js";
+import { ticketOfBranch } from "../learn/rules.js";
+import { learnKey, type TicketRef } from "../naming.js";
 import type { AgentUsage } from "../agents/usage.js";
 import type { RunRecord } from "../run/run.js";
 import { clock, pauseFor, type Pause } from "./guard.js";
@@ -19,6 +20,8 @@ export interface DaemonOptions {
     hosts: Hosts,
     onUsage: (usage: AgentUsage) => void,
   ) => Promise<RunRecord>;
+  /** Learns from a pull request people have finished with. Unset means Ash never does. */
+  learn?: DaemonOptions["runTicket"];
   /** Hold new tickets once this share of the weekly usage limit is spent. Unset means never. */
   pauseAt?: number | undefined;
   /** Redraw every epic's tree after this many polls. */
@@ -30,11 +33,26 @@ export interface DaemonOptions {
 /** A ticket's key in the ledger: its project's code path and its number, `owner/name#12`. */
 export const ticketKey = (hosts: Hosts, n: number): string => `${hosts.forge.path}#${String(n)}`;
 
+/** Learning from a pull request, in the ledger: `owner/name!12`, so it never clashes with a ticket. */
+export const pullKey = (hosts: Hosts, n: number): string => `${hosts.forge.path}!${String(n)}`;
+
+/** How long after a pull request closes Ash learns from it. */
+const LEARN_AFTER_MS = 10 * 60_000;
+
+const isPullKey = (key: string): boolean => /!\d+$/.test(key);
+
+/** Reads a ledger key. A pull request's comes back with the name its learning run goes by. */
 export function parseTicketKey(key: string): TicketRef {
   // GitLab paths can have subgroups: the owner is everything before the last slash.
-  const m = /^(.+)\/([^/#]+)#(\d+)$/.exec(key);
+  const m = /^(.+)\/([^/#!]+)[#!](\d+)$/.exec(key);
   if (!m?.[1] || !m[2] || !m[3]) throw new Error(`bad ticket key ${key}`);
-  return { owner: m[1], repo: m[2], number: Number(m[3]) };
+  const number = Number(m[3]);
+  return {
+    owner: m[1],
+    repo: m[2],
+    number,
+    ...(isPullKey(key) ? { key: learnKey(number) } : {}),
+  };
 }
 
 const has = (issue: Issue, label: string): boolean => issue.labels.some((l) => l.name === label);
@@ -101,6 +119,7 @@ export class Daemon {
       try {
         if (!this.draining) await this.claimReleased(repo);
         await this.reconcile(repo);
+        if (!this.draining) await this.claimFinishedPulls(repo);
         if (this.polls === 1 || this.polls % (this.opts.treeEvery ?? 10) === 0) {
           await this.redrawTrees(repo);
         }
@@ -235,6 +254,29 @@ export class Daemon {
     return keys;
   }
 
+  /**
+   * Queues learning from each of Ash's pull requests that people merged or
+   * closed since Ash first watched the project, once each. It gives them a few
+   * minutes first, because people often say why just after they close one.
+   */
+  private async claimFinishedPulls(repo: Hosts): Promise<void> {
+    if (!this.opts.learn) return;
+    const { store } = this.opts;
+    const since = Date.parse(store.watchedSince(repo.forge.path, this.now()));
+    for (const pull of await repo.forge.closedPulls()) {
+      if (ticketOfBranch(pull.head.ref) === undefined) continue;
+      const closedAt = Date.parse(pull.closed_at ?? "");
+      if (!(closedAt >= since && closedAt <= this.now().getTime() - LEARN_AFTER_MS)) continue;
+      const key = pullKey(repo, pull.number);
+      if (store.hasRun(key)) continue;
+      if (store.claim(key, this.now()) !== undefined) {
+        this.log(
+          `${key}: queued: it was ${pull.merged_at ? "merged" : "closed"}, so Ash checks what it can learn`,
+        );
+      }
+    }
+  }
+
   /** Starts queued runs while there is room under the cap. */
   private startQueued(): void {
     for (const run of this.opts.store.startUpTo(this.opts.maxRuns, this.now())) {
@@ -258,7 +300,9 @@ export class Daemon {
 
   private async execute(id: number, key: string, ticket: TicketRef, repo: Hosts): Promise<void> {
     try {
-      const record = await this.opts.runTicket(ticket, repo, (usage) => {
+      const work = isPullKey(key) ? this.opts.learn : this.opts.runTicket;
+      if (!work) throw new Error("learning from pull requests is off");
+      const record = await work(ticket, repo, (usage) => {
         this.opts.store.recordUsage(id, usage, this.now());
       });
       this.opts.store.finish(id, this.now(), {
@@ -273,9 +317,14 @@ export class Daemon {
       const message = err instanceof Error ? err.message : String(err);
       this.opts.store.finish(id, this.now(), { outcome: "failed", error: message });
       this.log(`${key}: failed: ${message}`);
+      if (isPullKey(key)) {
+        this.log(`${key}: to try again: ash learn <project> ${String(ticket.number)}`);
+        return;
+      }
       // Never leave ash:go on a ticket that just failed, or the next poll starts it again.
       await repo.tracker.setLabels(ticket.number, { remove: [LABELS.go] }).catch(() => undefined);
     }
+    if (isPullKey(key)) return;
     this.finishedAt.set(key, this.now().getTime());
     await this.redrawTreeOf(repo, ticket.number);
   }

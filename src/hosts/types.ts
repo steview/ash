@@ -43,6 +43,10 @@ export interface PullRequest {
   base: { ref: string; sha: string };
   /** False when it has merge conflicts. Null while the forge is still working it out. */
   mergeable?: boolean | null;
+  /** When it was closed, merged or not. Null or unset while it is open. */
+  closed_at?: string | null;
+  /** When it was merged. Null or unset if it never was. */
+  merged_at?: string | null;
 }
 
 /** A review: its body is the summary a reviewer writes when they submit. */
@@ -121,7 +125,13 @@ export interface Forge {
   readonly path: string;
   /** The HTTPS URL git clones and pushes. Credentials never go in it. */
   readonly cloneUrl: string;
+  /** Without those from forks, whose branch names anyone can choose. */
   openPulls(): Promise<PullRequest[]>;
+  /**
+   * The pull requests closed most recently, merged or not, up to 100, without
+   * those from forks.
+   */
+  closedPulls(): Promise<PullRequest[]>;
   /** One pull request, with `mergeable`, which lists may leave out. */
   getPull(n: number): Promise<PullRequest>;
   conversation(n: number): Promise<Conversation>;

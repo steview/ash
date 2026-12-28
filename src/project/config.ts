@@ -39,7 +39,7 @@ const RoleSchema = z
   })
   .strict();
 
-export const ROLES = ["plan", "build", "code_review", "correctness_review"] as const;
+export const ROLES = ["plan", "build", "code_review", "correctness_review", "learn"] as const;
 export type Role = (typeof ROLES)[number];
 
 export const ConfigSchema = z
@@ -48,13 +48,14 @@ export const ConfigSchema = z
     base: z.string().min(1).default("main"),
     /** The coding agent for every role, unless a role says otherwise. */
     agent: AgentSchema.default({ provider: "claude-code", version: AGENT_VERSIONS["claude-code"] }),
-    /** Per-role agent and model: plan, build, code_review, correctness_review. */
+    /** Per-role agent and model: plan, build, code_review, correctness_review, learn. */
     roles: z
       .object({
         plan: RoleSchema.optional(),
         build: RoleSchema.optional(),
         code_review: RoleSchema.optional(),
         correctness_review: RoleSchema.optional(),
+        learn: RoleSchema.optional(),
       })
       .strict()
       .default({}),
@@ -67,6 +68,11 @@ export const ConfigSchema = z
       })
       .strict()
       .default({ max_fix_rounds: 2 }),
+    /**
+     * When people finish with one of Ash's pull requests, propose rules from what
+     * they changed or turned down, as a pull request that edits `.ash/rules.md`.
+     */
+    learn: z.boolean().default(true),
     /**
      * Mutation testing on the changed lines: a command run from the repo root
      * with ASH_BASE set to the base commit. Runs only if the file exists.

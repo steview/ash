@@ -14,7 +14,7 @@ Each part below can be swapped on its own, and each has a working default.
 | -------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------- |
 | **Tracker**          | Where tickets live. Ash reads a ticket, posts its plan and questions as comments, and shows progress with `ash:` labels.                                                               | GitHub Issues (default), GitLab issues, Linear                                                           |
 | **Code host**        | Where the repository lives. Ash pushes a branch there and opens the pull request.                                                                                                      | GitHub (default), GitLab                                                                                 |
-| **Coding agent**     | The AI tool that does the work. Each role can use a different one: planner, builder, the two reviewers and the fixer.                                                                  | Claude Code (default), OpenCode                                                                          |
+| **Coding agent**     | The AI tool that does the work. Each role can use a different one: planner, builder, the two reviewers, the fixer and the learner.                                                     | Claude Code (default), OpenCode                                                                          |
 | **Sandbox**          | Where agents run. Each worker is isolated, with only the ticket's checkout, its services (such as a database) and a filtered network.                                                  | Docker (default, which includes OrbStack, Docker Desktop and Colima), Podman, Claude Code cloud sessions |
 | **Egress proxy**     | The worker's only way out to the internet. It allows the agent's own hosts, package registries and anything you list, and logs the rest.                                               | `enforce` (default), `log`, `off`                                                                        |
 | **Check**            | The project's own definition of done: `.ash/check` runs its tests, linters and so on, and an optional `.ash/mutate` runs mutation testing on the changed code. Both run before review. | Any scripts your stack needs                                                                             |
@@ -35,6 +35,7 @@ pnpm ash run owner/repo#30 --no-pr      # don't write to GitHub: print the plan,
 pnpm ash run owner/repo#30 --verbose    # show all check output live, not only the end when it fails
 pnpm ash serve --repo owner/repo        # the control plane: start tickets labelled ash:go
 pnpm ash run linear:ASH-12 --repo gitlab:group/app  # a Linear ticket, with its code on GitLab
+pnpm ash learn owner/repo 71            # learn from a finished pull request; ash serve does it by itself
 pnpm ash ledger                         # every run the control plane has recorded, and the usage limits
 ```
 
@@ -72,6 +73,8 @@ Git signs in to GitLab with the token through an extra header in its environment
 
 8. **After the pull request opens.** Comment on the pull request as you would for a person: general comments, a review, or comments on lines. Then add `ash:go` to the ticket. Ash merges the base into the branch, the builder works through the comments since Ash's last reply, and the change goes through the gate again. Ash pushes the new commits to the same branch, updates the description and replies on the pull request, taking each comment in turn. If the pull request has merge conflicts, `ash serve` does the same by itself, once for each head commit, so a failed attempt isn't repeated until the branch moves.
 
+9. **After the pull request closes.** Ash works out what your review teaches it: see [Learning from reviews](#learning-from-reviews).
+
 Any agent can stop instead of guessing by writing `/ash/out/stop.md` starting with `Decision:`, `Information:` or `Access:`. Ash posts the question on the ticket and labels it `ash:needs-human`; a person answers and adds `ash:go`. Each role can use its own agent and model through `roles` in `.ash/config.yml`, and the output shows what each agent is doing.
 
 `ash init` in a project's checkout writes a starting `.ash/` folder for the stack it finds (Node, Python, Go, Rust or Ruby, or a placeholder) and never overwrites a file that is there; `--repo owner/name` (or any project name, above) also adds Ash's labels. `ash doctor --repo owner/name` checks Node, git, Docker, the GitHub token and its access (or that a GitLab or Linear project can be read with its token), the labels, the agent's credentials (by name only) and the `.ash/` folder, says how to fix each problem, and prints every setting in effect. It changes nothing.
@@ -85,6 +88,20 @@ A project's `.ash/` folder holds `Containerfile`, `check`, and optionally `servi
 **Network.** Workers run on a private network with no route out. The only way out is Ash's egress proxy, a small container running [`egress/proxy.js`](egress/proxy.js), which lets through only the allowed hosts. Those are the agent's own (for Claude Code, `api.anthropic.com`, `platform.claude.com` and `claude.ai`; for OpenCode, `opencode.ai` and `models.opencode.ai`), the common package registries and GitHub's download hosts, and anything in `egress.allow` in `.ash/config.yml` (`*.example.com` matches subdomains). Services are reached directly. `egress.mode` is `enforce` by default. Set it to `log` to let everything through but list unlisted hosts, or to `off` to give workers the open network. Every decision is in the run folder's `logs/egress.log`, and the pull request's gate table says what was blocked.
 
 Claude Code signs in with `CLAUDE_CODE_OAUTH_TOKEN` (from `claude setup-token`, for your own subscription) or `ANTHROPIC_API_KEY`. Credentials are passed to the container by name, never on a command line. On networks whose proxy inspects TLS, set `ASH_EXTRA_CA_CERT` to the proxy's certificate file.
+
+### Learning from reviews
+
+**Not yet proven:** a real model hasn't written a rule with this yet.
+
+When people merge or close one of Ash's pull requests, `ash serve` reads what they said on it, what they said on the ticket while it was open, and any commits they pushed to it themselves. If something was corrected or turned down for a clear reason, and it would come up again on other tickets, an agent writes it as a short rule. Ash proposes the rule as a pull request that edits `.ash/rules.md`, with a link to the review behind it and why it was written. **Nothing changes until you merge it.** Edit the file on the branch first if the wording is wrong, or close the pull request to turn it down.
+
+- **One proposal at a time.** While one is open, Ash adds what it learns next to it, on the branch `ash/rules`, and keeps your edits.
+- **Once merged, every role follows the rules.** The planner, builder and reviewers get the file as it is on the base branch, so a change can't alter the rules it is judged by. Where a rule and the ticket differ, the ticket wins.
+- **Reviewers must show they checked them.** An approval without a **Rules** section is sent back once, as one without evidence is. If it still has none, the pull request says so.
+- **Most pull requests cost nothing.** Without a person's comment or commit, no agent runs. Comments from Ash and other apps don't count.
+- **It waits ten minutes** after a pull request closes, so you have time to say why, and looks at each one once. Pull requests that closed before Ash first watched the project are left alone: `ash learn owner/name 71` learns from any finished one, and `--no-pr` shows the result without proposing it. Commits you pushed are only noticed on pull requests opened by this version of Ash or later.
+
+You can also write rules in `.ash/rules.md` yourself, one bullet each. `roles.learn` picks the agent and model, and `learn: false` in `.ash/config.yml` stops Ash proposing rules; it still follows the ones there.
 
 ### Coding agents
 
@@ -127,6 +144,7 @@ Limits: routines are a research preview, and the fire API is experimental. A rou
 
 - **Claims** each open ticket labelled `ash:go` that isn't blocked or an epic, and each ticket whose pull request has merge conflicts. A claim is a row in a local SQLite database (`~/.ash/ash.db`) that allows one active run per ticket, so a ticket can never run twice at once.
 - **Starts** claimed tickets oldest first, never more than `--max-runs` at once (default 2). Each run moves the ticket on by one phase, as `ash run` does.
+- **Learns** from each of Ash's pull requests once people merge or close it, as above. It takes one of the `--max-runs` places, and shows in the ledger as `owner/name!71`.
 - **Records** every run in a ledger from real clocks and outcomes. `ash ledger` prints it.
 - **Tidies** labels that no longer match what is happening: a "working" label with no run, "PR open" when the pull request was closed, and Ash's labels on closed tickets. A ticket whose run failed loses `ash:go`, so it isn't retried in a loop.
 - **Redraws** an epic's dependency tree when one of its tickets finishes, and every few minutes. A ticket waiting on a blocker starts by itself once the blocker closes, if it has `ash:go`.

@@ -23,7 +23,7 @@ import {
   verifyTickets,
 } from "./sandbox/reset.js";
 import { loadScenario, scenarioTree } from "./sandbox/scenario.js";
-import { runTicket } from "./run/run.js";
+import { learnFromPull, runTicket } from "./run/run.js";
 import type { Tree } from "./tree/graph.js";
 import { exec, type Exec } from "./util/exec.js";
 import { Daemon, parseTicketKey } from "./daemon/daemon.js";
@@ -142,6 +142,49 @@ program
     },
   );
 
+program
+  .command("learn")
+  .description(
+    "Learn from one of Ash's finished pull requests: propose rules for the project from what people corrected. `ash serve` does this by itself",
+  )
+  .argument(
+    "<project>",
+    "the project, such as owner/name, gitlab:group/name or owner/name@linear:TEAM",
+  )
+  .argument("<pull>", "the number of the merged or closed pull request")
+  .option("--no-pr", "don't propose anything: leave the rules on this machine")
+  .option("--model <model>", "use this model instead of the project's setting")
+  .option(
+    "--script <command>",
+    "run this shell command instead of a coding agent (for testing Ash)",
+  )
+  .action(
+    async (name: string, pull: string, opts: { pr: boolean; model?: string; script?: string }) => {
+      if (!/^\d+$/.test(pull)) throw new Error(`expected a pull request's number, got "${pull}"`);
+      const project = parseProject(name);
+      const auth = await connectOne(project, exec);
+      const record = await learnFromPull(
+        auth.hosts,
+        auth.exec,
+        splitPath(project.path),
+        Number(pull),
+        {
+          publish: opts.pr,
+          agentOverride: {
+            ...(opts.model ? { model: opts.model } : {}),
+            ...(opts.script ? { provider: "script" as const, script: opts.script } : {}),
+          },
+          echo: true,
+          log: (line) => {
+            console.log(`ash: ${line}`);
+          },
+        },
+      );
+      const ran = record.agents.length ? ` Run folder: ${record.folder}` : "";
+      console.log(`ash: ${record.outcome}.${ran}`);
+    },
+  );
+
 /**
  * Removes the containers and network an abandoned run left behind, in
  * whichever runtimes are installed.
@@ -155,7 +198,7 @@ async function removeRunContainers(
   const hosts = projects.find((p) => p.forge.path === `${ticket.owner}/${ticket.repo}`);
   const prefix = names.network({
     ...ticket,
-    ...(hosts ? { key: hosts.tracker.branchKey(ticket.number) } : {}),
+    ...(hosts && !ticket.key ? { key: hosts.tracker.branchKey(ticket.number) } : {}),
   });
   for (const bin of ["docker", "podman"]) {
     const listed = await execFn(bin, [
@@ -246,6 +289,16 @@ program
             onUsage,
             log: (line) => {
               log(`${ticket.owner}/${ticket.repo}#${String(ticket.number)}: ${line}`);
+            },
+          }),
+        learn: (pull, hosts, onUsage) =>
+          learnFromPull(hosts, detachedExec, pull, pull.number, {
+            publish: true,
+            agentOverride,
+            echo: false,
+            onUsage,
+            log: (line) => {
+              log(`${pull.owner}/${pull.repo}!${String(pull.number)}: ${line}`);
             },
           }),
       });

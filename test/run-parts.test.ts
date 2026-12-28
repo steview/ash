@@ -200,6 +200,10 @@ describe("prompt and pull request text", () => {
       pr: "https://x/pull/1",
       conflict_note: "",
       answers_note: "",
+      rules_note: "",
+      rules_section: "",
+      missing: "no evidence",
+      ending: "merged",
     };
     for (const name of [
       "plan",
@@ -209,6 +213,7 @@ describe("prompt and pull request text", () => {
       "review-correctness",
       "review-evidence",
       "respond",
+      "learn",
     ]) {
       const text = await readFile(new URL(`../prompts/${name}.md`, import.meta.url), "utf8");
       expect(() => fill(text, values), name).not.toThrow();

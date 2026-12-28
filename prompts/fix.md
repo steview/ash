@@ -1,6 +1,6 @@
 # Fix what was found
 
-You are carrying on with the same ticket, in `/workspace` on the branch `{{branch}}`. Your earlier work is committed there. Ash checked it and found problems; they are in `/ash/in/findings.md`.
+You are carrying on with the same ticket, in `/workspace` on the branch `{{branch}}`. Your earlier work is committed there. Ash checked it and found problems; they are in `/ash/in/findings.md`. {{rules_note}}
 
 1. Read the findings. Fix each one that is right, in small commits with clear messages. Add or change tests where a finding shows a gap.
 2. If you disagree with a finding, don't change the code for it: say why in your summary.
