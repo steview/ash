@@ -147,6 +147,8 @@ export interface Forge {
   setPullBody(n: number, body: string): Promise<void>;
   commentOnPull(n: number, body: string): Promise<Comment>;
   labelPull(n: number, labels: readonly string[]): Promise<void>;
+  /** The address of a file at a commit, which shows an image in a comment to anyone who can see the project. */
+  fileUrl(sha: string, path: string): string;
 }
 
 /** The tracker and forge for one project. They are the same host unless tickets live in Linear. */

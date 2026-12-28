@@ -21,6 +21,8 @@ You are inside a disposable container. You cannot reach GitHub and must not try:
 5. Never put a real credential in the code, tests or commit messages: Ash scans every commit.
 6. Leave no uncommitted changes.
 
+{{screens_note}}
+
 Then write two files:
 
 - `/ash/out/reply.md`: your reply on the pull request, addressed to the people who commented. Take each comment in turn and say what you did or why you didn't. Mention a resolved conflict in one line. Keep it short.

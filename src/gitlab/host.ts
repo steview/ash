@@ -422,6 +422,10 @@ export class GitLabHost implements Tracker, Forge {
   async labelPull(n: number, labels: readonly string[]): Promise<void> {
     await this.gl.request("PUT", this.mrPath(n), labelEdit({ add: labels }));
   }
+
+  fileUrl(sha: string, path: string): string {
+    return `${this.gl.baseUrl}/${this.path}/-/raw/${sha}/${path}`;
+  }
 }
 
 /** GitLab takes label changes as comma-separated lists, and ignores removing one that isn't there. */

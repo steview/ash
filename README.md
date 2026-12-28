@@ -18,6 +18,7 @@ Each part below can be swapped on its own, and each has a working default.
 | **Sandbox**          | Where agents run. Each worker is isolated, with only the ticket's checkout, its services (such as a database) and a filtered network.                                                  | Docker (default, which includes OrbStack, Docker Desktop and Colima), Podman, Claude Code cloud sessions                               |
 | **Egress proxy**     | The worker's only way out to the internet. It allows the agent's own hosts, package registries and anything you list, and logs the rest.                                               | `enforce` (default), `log`, `off`                                                                                                      |
 | **Check**            | The project's own definition of done: `.ash/check` runs its tests, linters and so on, and an optional `.ash/mutate` runs mutation testing on the changed code. Both run before review. | Any scripts your stack needs                                                                                                           |
+| **Screenshots**      | An optional `.ash/screenshots` takes pictures of the user interface, and the pull request shows the ones the change alters, before and after.                                          | Any script that writes image files                                                                                                     |
 | **Security gate**    | Scans each change for secrets and for known vulnerabilities in the dependencies it adds, before anything is pushed.                                                                    | [Betterleaks](https://github.com/betterleaks/betterleaks) and [OSV-Scanner](https://google.github.io/osv-scanner/), each on by default |
 | **Control plane**    | `ash serve`. It watches for tickets labelled `ash:go`, runs them in parallel, and records each run in a ledger.                                                                        | Any machine, a server with GitHub App webhooks, or the `ghcr.io/steview/ash` image                                                     |
 | **Project settings** | `.ash/config.yml` in the project's repository, created by `ash init` and checked by `ash doctor`.                                                                                      | One file per project                                                                                                                   |
@@ -70,7 +71,7 @@ Git signs in to GitLab with the token through an extra header in its environment
 4. **Gate.** Ash scans the change for secrets and unsafe dependencies (see [Security gate](#security-gate)). It runs the check on the branch, then mutation testing on the changed code if the project has `.ash/mutate` (it gets `ASH_BASE`, has a time limit, and reports rather than fails).
 5. **Review.** Two reviewers read the change: one for code quality, one for whether it does what the ticket asks. Each gives a verdict and an **Evidence** section that names the code and the test behind each behaviour and acceptance criterion. An approval with no evidence is sent back once; if it still has none, the pull request says so, so a person checks that part. On Claude Code, reviewers use the `opus` model unless `roles.code_review` or `roles.correctness_review` names another. Anything a reviewer changes is thrown away.
 6. **Fix.** If the check fails, the security gate finds something or a reviewer asks for changes, the builder carries on in the same session and fixes it, up to `review.max_fix_rounds` times (default 2).
-7. **Pull request.** Ash pushes the branch and opens a pull request with the summary, the plan, the gate results and both reviews, and labels the ticket `ash:pr-open`. If the gate still isn't met, the pull request is a draft and the ticket is labelled `ash:needs-human`. If the check can't tell anything about the change, because its command can't start or the base already fails it, Ash doesn't spend fix rounds on it: the reviewers still read the code, and the pull request is a draft titled `[unverified]` and labelled `ash:unverified`.
+7. **Pull request.** Ash pushes the branch and opens a pull request with the summary, [screenshots](#screenshots-on-pull-requests) if the project takes them, the plan, the gate results and both reviews, and labels the ticket `ash:pr-open`. If the gate still isn't met, the pull request is a draft and the ticket is labelled `ash:needs-human`. If the check can't tell anything about the change, because its command can't start or the base already fails it, Ash doesn't spend fix rounds on it: the reviewers still read the code, and the pull request is a draft titled `[unverified]` and labelled `ash:unverified`.
 
 8. **After the pull request opens.** Comment on the pull request as you would for a person: general comments, a review, or comments on lines. Then add `ash:go` to the ticket. Ash merges the base into the branch, the builder works through the comments since Ash's last reply, and the change goes through the gate again. Ash pushes the new commits to the same branch, updates the description and replies on the pull request, taking each comment in turn. If the pull request has merge conflicts, `ash serve` does the same by itself, once for each head commit, so a failed attempt isn't repeated until the branch moves.
 
@@ -127,6 +128,30 @@ security:
 To settle a false alarm or accept a risk, use the scanners' own files at the root of the base branch: `.betterleaksignore` (a fingerprint per line, from the run folder's `run.json`), `.betterleaks.toml` and `osv-scanner.toml`. Ash reads them only from the base, and ignores "allow" comments in the code, so a change can't excuse itself.
 
 Limits: a Maven or Gradle project without a lockfile has only its direct dependencies checked. With `sandbox: claude-cloud`, sessions push their work to a temporary branch before Ash can scan it, and Ash scans only if the machine running it has Docker; otherwise the pull request says the scans didn't run.
+
+### Screenshots on pull requests
+
+If a project has a user interface, give it an executable `.ash/screenshots` script, and Ash's pull requests show what each change does to it. The script starts the app however your stack does, and writes PNG, JPEG, GIF or WebP files to the folder in `ASH_SCREENSHOTS`. Ash runs it on the branch and on the base, once the change has been reviewed. The pull request shows each image that differs, before and after, and each new one, and lists the rest as unchanged. A web app's script might be:
+
+```sh
+#!/bin/sh
+set -eu
+npm ci
+npm start &
+curl --silent --output /dev/null --retry 60 --retry-delay 1 --retry-connrefused http://localhost:3000
+for page in home basket; do
+  chromium --headless --no-sandbox --window-size=1280,800 \
+    --screenshot="$ASH_SCREENSHOTS/$page.png" "http://localhost:3000/$page"
+done
+```
+
+- **Put what it needs in `.ash/Containerfile`**, such as a browser or an emulator. It runs in the same sandbox as the check, with the same services and network.
+- **Make it steady.** Ash compares files exactly, so a clock, an animation or random data makes an image look changed every time.
+- **The builder keeps it up to date.** Ash tells it to add a picture of each screen it changes, and to look at the result.
+- **Skip work when you can.** `ASH_BASE` is the base commit, so the script can exit without taking any when `git diff` shows nothing that matters to it.
+- **It never fails a run.** If the script fails or takes over `timeouts.screenshot_minutes` (default 10), the gate table says so. Ash shows up to 20 images of up to 5 MB each.
+
+Use made-up data: anyone who can see the pull request can see the images, and the secret scan can't read them. Ash keeps them in the project's repository under `refs/ash/screenshots/<ticket>`, which isn't a branch, so clones and CI ignore it. They stay after the pull request closes. To delete a ticket's, run `git push origin --delete refs/ash/screenshots/12`. Cloud sessions can't take screenshots yet.
 
 ### Learning from reviews
 

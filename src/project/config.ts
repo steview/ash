@@ -97,6 +97,12 @@ export const ConfigSchema = z
      */
     mutation: z.string().min(1).default(".ash/mutate"),
     /**
+     * Takes pictures of the user interface, for the pull request: a command run
+     * from the repo root that writes images to the folder in ASH_SCREENSHOTS.
+     * Runs only if the file exists.
+     */
+    screenshots: z.string().min(1).default(".ash/screenshots"),
+    /**
      * What Ash scans a finished branch for before it leaves this machine.
      * Settle false alarms in the scanners' own files on the base branch:
      * `.betterleaksignore`, `.betterleaks.toml` and `osv-scanner.toml`.
@@ -176,9 +182,16 @@ export const ConfigSchema = z
         check_minutes: z.number().int().positive().default(20),
         /** Longest mutation testing may run, in minutes. It is stopped, not failed, after that. */
         mutation_minutes: z.number().int().positive().default(10),
+        /** Longest one run of the screenshots script may take, in minutes. */
+        screenshot_minutes: z.number().int().positive().default(10),
       })
       .strict()
-      .default({ agent_minutes: 60, check_minutes: 20, mutation_minutes: 10 }),
+      .default({
+        agent_minutes: 60,
+        check_minutes: 20,
+        mutation_minutes: 10,
+        screenshot_minutes: 10,
+      }),
   })
   .strict();
 

@@ -255,4 +255,8 @@ export class GitHubHost implements Tracker, Forge {
   labelPull(n: number, labels: readonly string[]): Promise<void> {
     return setLabels(this.gh, this.repo, n, { add: labels });
   }
+
+  fileUrl(sha: string, path: string): string {
+    return `https://github.com/${this.path}/blob/${sha}/${path}?raw=true`;
+  }
 }
