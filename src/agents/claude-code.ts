@@ -1,4 +1,4 @@
-import { claudeModelUsed, formatClaudeLine } from "./claude-stream.js";
+import { claudeFailure, claudeModelUsed, formatClaudeLine } from "./claude-stream.js";
 import { npmAgentLayer } from "./npm.js";
 import type { AgentProvider } from "./types.js";
 
@@ -34,6 +34,7 @@ export function claudeCode(version: string): AgentProvider {
     },
     formatLine: formatClaudeLine,
     modelUsed: claudeModelUsed,
+    failure: claudeFailure,
     // The API, and sign-in for subscription tokens. See Claude Code's network-config docs.
     hosts: ["api.anthropic.com", "platform.claude.com", "claude.ai"],
     quietEnv: { CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1" },

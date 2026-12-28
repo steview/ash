@@ -308,6 +308,23 @@ describe("claude code output", () => {
     expect(claudeModelUsed("nothing")).toBeUndefined();
   });
 
+  // Shapes taken from Claude Code 2.1.358's own output.
+  it("finds the error that stopped it, so a lost connection isn't mistaken for a question", () => {
+    const failure = (...events: object[]) => claudeCode("1").failure?.(events.map(line).join("\n"));
+    const init = { type: "system", subtype: "init", model: "opus" };
+    const lost = "API Error: Couldn't connect through your proxy (ERR_PROXY_TUNNEL)";
+    const result = { type: "result", subtype: "success", is_error: true, result: lost };
+    expect(failure(init, result)).toBe(lost);
+    expect(
+      failure({ type: "result", subtype: "error_during_execution", is_error: true, errors: ["x"] }),
+    ).toBe("x");
+    expect(failure({ type: "result", subtype: "error_max_turns", is_error: true })).toBe(
+      "error_max_turns",
+    );
+    expect(failure(init, { ...result, is_error: false, result: "Done" })).toBeUndefined();
+    expect(failure(init)).toBeUndefined();
+  });
+
   it("starts and resumes sessions", () => {
     const agent = claudeCode("1");
     const start = agent.command({ promptPath: "/p", session: { id: "s1", resume: false } });

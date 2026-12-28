@@ -21,6 +21,10 @@ interface StreamEvent {
   duration_ms?: number;
   num_turns?: number;
   is_error?: boolean;
+  /** On a result: the agent's last words, or the API error that stopped it. */
+  result?: string;
+  /** On a result that isn't an API error, such as too many turns. */
+  errors?: string[];
 }
 
 function parse(line: string): StreamEvent | undefined {
@@ -88,4 +92,15 @@ export function claudeModelUsed(output: string): string | undefined {
     if (event?.type === "system" && event.subtype === "init" && event.model) return event.model;
   }
   return undefined;
+}
+
+/** The error Claude Code finished with, such as an API or connection error, if it did. */
+export function claudeFailure(output: string): string | undefined {
+  const result = output
+    .split("\n")
+    .map(parse)
+    .findLast((event) => event?.type === "result");
+  if (!result?.is_error) return undefined;
+  const why = result.result?.trim() ? result.result : result.errors?.join("; ");
+  return short(why?.trim() ? why : (result.subtype ?? "unknown error"));
 }
