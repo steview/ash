@@ -8,16 +8,20 @@ import {
 } from "../github/app.js";
 import { GitHub, resolveToken } from "../github/client.js";
 import { GitHubHost } from "../github/host.js";
+import { GitHubRepoMaker } from "../github/repos.js";
 import { GitLab, GitLabHost } from "../gitlab/host.js";
+import { GitLabRepoMaker } from "../gitlab/repos.js";
 import { Linear, LinearTracker } from "../linear/host.js";
 import type { Exec } from "../util/exec.js";
 import { basicAuth, withGitHeader } from "../util/git-auth.js";
 import { splitPath, type ProjectSpec } from "./resolve.js";
 import { once } from "./trust.js";
-import type { Hosts } from "./types.js";
+import type { Hosts, RepoMaker } from "./types.js";
 
 export interface Connected {
   projects: Hosts[];
+  /** For each project, whether its repository exists, and creating it. For planning. */
+  repos: RepoMaker[];
   /** Runs git with each forge's token where Ash holds one. */
   exec: Exec;
   /** Set when Ash signs in to GitHub as an App. */
@@ -80,20 +84,25 @@ export async function connect(
   // Asked for once, the first time someone comments.
   const creds = app;
   const self = creds ? once(() => appBotLogin(creds)) : undefined;
+  const repos: RepoMaker[] = [];
   const projects = specs.map((spec): Hosts => {
     let forge: GitHubHost | GitLabHost;
+    let repo: RepoMaker;
     if (spec.forge === "github" && gh) {
-      const { owner, repo } = splitPath(spec.path);
-      forge = new GitHubHost(gh, { owner, name: repo }, { log, ...(self ? { self } : {}) });
+      const { owner, repo: name } = splitPath(spec.path);
+      forge = new GitHubHost(gh, { owner, name }, { log, ...(self ? { self } : {}) });
+      repo = new GitHubRepoMaker(gh, { owner, name }, app !== undefined);
     } else if (spec.forge === "gitlab" && gl) {
       forge = new GitLabHost(gl, spec.path, log);
+      repo = new GitLabRepoMaker(gl, spec.path);
     } else {
       throw new Error(`no ${spec.forge} sign-in for ${spec.path}`);
     }
     const tracker = spec.linearTeam && ln ? new LinearTracker(ln, spec.linearTeam, log) : forge;
+    repos.push(repo);
     return { tracker, forge };
   });
-  return { projects, exec, ...(app ? { app } : {}) };
+  return { projects, repos, exec, ...(app ? { app } : {}) };
 }
 
 /** Signs in for one project. */
@@ -102,9 +111,10 @@ export async function connectOne(
   baseExec: Exec,
   env: NodeJS.ProcessEnv = process.env,
   log?: (line: string) => void,
-): Promise<{ hosts: Hosts; exec: Exec }> {
+): Promise<{ hosts: Hosts; repo: RepoMaker; exec: Exec }> {
   const c = await connect([spec], baseExec, env, log);
   const hosts = c.projects[0];
-  if (!hosts) throw new Error("no project to connect");
-  return { hosts, exec: c.exec };
+  const repo = c.repos[0];
+  if (!hosts || !repo) throw new Error("no project to connect");
+  return { hosts, repo, exec: c.exec };
 }

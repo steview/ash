@@ -22,6 +22,17 @@ export class GitHub {
   ) {}
 
   async request<T>(method: string, path: string, body?: unknown): Promise<T> {
+    const text = await (await this.send(method, path, body)).text();
+    return (text ? JSON.parse(text) : undefined) as T;
+  }
+
+  /** What a classic token may do, or undefined for other tokens, which don't say. */
+  async scopes(): Promise<string[] | undefined> {
+    const header = (await this.send("GET", "/rate_limit")).headers.get("x-oauth-scopes");
+    return header?.split(",").map((s) => s.trim());
+  }
+
+  private async send(method: string, path: string, body?: unknown): Promise<Response> {
     const token = typeof this.token === "string" ? this.token : await this.token();
     const res = await fetch(`${this.baseUrl}${path}`, {
       method,
@@ -34,9 +45,8 @@ export class GitHub {
       },
       ...(body === undefined ? {} : { body: JSON.stringify(body) }),
     });
-    const text = await res.text();
-    if (!res.ok) throw new GitHubError(res.status, method, path, text.slice(0, 500));
-    return (text ? JSON.parse(text) : undefined) as T;
+    if (!res.ok) throw new GitHubError(res.status, method, path, (await res.text()).slice(0, 500));
+    return res;
   }
 
   get<T>(path: string): Promise<T> {

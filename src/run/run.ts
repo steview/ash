@@ -2,16 +2,9 @@ import { randomUUID } from "node:crypto";
 import { access, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
-import {
-  allowList,
-  PROXY_ALIAS,
-  PROXY_IMAGE,
-  PROXY_PORT,
-  proxyEnv,
-  summariseEgress,
-} from "../egress/egress.js";
+import { allowList, proxyEnv, summariseEgress } from "../egress/egress.js";
 import { agentFor } from "../agents/index.js";
-import { HOST_ALIAS, onHost } from "../agents/endpoint.js";
+import { onHost } from "../agents/endpoint.js";
 import {
   cloudPrompt,
   fireRoutine,
@@ -65,7 +58,6 @@ import { learnKey, names, runId, type TicketRef } from "../naming.js";
 import {
   agentSettings,
   ROLES,
-  loadConfig,
   type AgentSettings,
   type Config,
   type Role,
@@ -100,6 +92,10 @@ import {
 } from "./phase.js";
 import { CREDIT_FILTER, dropCredit } from "./credit.js";
 import { commitId, Workspace } from "./workspace.js";
+import { startEgress } from "../egress/start.js";
+import { fill } from "../util/fill.js";
+import { configAt, updateMirror, workerUser } from "./machine.js";
+
 import {
   collectImages,
   compareImages,
@@ -242,24 +238,6 @@ interface Dirs {
 const MAX_OUTPUT = 1024 * 1024;
 
 const PROMPTS = new URL("../../prompts/", import.meta.url);
-const EGRESS_SCRIPT = new URL("../../egress/proxy.js", import.meta.url);
-
-/**
- * The proxy the egress proxy should go through, from Ash's own environment.
- * One on this machine's loopback can't be reached from a container, so it is skipped.
- */
-export function upstreamProxy(env: NodeJS.ProcessEnv): { url?: string; skipped?: string } {
-  const url = env.HTTPS_PROXY ?? env.https_proxy ?? env.HTTP_PROXY ?? env.http_proxy;
-  if (!url) return {};
-  try {
-    const host = new URL(url).hostname;
-    if (host === "localhost" || host.startsWith("127.") || host === "[::1]")
-      return { skipped: url };
-  } catch {
-    return { skipped: url };
-  }
-  return { url };
-}
 
 /** Runs of tickets in the same repository share its mirror and images: one at a time there. */
 const perRepo = new KeyedMutex();
@@ -841,34 +819,21 @@ class TicketRun {
    * way out for workers there.
    */
   private async startEgress(): Promise<void> {
-    const name = names.egress(this.ticket);
     const agentHosts = this.agentHosts();
     const scanHosts = this.config.security.dependencies ? [DEPENDENCIES_HOST] : [];
     const allow = allowList([...agentHosts, ...scanHosts], this.config.egress.allow);
-    const upstream = upstreamProxy(this.env);
-    if (upstream.skipped)
-      this.log(`Egress: not chaining to ${upstream.skipped}, which only this machine can reach`);
-    await this.docker.start({
-      name,
-      image: PROXY_IMAGE,
-      network: this.docker.runtime.ownOutboundNetwork
-        ? this.outboundNetwork
-        : this.docker.runtime.outboundNetwork,
-      reachHost: agentHosts.some(onHost),
-      env: {
-        ASH_EGRESS_ALLOW: allow.join(","),
-        ASH_EGRESS_MODE: this.config.egress.mode,
-        ASH_EGRESS_PORT: String(PROXY_PORT),
-        ASH_EGRESS_START: "1",
-        ...(upstream.url ? { ASH_EGRESS_UPSTREAM: upstream.url } : {}),
-        ASH_EGRESS_DIRECT: HOST_ALIAS,
-      },
-      // The source goes in as an argument, not a mount, so it works when Ash
-      // itself runs in a container and the host can't see Ash's files.
-      command: ["node", "--input-type=module", "--eval", await readFile(EGRESS_SCRIPT, "utf8")],
-    });
+    const name = names.egress(this.ticket);
     this.started.push(name);
-    await this.docker.connect(this.network, name, PROXY_ALIAS);
+    await startEgress(this.docker, {
+      name,
+      network: this.network,
+      outbound: this.outboundNetwork,
+      allow,
+      mode: this.config.egress.mode,
+      reachHost: agentHosts.some(onHost),
+      env: this.env,
+      log: this.log,
+    });
     this.log(
       `Egress: ${this.config.egress.mode === "enforce" ? "workers can reach" : "logging hosts outside"} ${String(allow.length)} allowed hosts`,
     );
@@ -2303,51 +2268,6 @@ export function findings(
     .join("\n");
 }
 
-/**
- * The user the worker runs as: the host user, so files in the bind-mounted
- * folders belong to them. Never root, because agents refuse to skip
- * permission prompts as root; a root host gets 1000 and the folders are handed over.
- */
-function workerUser(): { uid: string; gid: string; handOver: boolean } {
-  const uid = process.getuid?.() ?? 1000;
-  const gid = process.getgid?.() ?? 1000;
-  if (uid === 0) return { uid: "1000", gid: "1000", handOver: true };
-  return { uid: String(uid), gid: String(gid), handOver: false };
-}
-
-/** Keeps a bare mirror of the repository on the host, fetched before each run. */
-async function updateMirror(execFn: Exec, ashHome: string, forge: Forge): Promise<string> {
-  // GitHub's mirrors keep their first home, `mirrors/<owner>/<name>.git`; other forges get a folder each.
-  const dir =
-    forge.kind === "github" ? join(ashHome, "mirrors") : join(ashHome, "mirrors", forge.kind);
-  const mirror = join(dir, `${forge.path}.git`);
-  const url = forge.cloneUrl;
-  const exists = (await execFn("git", ["-C", mirror, "rev-parse", "--git-dir"])).code === 0;
-  if (exists) {
-    await run(execFn, "git", ["-C", mirror, "fetch", "--prune", "origin"]);
-  } else {
-    await mkdir(join(mirror, ".."), { recursive: true });
-    await run(execFn, "git", ["clone", "--mirror", url, mirror]);
-  }
-  return mirror;
-}
-
-/** Reads the project's config from a branch of the mirror, before the workspace exists. */
-async function configAt(
-  execFn: Exec,
-  mirror: string,
-  scratch: string,
-  ref: string,
-  ashHome: string,
-): Promise<Config> {
-  const r = await execFn("git", ["-C", mirror, "show", `${ref}:.ash/config.yml`]);
-  await mkdir(join(scratch, ".ash"), { recursive: true });
-  await writeFile(join(scratch, ".ash", "config.yml"), r.code === 0 ? r.stdout : "");
-  const config = await loadConfig(scratch, { ashHome });
-  await rm(scratch, { recursive: true, force: true });
-  return config;
-}
-
 async function prepareWorkspace(
   execFn: Exec,
   mirror: string,
@@ -2423,15 +2343,6 @@ function workerMounts(dirs: Dirs, t: TicketRef, config: Config): Mount[] {
       volume: true,
     })),
   ];
-}
-
-/** Replaces `{{name}}` placeholders. Unknown placeholders are an error. */
-export function fill(template: string, values: Readonly<Record<string, string>>): string {
-  return template.replace(/\{\{(\w+)\}\}/g, (_, key: string) => {
-    const v = values[key];
-    if (v === undefined) throw new Error(`prompt placeholder {{${key}}} has no value`);
-    return v;
-  });
 }
 
 function tail(text: string, lines: number): string {

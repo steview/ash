@@ -125,6 +125,20 @@ export interface NewPull {
   draft: boolean;
 }
 
+export interface NewRepo {
+  description: string;
+  private: boolean;
+}
+
+/** Finds out about one repository that may not exist yet, and creates it when a person says so. */
+export interface RepoMaker {
+  exists(): Promise<boolean>;
+  /** Why Ash can't create it and what would change that, or undefined if it seems able to. */
+  whyNot(): Promise<string | undefined>;
+  /** Creates it with a first commit. Returns its web address. */
+  create(repo: NewRepo): Promise<string>;
+}
+
 /** Where the code lives: clone it, push to it and open pull requests on it. */
 export interface Forge {
   readonly kind: "github" | "gitlab";

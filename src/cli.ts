@@ -8,9 +8,11 @@ import { connect, connectOne } from "./hosts/connect.js";
 import type { Hosts } from "./hosts/types.js";
 import { loadEpicTree, refreshEpicTree } from "./hosts/epic.js";
 import { parseProject, parseTicket, projectName, splitPath } from "./hosts/resolve.js";
+import { parseConfig } from "./project/config.js";
 import { diagnose } from "./project/diagnose.js";
 import { renderDoctor } from "./project/doctor.js";
-import { terminalPrompter } from "./project/prompter.js";
+import { makeSuite, type PlanningDeps } from "./planning/suite.js";
+import { Cancelled, terminalPrompter } from "./project/prompter.js";
 import { setUp } from "./project/setup.js";
 import type { InitFlags } from "./project/wizard.js";
 import {
@@ -447,6 +449,132 @@ program
       await daemon.idle();
       page?.close();
       store.close();
+    },
+  );
+
+/** Options every planning command takes. */
+interface PlanningFlags {
+  agent?: string;
+  model?: string;
+  sandbox?: string;
+  script?: string;
+  quiet?: boolean;
+  yes?: boolean;
+  fresh?: boolean;
+}
+
+const planningOptions = (command: Command): Command =>
+  command
+    .option(
+      "-y, --yes",
+      "ask nothing: take the recommended answers (also what happens without a terminal)",
+    )
+    .option("--fresh", "start again instead of carrying on a conversation that didn't finish")
+    .option(
+      "--agent <agent>",
+      "the coding agent: claude-code or opencode (default: the first repository's setting)",
+    )
+    .option("--model <model>", "the model, in the agent's own naming")
+    .option("--sandbox <where>", "where the agent runs: docker or podman")
+    .option(
+      "--script <command>",
+      "run this shell command instead of a coding agent (for testing Ash)",
+    )
+    .option("--quiet", "don't show the agent's output as it works");
+
+function planningDeps(opts: PlanningFlags): PlanningDeps {
+  const { agent, sandbox } = opts;
+  if (agent !== undefined && agent !== "claude-code" && agent !== "opencode")
+    throw new Error(`--agent takes claude-code or opencode, not ${agent}`);
+  if (sandbox !== undefined && sandbox !== "docker" && sandbox !== "podman")
+    throw new Error(`--sandbox takes docker or podman, not ${sandbox}`);
+  const chosen = agent ? { ...parseConfig(`agent: { provider: ${agent} }`).agent } : {};
+  const interactive = !opts.yes && process.stdin.isTTY && process.stdout.isTTY;
+  return {
+    exec,
+    env: process.env,
+    say,
+    agentOverride: {
+      ...chosen,
+      ...(opts.model ? { model: opts.model } : {}),
+      ...(opts.script ? { provider: "script", script: opts.script } : {}),
+    },
+    sandbox,
+    echo: !opts.quiet,
+    ...(interactive ? { ask: terminalPrompter } : {}),
+  };
+}
+
+/** Runs a planning command. Ctrl-C at a question keeps the conversation for next time. */
+async function planning(work: () => Promise<boolean>): Promise<void> {
+  try {
+    if (!(await work())) process.exitCode = 1;
+  } catch (err) {
+    if (!(err instanceof Cancelled)) throw err;
+    say("Stopped. Run the same command to carry on from here.");
+    process.exitCode = 1;
+  }
+}
+
+planningOptions(
+  program
+    .command("suite")
+    .description(
+      "Work out which repositories a product needs, from an idea, a document or the repositories you have, and save the list",
+    )
+    .option(
+      "--file <path>",
+      "the list to write, and to start from if it's there",
+      "catalog-info.yaml",
+    )
+    .option("--idea <text>", "what you want to build, or to change")
+    .option("--from <document...>", "Markdown or plain text to work from")
+    .option(
+      "--repo <project...>",
+      "repositories you have, such as owner/name, gitlab:group/name or owner/name@linear:TEAM",
+    )
+    .option(
+      "--owner <account>",
+      "where new repositories would go, such as acme or gitlab:acme/shop",
+    )
+    .option("--linear-team <key>", "the Linear team for repositories that don't name one"),
+)
+  .addHelpText(
+    "after",
+    `
+The list is a Backstage catalog file, which you can edit. Ash never creates a repository without asking.
+${examples(
+  ["ash suite", "Say what you want to build, and answer Ash's questions"],
+  ["ash suite --from vision.md", "Work from a document"],
+  ["ash suite --repo acme/shop-api acme/shop-web", "Read the code you have, and describe it"],
+  ['ash suite --idea "Add a mobile app"', "Change the list that's here already"],
+)}`,
+  )
+  .action(
+    async (
+      opts: PlanningFlags & {
+        file: string;
+        idea?: string;
+        from?: string[];
+        repo?: string[];
+        owner?: string;
+        linearTeam?: string;
+      },
+    ) => {
+      await planning(() =>
+        makeSuite(
+          {
+            file: opts.file,
+            from: opts.from ?? [],
+            repos: opts.repo ?? [],
+            fresh: opts.fresh ?? false,
+            ...(opts.idea ? { idea: opts.idea } : {}),
+            ...(opts.owner ? { owner: opts.owner } : {}),
+            ...(opts.linearTeam ? { linearTeam: opts.linearTeam } : {}),
+          },
+          planningDeps(opts),
+        ),
+      );
     },
   );
 
