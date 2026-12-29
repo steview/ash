@@ -15,6 +15,7 @@ import {
   planProblems,
   readPlan,
   renderTicketFile,
+  splitCriteria,
   ticketList,
   writePlan,
   type Plan,
@@ -109,6 +110,16 @@ export function pins(at: readonly string[], projects: readonly ProjectSpec[]): M
   return map;
 }
 
+/** Criteria that point at another by its number, which a tracker would link to an unrelated ticket. */
+export function leaning(where: string, criteria: readonly string[]): string[] {
+  return criteria.flatMap((c, i) => {
+    const m = /\b(?:as|in|from|see|of|criterion|criteria) #(\d+)\b/i.exec(c);
+    return m && Number(m[1]) <= criteria.length
+      ? [`${where}'s criterion ${String(i + 1)} leans on #${m[1] ?? ""}: write out what it needs`]
+      : [];
+  });
+}
+
 /** The plan the agent left, or what is wrong with it. */
 async function readDraft(
   desk: Desk,
@@ -131,11 +142,13 @@ async function readDraft(
       // Only the fields the agent was asked for: the rest are for people and trackers to set.
       const { id, title, dependencies, description, criteria } = t;
       const repo = listed ?? t.repo;
+      problems.push(...leaning(id, criteria));
       tickets.push({ id, title, repo, dependencies, description, criteria, references: [] });
     } catch (err) {
       problems.push(`${name}: ${err instanceof Error ? err.message : String(err)}`);
     }
   }
+  problems.push(...leaning("epic.md", splitCriteria(epicText).criteria));
   if (!names.length) problems.push("there are no tickets in /ash/out/plan/tickets");
   const plan: Plan = {
     title: oneLine(heading?.[1] ?? ""),

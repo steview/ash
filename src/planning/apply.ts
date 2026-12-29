@@ -175,7 +175,9 @@ export async function applyPlan(opts: ApplyOptions, deps: PlanningDeps): Promise
   }
   const left = order.filter((t) => !made.has(t.id));
   const carryingOn = made.size > 0;
-  if (carryingOn) say(`${plural(order.length - left.length, "ticket")} created already`);
+  if (carryingOn && !left.length)
+    say("Every ticket was created already, so this only checks the links between them.");
+  else if (carryingOn) say(`${plural(order.length - left.length, "ticket")} created already`);
 
   showWork(plan, order, made, epicTracker, trackerOf, ask, say);
   const reuse = await findLookalikes(left, made, trackerOf, carryingOn, deps);
@@ -255,7 +257,7 @@ export async function applyPlan(opts: ApplyOptions, deps: PlanningDeps): Promise
   await finishNames(plan, order, made, listedInEpic);
   await refreshEpicTree(epicTracker, epic.id.number, elsewhere);
 
-  say(`\nThe epic, with the order to work in: ${epic.url}`);
+  say(`The epic, with the order to work in: ${epic.url}`);
   say(
     `Change tickets in the tracker from now on. When you are happy with one, label it ${LABELS.go} and Ash builds it once what blocks it is done:`,
   );
@@ -327,7 +329,7 @@ function showWork(
     }),
   ];
   if (ask) ask.note(lines.join("\n"), "To create");
-  else say(lines.join("\n"));
+  else for (const line of lines) say(line);
 }
 
 /**
