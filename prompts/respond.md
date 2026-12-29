@@ -1,6 +1,6 @@
 # Act on the pull request
 
-You are carrying on with a ticket whose pull request is open: {{pr}}. The code is in `/workspace` on its branch `{{branch}}`, with the work so far committed. The ticket is in `/ash/in/ticket.md`.{{plan_note}}
+You are carrying on with a ticket whose pull request is open: {{pr}}. The code is in `/workspace` on its branch `{{branch}}`, with the work so far committed. The ticket is in `/ash/in/ticket.md`.{{plan_note}} {{epic_note}}
 
 {{conflict_note}}
 

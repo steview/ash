@@ -11,6 +11,7 @@ import { parseProject, parseTicket, projectName, splitPath } from "./hosts/resol
 import { parseConfig } from "./project/config.js";
 import { diagnose } from "./project/diagnose.js";
 import { renderDoctor } from "./project/doctor.js";
+import { applyPlan } from "./planning/apply.js";
 import { changePlan, makePlan } from "./planning/plan.js";
 import { makeSuite, type PlanningDeps } from "./planning/suite.js";
 import { Cancelled, terminalPrompter } from "./project/prompter.js";
@@ -585,7 +586,7 @@ const plan = planningOptions(
     // So that "ash plan change <folder> --yes" is about the change.
     .enablePositionalOptions()
     .description(
-      "Split a brief into small tickets across repositories, as files to read, edit and share. Creates nothing in a tracker",
+      "Split a brief into small tickets across repositories, as files to read, edit and share. Creates nothing in a tracker until you apply it",
     )
     .argument("<brief...>", "Markdown or text files that say what you want")
     .option(
@@ -611,6 +612,7 @@ const plan = planningOptions(
         "Plan as if nothing after v1.2.0 had happened",
       ],
       ["ash plan change plans/online-orders", "Say what to change in a plan"],
+      ["ash plan apply plans/online-orders", "Create its epic and tickets"],
     ),
   )
   .action(
@@ -654,6 +656,29 @@ planningOptions(
         { dir, fresh: opts.fresh ?? false, ...(what.length ? { what: what.join(" ") } : {}) },
         planningDeps(opts),
       ),
+    );
+  });
+
+plan
+  .command("apply")
+  .description(
+    "Create a plan's epic and tickets in your trackers, with their links. Run it again to carry on after a problem",
+  )
+  .argument("<folder>", "the plan's folder, whoever wrote or edited it")
+  .option("--epics <project>", "where the epic goes, instead of where the plan's list says")
+  .option("--yes", "don't ask: create everything, but never a repository")
+  .addHelpText(
+    "after",
+    `
+Nothing starts on the tickets until you label them ash:go.
+${examples(
+  ["ash plan apply plans/online-orders", "See what will be created, then create it"],
+  ["ash plan apply plans/online-orders --epics acme/shop-web", "Choose where the epic goes"],
+)}`,
+  )
+  .action(async (dir: string, opts: { epics?: string; yes?: boolean }) => {
+    await planning(() =>
+      applyPlan({ dir, ...(opts.epics ? { epics: opts.epics } : {}) }, planningDeps(opts)),
     );
   });
 

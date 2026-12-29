@@ -69,6 +69,6 @@ Write `/ash/out/suite.json`:
 - `lifecycle`: `production` if people use it, `experimental` if it is new, `deprecated` if it is on its way out.
 - `dependsOn`: the names of other repositories on the list that it uses. Leave out anything that isn't on the list.
 - `why`: one sentence on why it is separate from the others.
-- `epics`: the name of the repository where work that spans several should be tracked. Choose the one closest to the people who use the product.
+- `epics`: the name of the repository where work that spans several should be tracked. Choose one that exists already if any does, and of those the one closest to the people who use the product.
 
 Write nothing else, and change nothing in `/workspace`.

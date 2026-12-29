@@ -1,6 +1,6 @@
 # Build this ticket
 
-You are working on one ticket in a fresh clone of the repository at `/workspace`, on the branch `{{branch}}`, which starts at `{{base}}`. The ticket is in `/ash/in/ticket.md`. {{plan_note}} {{feedback_note}} {{rules_note}}
+You are working on one ticket in a fresh clone of the repository at `/workspace`, on the branch `{{branch}}`, which starts at `{{base}}`. The ticket is in `/ash/in/ticket.md`. {{plan_note}} {{feedback_note}} {{rules_note}} {{epic_note}}
 
 You are inside a disposable container. {{environment_note}} You cannot reach GitHub and must not try: Ash pushes your branch and opens the pull request after you finish.
 

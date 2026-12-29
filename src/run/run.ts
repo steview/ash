@@ -19,6 +19,7 @@ import type { AgentProvider } from "../agents/types.js";
 import { describeLimits, type AgentUsage } from "../agents/usage.js";
 import { EXTRA_CA_FILE, hash, workerContainerfile } from "../docker/images.js";
 import { Docker, runtimeFor, type ContainerSpec, type Mount } from "../docker/docker.js";
+import { epicText } from "../hosts/epic.js";
 import { LABELS } from "../hosts/labels.js";
 import {
   isTicketBranch,
@@ -622,6 +623,8 @@ class TicketRun {
   private readonly cloudChecks = new Map<string, CheckReport>();
   private readonly images = new Map<string, string>();
   private services: Service[] = [];
+  /** The ticket is part of an epic, given to agents as `/ash/in/epic.md`. */
+  private hasEpic = false;
   /** The project has rules from people's reviews, given to agents as `/ash/in/rules.md`. */
   private hasRules = false;
   /** The project has its own pull request template, given to the builder. */
@@ -636,7 +639,7 @@ class TicketRun {
   private mutationTimedOut = false;
 
   constructor(
-    hosts: Hosts,
+    private readonly hosts: Hosts,
     private readonly execFn: Exec,
     private readonly ticket: TicketRef,
     private readonly issue: Issue,
@@ -733,6 +736,12 @@ class TicketRun {
       "ticket.md",
       `# ${this.tracker.ticketName(this.ticket.number)} ${this.issue.title}\n\n${this.issue.body ?? "(no description)"}\n`,
     );
+    const epic =
+      this.record.phase === "learn"
+        ? undefined
+        : await epicText(this.tracker, this.issue, this.hosts.elsewhere, this.log);
+    this.hasEpic = epic !== undefined;
+    if (epic) await this.writeInput("epic.md", epic);
     // From the base, not the branch, so a change can't alter the rules it is judged by.
     // Learning starts from the open proposal instead, which may hold rules not accepted yet.
     const rules = await this.fileAt(this.record.phase === "learn" ? start : base, RULES_PATH);
@@ -2043,6 +2052,9 @@ class TicketRun {
           : `This container and its services come from \`${this.config.image}\` and \`${this.config.services}\` on \`${this.config.base}\`. You may change those files if the ticket needs it, but nothing here or in Ash's checks sees the change until people merge it: if your work depends on that, say so in your summary.`,
       template_note: this.hasTemplate
         ? 'This project has its own pull request template, in `/ash/in/pull-request-template.md`. Write `/ash/out/summary.md` by filling that in, in place of any other shape described here. Keep its headings and their order, and leave out its instructions and comments. Tick a box only if it is true and you made sure of it; leave the others unticked. Write "Not applicable" where a part doesn\'t apply. Ash adds the link to the ticket and the results of its checks itself.'
+        : "",
+      epic_note: this.hasEpic
+        ? "The ticket is one part of an epic, in `/ash/in/epic.md`. Its other parts are other tickets, some in other repositories, so don't do them here. Where the epic says how the parts fit together, such as names, formats or an API, keep to it exactly: the others are built to match. Where it and the ticket differ, the ticket wins."
         : "",
       check: this.config.check,
       base: `${this.config.base} (${this.record.base.slice(0, 7)})`,

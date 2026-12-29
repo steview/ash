@@ -1,6 +1,6 @@
 # Plan this ticket
 
-You are planning one ticket in a fresh clone of the repository at `/workspace`, on `{{base}}`. The ticket is in `/ash/in/ticket.md`. {{feedback_note}} {{rules_note}}
+You are planning one ticket in a fresh clone of the repository at `/workspace`, on `{{base}}`. The ticket is in `/ash/in/ticket.md`. {{feedback_note}} {{rules_note}} {{epic_note}}
 
 Do not change any files and do not commit. You are only investigating and writing a plan. Another agent will build from it, and a person will review it first.
 

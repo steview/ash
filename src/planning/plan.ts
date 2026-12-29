@@ -1,7 +1,7 @@
 /** `ash plan`: splits a brief into tickets across repositories, as files, with a person's help. */
 
 import { access, readFile } from "node:fs/promises";
-import { join, relative, resolve } from "node:path";
+import { join, resolve } from "node:path";
 import { z } from "zod";
 import { hash } from "../docker/images.js";
 import { parseProject, projectName, splitPath, type ProjectSpec } from "../hosts/resolve.js";
@@ -174,6 +174,9 @@ export function readReview(text: string): { value: PlanProblem[] } | { problems:
 const where = (p: PlanProblem): string =>
   p.ticket ? `${p.ticket}${p.criterion ? ` #${String(p.criterion)}` : ""}: ` : "";
 
+/** A problem as a person reads it. */
+const describeProblem = (p: PlanProblem): string => `${where(p)}${oneLine(p.problem)}`;
+
 const forPlanner = (found: readonly PlanProblem[]): string =>
   [
     "Another agent compared your plan with the brief and found the problems below. Judge each one yourself. Put right what is right, in the files in `/ash/out/plan`, and leave alone what isn't. Keep the ids of tickets that stay. Ask the person only if one of these needs a decision from them.",
@@ -201,9 +204,9 @@ export function fullDigest(
           "",
           "## Worth a look",
           "",
-          "A second agent raised these, and they weren't settled. They don't stop you.",
+          "A second agent found these in its last look at the plan, so nobody has acted on them yet. They don't stop you.",
           "",
-          ...open.map((p) => `- ${where(p)}${oneLine(p.problem)}`),
+          ...open.map((p) => `- ${describeProblem(p)}`),
         ]
       : []),
     ...(assumed.length
@@ -258,7 +261,7 @@ export async function changePlan(
   deps: PlanningDeps,
 ): Promise<boolean> {
   const plan = await readPlan(opts.dir);
-  if (plan.tickets.some((t) => t.references.length))
+  if (plan.ticket ?? plan.tickets.some((t) => t.ticket))
     throw new Error(
       `tickets from ${opts.dir} have been created already, so change them in the tracker: that is where they live now`,
     );
@@ -349,9 +352,10 @@ async function converse(c: Conversation): Promise<boolean> {
       const open = await review(desk, plan, briefs);
       say(
         open.length
-          ? `The review found ${plural(open.length, "problem")}`
+          ? `The review found ${plural(open.length, "problem")}:`
           : "The review found nothing to change",
       );
+      for (const p of open) say(`  ${describeProblem(p)}`);
       if (!open.length || round >= config.review.max_fix_rounds) return { plan, open };
       plan = await planner(forPlanner(open));
     }
@@ -414,10 +418,9 @@ async function converse(c: Conversation): Promise<boolean> {
       ));
     }
     await desk.finish();
-    say(
-      `The plan is in ${relative(process.cwd(), resolve(out)) || out}. Nothing has been created in a tracker.`,
-    );
+    say(`The plan is in ${out}. Nothing has been created in a tracker.`);
     say(`To change it, edit the files or run: ash plan change ${out}`);
+    say(`To create the epic and tickets: ash plan apply ${out}`);
     return true;
   } finally {
     if (state.running) await desk.stop();

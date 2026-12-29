@@ -79,6 +79,7 @@ The stock service returns `in_stock` for each item, as the shared design describ
 - `dependencies` lists every ticket that must be merged first, in any repository, and no others. Every link you leave out lets two agents work at the same time.
 - Say what is wanted and why, and what the builder needs to know that the code won't tell them. Name the parts of the code it touches. Leave the steps to the builder.
 - A builder sees only its own ticket, the shared design and its own repository. Never write "as in TASK-1".
+- Each change belongs to one ticket. Where two tickets need the same thing, such as a table's column, one of them adds it and the other depends on that one. Never write that either may do it, or that it may be there already.
 - A repository with no code yet needs one ticket that sets up the project, the way to run it and the checks that say it is healthy. Its other tickets depend on that one.
 - Plan nothing the brief doesn't ask for.
 
@@ -95,4 +96,4 @@ Write them so that someone could turn each one straight into an end-to-end test.
 
 ### `/ash/out/plan/digest.md`
 
-For the person who decides whether to go ahead. They should understand it in a minute. No heading. Say what will be different when it is done, the choices you made and why, what you assumed, and anything you left out. Ash adds the list of tickets itself.
+For the person who decides whether to go ahead. They should understand it in a minute. No heading. Say what will be different when it is done, the choices you made and why, what you assumed, and anything you left out. Under what you left out, list only things the plan doesn't include. Ash adds the list of tickets itself.

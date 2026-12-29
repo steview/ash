@@ -264,10 +264,7 @@ describe("ash plan", () => {
     expect(await readdir(join(out, "backlog/tasks"))).toEqual(["task-1 - Return stock.md"]);
     await expect(makePlan(options(), bench.deps(agents(good)))).rejects.toThrow(/plan change/);
     // Created tickets live in the tracker.
-    await writeFile(
-      path,
-      (await readFile(path, "utf8")).replace("repo:", "references: [x]\nrepo:"),
-    );
+    await writeFile(path, (await readFile(path, "utf8")).replace("repo:", "ticket: x\nrepo:"));
     await expect(changePlan({ dir: out, what: "x" }, bench.deps(""))).rejects.toThrow(/tracker/);
   });
 

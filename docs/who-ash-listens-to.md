@@ -5,6 +5,7 @@ Anyone can comment on a public repository, so Ash acts only on what people who c
 - **Comments.** Replies on tickets, pull request comments, reviews and comments on lines count only from people with write access, and from Ash itself. This covers the planner, the builder, the reviewers and learning from reviews. Other apps' comments, such as a review bot's, don't count unless the app has write access.
 - **Starting work.** `ash serve` starts a ticket only if the person who last added `ash:go` can write to the project.
 - **The ticket's text.** Adding `ash:go` says you have read the ticket. If someone without write access wrote it or changes it after that, `ash serve` leaves it alone until you add `ash:go` again. Read such a ticket's source, not only how it looks: Markdown can hide text.
+- **The epic's text.** Agents also read the epic a ticket is part of, if people who can write to the epic's project wrote it. For a GitHub epic in another repository, they must be able to write to the ticket's too. If not, Ash leaves the epic out and the log says so.
 - **By hand.** `ash run` takes your word for the ticket, as `ash:go` does. It still leaves out other people's comments.
 - **Forks.** Ash never takes a pull request from a fork for one of its own.
 

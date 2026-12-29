@@ -1,4 +1,5 @@
 import { LABEL_DEFINITIONS, LABELS } from "../hosts/labels.js";
+import type { TicketId } from "../hosts/links.js";
 import { once, onlyWriters, WriteAccess, type Act, type TicketHistory } from "../hosts/trust.js";
 import type {
   Comment,
@@ -6,6 +7,7 @@ import type {
   Forge,
   Issue,
   LabelChange,
+  NewIssue,
   NewPull,
   PullRequest,
   ReviewComment,
@@ -385,6 +387,49 @@ export class GitLabHost implements Tracker, Forge {
 
   async setBody(n: number, body: string): Promise<void> {
     await this.gl.request("PUT", this.issuePath(n), { description: body });
+  }
+
+  async openIssues(): Promise<Issue[]> {
+    return (await this.gl.list<GlIssue>(`${this.project}/issues?state=opened`)).map(toIssue);
+  }
+
+  async createIssue(issue: NewIssue): Promise<Issue> {
+    return toIssue(
+      await this.gl.request<GlIssue>("POST", `${this.project}/issues`, {
+        title: issue.title,
+        description: issue.body,
+        labels: issue.labels.join(","),
+      }),
+    );
+  }
+
+  /** False when this GitLab won't make the link, which on the free tier is any but "relates to". */
+  private async link(n: number, to: TicketId, type: string): Promise<boolean> {
+    const path = /^gitlab:(.+)$/i.exec(to.tracker)?.[1];
+    if (!path) return false;
+    const query = `target_project_id=${encodeURIComponent(path)}&target_issue_iid=${String(to.number)}&link_type=${type}`;
+    try {
+      await this.gl.request("POST", `${this.issuePath(n)}/links?${query}`);
+      return true;
+    } catch (err) {
+      if (!(err instanceof GitLabError)) throw err;
+      // Already linked.
+      if (err.status === 409) return type === "relates_to";
+      if ([400, 403, 404, 422].includes(err.status)) return false;
+      throw err;
+    }
+  }
+
+  async addBlocker(n: number, blocker: TicketId): Promise<boolean> {
+    if (await this.link(n, blocker, "is_blocked_by")) return true;
+    // Not a blocking link, so it is written down too, but people can follow it in GitLab.
+    await this.link(n, blocker, "relates_to");
+    return false;
+  }
+
+  async addToEpic(epic: number, ticket: TicketId): Promise<boolean> {
+    await this.link(epic, ticket, "relates_to");
+    return false;
   }
 
   private mrPath(n: number): string {

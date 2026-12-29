@@ -7,7 +7,7 @@
  * GitHub's, so the workflow reads one shape whatever the host.
  */
 
-import type { Elsewhere } from "./links.js";
+import type { Elsewhere, TicketId } from "./links.js";
 import type { TicketHistory } from "./trust.js";
 
 export interface Label {
@@ -91,6 +91,13 @@ export interface LabelChange {
   remove?: readonly string[];
 }
 
+export interface NewIssue {
+  title: string;
+  body: string;
+  /** Any that the tracker doesn't have yet are created. */
+  labels: readonly string[];
+}
+
 /** Where tickets live: read them, comment on them and label them. */
 export interface Tracker {
   readonly kind: "github" | "gitlab" | "linear";
@@ -127,6 +134,18 @@ export interface Tracker {
   /** Why a ticket can't be told to be this project's, when several projects share the tracker. */
   whyNotOurs?(issue: Issue): string | undefined;
   setBody(n: number, body: string): Promise<void>;
+  /** Every open ticket, to find ones that already cover what a plan asks for. */
+  openIssues(): Promise<Issue[]>;
+  createIssue(issue: NewIssue): Promise<Issue>;
+  /**
+   * Links a ticket to one that must be done first. False if the tracker has no
+   * such link for these two, so that it has to be written in the description.
+   */
+  addBlocker(n: number, blocker: TicketId): Promise<boolean>;
+  /** Makes a ticket part of an epic in this tracker. False as for `addBlocker`. */
+  addToEpic(epic: number, ticket: TicketId): Promise<boolean>;
+  /** Whether someone, as `history` names them, can write to this project. Unset where that is one list for every project. */
+  trusts?(who: string): Promise<boolean>;
 }
 
 export interface NewPull {

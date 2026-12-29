@@ -15,7 +15,7 @@ import { mkdir, readdir, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { isMap, parse, parseDocument, stringify } from "yaml";
 import { rounds, summarise, validate, type Tree } from "../tree/graph.js";
-import { readInside } from "../util/files.js";
+import { readInside, writeInside } from "../util/files.js";
 import { oneLine, plain } from "./text.js";
 
 export interface PlannedTicket {
@@ -29,11 +29,12 @@ export interface PlannedTicket {
   /** Everything but the title and the acceptance criteria, as Markdown. */
   description: string;
   criteria: string[];
-  /** Links, the created ticket's among them. */
   references: string[];
+  /** The address of the ticket made from it, once there is one. */
+  ticket?: string;
   /** The file's own fields, so that ones Ash doesn't use survive. */
   fields?: Record<string, unknown>;
-  /** The file it came from, in `backlog/tasks`. */
+  /** The file it came from, in the plan's folder. */
   file?: string;
 }
 
@@ -44,17 +45,24 @@ export interface Plan {
   /** A short summary for the person who decides. */
   digest: string;
   tickets: PlannedTicket[];
+  /** The address of the epic made from it, once there is one. */
+  ticket?: string;
+  /** The file the epic's text came from, in the plan's folder. */
+  file?: string;
 }
+
+/** Stands for the epic among a plan's tickets. */
+export const EPIC = "epic";
 
 const TASKS = "backlog/tasks";
 const DOCS = "backlog/docs";
 const EPIC_DOC = "doc-1 - Shared design.md";
 
+const FRONT = /^\uFEFF?---[^\S\n]*\n([\s\S]*?)\n---[^\S\n]*(?:\n|$)/;
+
 /** Splits a Markdown file into its front matter's fields and the rest. */
 export function frontMatter(text: string): { fields: Record<string, unknown>; body: string } {
-  const m = /^\uFEFF?---[^\S\n]*\n([\s\S]*?)\n---[^\S\n]*(?:\n|$)/.exec(
-    text.replace(/\r\n/g, "\n"),
-  );
+  const m = FRONT.exec(text.replace(/\r\n/g, "\n"));
   if (!m) return { fields: {}, body: text };
   const doc = parseDocument(m[1] ?? "");
   if (doc.errors[0]) throw new Error(doc.errors[0].message.split("\n")[0]);
@@ -118,8 +126,9 @@ export function parseTicketFile(source: string, name: string): PlannedTicket {
     description: plain(description),
     criteria: criteria.map(oneLine),
     references: texts(fields.references),
+    ...(text(fields.ticket) ? { ticket: text(fields.ticket) } : {}),
     fields,
-    file: name,
+    file: `${TASKS}/${name}`,
   };
 }
 
@@ -247,12 +256,37 @@ export async function readPlan(dir: string): Promise<Plan> {
   const config: unknown = parse((await readInside(dir, "backlog/config.yml")) ?? "");
   const title = text((config as Record<string, unknown> | null)?.project_name);
   if (!title) throw new Error(`${dir} has no name: set project_name in backlog/config.yml`);
+  const epic = frontMatter(doc ? ((await readInside(dir, `${DOCS}/${doc}`)) ?? "") : "");
   return {
     title,
-    epic: doc ? frontMatter((await readInside(dir, `${DOCS}/${doc}`)) ?? "").body.trim() : "",
+    epic: epic.body.trim(),
+    ...(doc ? { file: `${DOCS}/${doc}` } : {}),
+    ...(text(epic.fields.ticket) ? { ticket: text(epic.fields.ticket) } : {}),
     digest: ((await readInside(dir, "digest.md")) ?? "").trim(),
     tickets,
   };
+}
+
+/**
+ * Notes the ticket made from a file in the file itself, and leaves the rest as
+ * people wrote it. Backlog.md shows `references`; Ash reads `ticket`, because
+ * people put other links in the first. An epic with no file gets one.
+ */
+export async function recordTicket(dir: string, file: string, url: string): Promise<void> {
+  const path = file || `${DOCS}/${EPIC_DOC}`;
+  const source = ((await readInside(dir, path)) ?? "").replace(/\r\n/g, "\n");
+  const m = FRONT.exec(source);
+  const doc = parseDocument(m?.[1] ?? "");
+  const fields: unknown = doc.toJS();
+  const old = texts((fields as Record<string, unknown> | null)?.references);
+  if (!isMap(doc.contents)) doc.contents = doc.createNode({}) as never;
+  if (!old.includes(url)) doc.set("references", [...old, url]);
+  doc.set("ticket", url);
+  await writeInside(
+    dir,
+    path,
+    `---\n${doc.toString({ lineWidth: 0 }).trimEnd()}\n---\n${m ? source.slice(m[0].length) : `\n${source}`}`,
+  );
 }
 
 /**

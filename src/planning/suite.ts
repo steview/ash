@@ -1,5 +1,6 @@
 /** `ash suite`: works out a product's repositories with a person, and writes them down. */
 
+import type { Trackers } from "./apply.js";
 import { readFile, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
@@ -61,6 +62,8 @@ export interface PlanningDeps {
   echo?: boolean;
   /** How to sign in to a code host. Tests put their own here. */
   connect?: Connect;
+  /** Signs in to the trackers that tickets are created in. */
+  trackers?: Trackers;
 }
 
 export const ashHomeFrom = (env: NodeJS.ProcessEnv): string =>

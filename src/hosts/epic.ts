@@ -1,7 +1,16 @@
 import { deriveStatus, type Ticket, type Tree } from "../tree/graph.js";
-import { renderEpicSection, withEpicSection } from "../tree/render.js";
+import { renderEpicSection, withEpicSection, withoutEpicSection } from "../tree/render.js";
 import { LABELS } from "./labels.js";
-import { blockersOf, keyOf, nameFrom, ticketsOf, type Elsewhere } from "./links.js";
+import {
+  blockersOf,
+  epicOf,
+  keyOf,
+  nameFrom,
+  sameTracker,
+  ticketsOf,
+  type Elsewhere,
+} from "./links.js";
+import { whyNotReleased } from "./trust.js";
 import type { Issue, Tracker } from "./types.js";
 
 const hasLabel = (issue: Issue, name: string): boolean => issue.labels.some((l) => l.name === name);
@@ -58,4 +67,40 @@ export async function refreshEpicTree(
   const body = withEpicSection(epic.body ?? "", renderEpicSection(tree));
   if (body !== epic.body) await tracker.setBody(epicNumber, body);
   return tree;
+}
+
+/**
+ * The epic a ticket is part of, for the agents that work on it, or undefined
+ * if there is none or Ash can't trust its text. As with tickets, someone who
+ * can write to the epic's project must have written it. A tracker's own link
+ * can come from another project, which anyone may own, so then they must be
+ * able to write to the ticket's project too.
+ */
+export async function epicText(
+  tracker: Tracker,
+  issue: Issue,
+  elsewhere: Elsewhere | undefined,
+  log: (line: string) => void,
+): Promise<string | undefined> {
+  try {
+    const epic = await epicOf(tracker, issue, elsewhere);
+    if (!epic) return undefined;
+    const name = nameFrom(tracker, { tracker: epic.tracker.name, number: epic.issue.number });
+    const history = await epic.tracker.history(epic.issue.number);
+    let why = whyNotReleased(history, false);
+    if (!why && epic.native && !sameTracker(tracker.name, epic.tracker.name) && tracker.trusts) {
+      for (const { by } of history.written) {
+        if (!(await tracker.trusts(by))) why = `${by} wrote it and can't write to ${tracker.name}`;
+      }
+    }
+    if (why) {
+      log(`Leaving out the epic ${name}: ${why}`);
+      return undefined;
+    }
+    const body = withoutEpicSection(epic.issue.body ?? "").trim();
+    return body ? `# ${name} ${epic.issue.title}\n\n${body}\n` : undefined;
+  } catch (err) {
+    log(`Could not read the ticket's epic: ${err instanceof Error ? err.message : String(err)}`);
+    return undefined;
+  }
 }
