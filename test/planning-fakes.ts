@@ -31,6 +31,9 @@ export class Answers implements Prompter {
       return Promise.reject(new Error(`"${message}" has no choice ${v}`));
     return Promise.resolve(v as T);
   };
+  secret(): Promise<string> {
+    return Promise.reject(new Error("planning asks for no secret"));
+  }
   note = (message: string, title = "") => {
     this.notes.push(`${title}\n${message}`);
   };

@@ -15,6 +15,7 @@ import { applyPlan } from "./planning/apply.js";
 import { changePlan, makePlan } from "./planning/plan.js";
 import { makeSuite, type PlanningDeps } from "./planning/suite.js";
 import { Cancelled, terminalPrompter } from "./project/prompter.js";
+import { setUpCloud } from "./project/cloud-setup.js";
 import { setUp } from "./project/setup.js";
 import type { InitFlags } from "./project/wizard.js";
 import {
@@ -778,6 +779,26 @@ program
     const report = await diagnose(exec, process.env, opts.dir, project);
     console.log(renderDoctor(report));
     if (report.findings.some((f) => f.status === "fail")) process.exitCode = 1;
+  });
+
+program
+  .command("cloud-setup")
+  .description(
+    "Connect projects to Claude's cloud sessions: walks you through making each one's routine, saves its token and id, and tests it",
+  )
+  .argument("[dirs...]", "the projects' checkouts (default: this folder)")
+  .action(async (dirs: string[]) => {
+    if (!process.stdin.isTTY || !process.stdout.isTTY)
+      throw new Error("ash cloud-setup asks questions, so it needs a terminal");
+    const ok = await setUpCloud(dirs.length ? dirs : ["."], {
+      exec,
+      env: process.env,
+      say: (line) => {
+        console.log(line);
+      },
+      ask: terminalPrompter,
+    });
+    if (!ok) process.exitCode = 1;
   });
 
 program

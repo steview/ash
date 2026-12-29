@@ -69,6 +69,7 @@ function person(answers: Record<string, string | boolean> = {}) {
       if (!choice) throw new Error(`${message}: no choice ${String(value)}`);
       return choice.value;
     },
+    secret: () => Promise.reject(new Error("ash init asks for no secret")),
     note: () => undefined,
   };
   return { ask, asked };
