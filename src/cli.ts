@@ -88,10 +88,10 @@ program
         tree = scenarioTree(await loadScenario(epic));
       } else {
         const { project, number } = parseTicket(epic, opts.repo);
-        const { tracker } = (await connectOne(project, exec)).hosts;
+        const { tracker, elsewhere } = (await connectOne(project, exec)).hosts;
         tree = opts.update
-          ? await refreshEpicTree(tracker, number)
-          : await loadEpicTree(tracker, number);
+          ? await refreshEpicTree(tracker, number, elsewhere)
+          : await loadEpicTree(tracker, number, elsewhere);
       }
       console.log(opts.mermaid ? renderMermaid(tree) : renderText(tree));
     },

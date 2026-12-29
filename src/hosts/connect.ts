@@ -11,12 +11,13 @@ import { GitHubHost } from "../github/host.js";
 import { GitHubRepoMaker } from "../github/repos.js";
 import { GitLab, GitLabHost } from "../gitlab/host.js";
 import { GitLabRepoMaker } from "../gitlab/repos.js";
-import { Linear, LinearTracker } from "../linear/host.js";
+import { Linear, LinearTracker, type Sharing } from "../linear/host.js";
 import type { Exec } from "../util/exec.js";
 import { basicAuth, withGitHeader } from "../util/git-auth.js";
+import { sameTracker, type Elsewhere } from "./links.js";
 import { splitPath, type ProjectSpec } from "./resolve.js";
 import { once } from "./trust.js";
-import type { Hosts, RepoMaker } from "./types.js";
+import type { Hosts, RepoMaker, Tracker } from "./types.js";
 
 export interface Connected {
   projects: Hosts[];
@@ -43,6 +44,21 @@ export async function connect(
   log: (line: string) => void = () => undefined,
 ): Promise<Connected> {
   let exec = baseExec;
+  const gitlabUrl = (env.GITLAB_URL ?? "https://gitlab.com").replace(/\/+$/, "");
+  const appCreds = once(() => appCredentialsFromEnv(env, (p) => readFile(p, "utf8")));
+  const personal = once(async () => new GitHub(await resolveToken(env)));
+  const gitlab = (): GitLab => {
+    const token = env.GITLAB_TOKEN;
+    if (!token)
+      throw new Error("No GitLab token: set GITLAB_TOKEN to an access token with the api scope.");
+    return new GitLab(token, gitlabUrl);
+  };
+  const linear = (): Linear => {
+    const key = env.LINEAR_API_KEY;
+    if (!key) throw new Error("No Linear key: set LINEAR_API_KEY to a personal API key.");
+    return new Linear(key);
+  };
+
   let app: AppCredentials | undefined;
   let gh: GitHub | undefined;
   let gl: GitLab | undefined;
@@ -50,7 +66,7 @@ export async function connect(
 
   const github = specs.filter((s) => s.forge === "github");
   if (github.length) {
-    app = await appCredentialsFromEnv(env, (p) => readFile(p, "utf8"));
+    app = await appCreds();
     if (app) {
       const owners = new Set(github.map((s) => splitPath(s.path).owner.toLowerCase()));
       const first = github[0];
@@ -62,29 +78,54 @@ export async function connect(
       gh = new GitHub(token);
       exec = withGitToken(exec, token);
     } else {
-      gh = new GitHub(await resolveToken(env));
+      gh = await personal();
     }
   }
 
   if (specs.some((s) => s.forge === "gitlab")) {
-    const token = env.GITLAB_TOKEN;
-    if (!token)
-      throw new Error("No GitLab token: set GITLAB_TOKEN to an access token with the api scope.");
-    gl = new GitLab(token, env.GITLAB_URL ?? "https://gitlab.com");
+    gl = gitlab();
+    const token = env.GITLAB_TOKEN ?? "";
     // GitLab takes an access token as the password of any user name.
     exec = withGitHeader(exec, `${gl.baseUrl}/`, () => Promise.resolve(basicAuth("oauth2", token)));
   }
 
-  if (specs.some((s) => s.linearTeam)) {
-    const key = env.LINEAR_API_KEY;
-    if (!key) throw new Error("No Linear key: set LINEAR_API_KEY to a personal API key.");
-    ln = new Linear(key);
-  }
+  if (specs.some((s) => s.linearTeam)) ln = linear();
 
   // Asked for once, the first time someone comments.
   const creds = app;
   const self = creds ? once(() => appBotLogin(creds)) : undefined;
   const repos: RepoMaker[] = [];
+  /** Trackers a ticket links to that aren't one of the projects, signed in to when first needed. */
+  const others = new Map<string, () => Promise<Tracker>>();
+  const elsewhere: Elsewhere = {
+    gitlabUrl,
+    open(name) {
+      const own = projects.find((p) => sameTracker(p.tracker.name, name));
+      if (own) return Promise.resolve(own.tracker);
+      const known = others.get(name.toLowerCase());
+      if (known) return known();
+      const opened = once(async (): Promise<Tracker> => {
+        const team = /^linear:(\w+)$/i.exec(name)?.[1];
+        if (team) return new LinearTracker((ln ??= linear()), team, log);
+        const path = /^gitlab:(.+)$/i.exec(name)?.[1];
+        if (path) return new GitLabHost((gl ??= gitlab()), path, log);
+        if (!/^[\w.-]+\/[\w.-]+$/.test(name)) throw new Error(`Ash isn't signed in to ${name}`);
+        const { owner, repo } = splitPath(name);
+        const creds = await appCreds();
+        const client = creds
+          ? new GitHub(installationTokens(creds, { owner, name: repo }))
+          : await personal();
+        return new GitHubHost(client, { owner, name: repo }, { log, ...(self ? { self } : {}) });
+      });
+      others.set(name.toLowerCase(), opened);
+      return opened();
+    },
+  };
+  /** The projects whose tickets are in one Linear team. */
+  const sharing = (spec: ProjectSpec): Sharing | undefined => {
+    const all = specs.filter((s) => s.linearTeam === spec.linearTeam).map((s) => s.path);
+    return new Set(all).size > 1 ? { project: spec.path, all } : undefined;
+  };
   const projects = specs.map((spec): Hosts => {
     let forge: GitHubHost | GitLabHost;
     let repo: RepoMaker;
@@ -98,9 +139,10 @@ export async function connect(
     } else {
       throw new Error(`no ${spec.forge} sign-in for ${spec.path}`);
     }
-    const tracker = spec.linearTeam && ln ? new LinearTracker(ln, spec.linearTeam, log) : forge;
+    const tracker =
+      spec.linearTeam && ln ? new LinearTracker(ln, spec.linearTeam, log, sharing(spec)) : forge;
     repos.push(repo);
-    return { tracker, forge };
+    return { tracker, forge, elsewhere };
   });
   return { projects, repos, exec, ...(app ? { app } : {}) };
 }

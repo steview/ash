@@ -6,6 +6,8 @@ export type { Comment } from "../hosts/types.js";
 /** An issue as GitHub returns it: its `id` links sub-issues and dependencies. */
 export interface Issue extends HostIssue {
   id: number;
+  /** The API's address for the repository it is in. */
+  repository_url?: string;
 }
 
 export { LABELS, LABEL_DEFINITIONS } from "../hosts/labels.js";

@@ -81,6 +81,7 @@ class FakeGitHub {
     { number: number; title: string; state: "open" | "closed"; labels: string[] }
   >();
   blockers = new Map<number, number[]>();
+  bodies = new Map<number, string>();
   openPrBranches = new Set<string>();
   /** Branches whose pull request has merge conflicts, with the head commit. */
   conflicted = new Map<string, string>();
@@ -110,7 +111,7 @@ class FakeGitHub {
     return {
       ...i,
       id: n,
-      body: "",
+      body: this.bodies.get(n) ?? "",
       html_url: `https://x/${String(n)}`,
       labels: i.labels.map((name) => ({ name })),
     };
@@ -276,7 +277,7 @@ function setup(maxRuns = 1, watchWaiting = false) {
     },
   });
   const settle = () => new Promise((r) => setTimeout(r, 0));
-  return { gh, store, daemon, started, finishers, failers, lines, settle, usage, clock };
+  return { gh, hosts, store, daemon, started, finishers, failers, lines, settle, usage, clock };
 }
 
 describe("control plane", () => {
@@ -309,6 +310,25 @@ describe("control plane", () => {
     // Closing the blocker lets the ticket start on the next poll.
     const blocker = gh.issues.get(1);
     if (blocker) blocker.state = "closed";
+    await daemon.poll();
+    expect(started).toEqual([2]);
+  });
+
+  it("waits for a ticket in another repository, named in the description", async () => {
+    const elsewhere = {
+      gitlabUrl: "https://gitlab.com",
+      open: () => Promise.reject(new Error("404: Not Found")),
+    };
+    const { gh, daemon, started, lines, hosts } = setup(1);
+    Object.assign(hosts, { elsewhere });
+    gh.add(2, ["ash:go"]);
+    gh.bodies.set(2, "## Blocked by\n\n- o/api#7");
+    await daemon.poll();
+    await daemon.poll();
+    expect(started).toEqual([]);
+    expect(lines.filter((l) => l.includes("can't tell whether o/api#7 is done"))).toHaveLength(1);
+    const api = { name: "o/api", getIssue: () => Promise.resolve({ state: "closed" }) };
+    elsewhere.open = () => Promise.resolve(api) as never;
     await daemon.poll();
     expect(started).toEqual([2]);
   });
