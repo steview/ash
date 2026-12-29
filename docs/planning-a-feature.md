@@ -1,10 +1,11 @@
 # Planning a feature
 
-`ash plan` turns a brief into small tickets, across as many repositories as the work needs. The result is a folder of files that you can read, edit and share. Nothing is created in a tracker.
+`ash plan` turns a brief into small tickets, across as many repositories as the work needs. The result is a folder of files that you can read, edit and share. Nothing is created in a tracker until you run `ash plan apply`.
 
 ```sh
 ash plan --repo acme/shop-web brief.md              # one repository
 ash plan --suite catalog-info.yaml brief.md         # several
+ash plan apply plans/online-orders                  # create the epic and tickets
 ```
 
 The brief is Markdown or plain text, and can be more than one file. For several repositories, [`ash suite`](repository-list.md) makes the list; one called `catalog-info.yaml` in the folder you're in needs no `--suite`.
@@ -62,6 +63,21 @@ Customers find out that an item has run out only when their order fails.
 `doc-1` is the epic's text. It says what the work is for, records the shared design, such as an API that two repositories must agree on, and holds acceptance criteria that only show when several repositories work together. You check those yourself once the tickets are done, because Ash builds and tests one repository at a time.
 
 To review a plan as a team, commit the folder and discuss it in a pull request, or send it to someone.
+
+## Creating the tickets
+
+`ash plan apply <folder>` creates the epic and its tickets in your trackers. The folder can be one that you, or someone else, edited or wrote from scratch: it needs `backlog/config.yml` with a `project_name`, and tickets with a `repo`, a description and acceptance criteria.
+
+1. **Every repository must exist.** Ash lists any that don't, and [offers to create them](repository-list.md) if it can. Until they all exist it creates no tickets.
+2. **It compares the plan with the tickets you have**, for the first time, and asks about each that looks like one already open: use that one, or create another. With `--yes`, it uses one with the same title and creates the rest.
+3. **It shows what it will create, and asks.** Then it creates the epic, and the tickets with what blocks them first. The epic goes in the repository that the list names, or in `--epics <project>`.
+4. **It adds the links**: [each tracker's own](dependency-trees.md#tickets-in-several-repositories) where it has them, and in the description where it doesn't. The tree goes in the epic's description.
+
+Each ticket's address is written into its file as soon as it exists. If something goes wrong part of the way, run the same command again: it carries on, and creates nothing twice.
+
+From then on the tracker is in charge. Change tickets there: Ash doesn't copy changes back to the files, and `ash plan change` refuses. Nothing starts until you add `ash:go` to a ticket. You can add it to all of them at once: `ash serve` starts each when what blocks it is done. Give it every repository the plan uses.
+
+The planner and builder of each ticket, and its reviewers, also read the epic, so that they keep to the shared design. If you change the design, change it in the epic.
 
 ## Acceptance criteria
 

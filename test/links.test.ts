@@ -1,90 +1,15 @@
 import { describe, expect, it } from "vitest";
 import { GitLab, GitLabHost } from "../src/gitlab/host.js";
 import { GitHubHost } from "../src/github/host.js";
-import type { GitHub } from "../src/github/client.js";
+import { GitHubError, type GitHub } from "../src/github/client.js";
 import { connect } from "../src/hosts/connect.js";
 import { loadEpicTree } from "../src/hosts/epic.js";
-import {
-  blockersOf,
-  epicOf,
-  idOf,
-  nameFrom,
-  readLinks,
-  whyWaiting,
-  type Elsewhere,
-} from "../src/hosts/links.js";
-import type { Issue, Tracker } from "../src/hosts/types.js";
+import { blockersOf, epicOf, idOf, nameFrom, readLinks, whyWaiting } from "../src/hosts/links.js";
+import type { Tracker } from "../src/hosts/types.js";
+import { Places } from "./fake-trackers.js";
 import { Linear, LinearTracker } from "../src/linear/host.js";
 import { rounds } from "../src/tree/graph.js";
 import { fail } from "node:assert";
-
-/** Several trackers in memory, by name. */
-class Places implements Elsewhere {
-  gitlabUrl = "https://gitlab.com";
-  private readonly trackers = new Map<string, Tracker>();
-  readonly issues = new Map<string, Issue>();
-  readonly blocked = new Map<string, string[]>();
-  readonly parents = new Map<string, string>();
-
-  constructor(...names: string[]) {
-    for (const name of names) this.trackers.set(name, this.make(name));
-  }
-
-  at(name: string): Tracker {
-    return this.trackers.get(name) ?? fail(`no ${name}`);
-  }
-
-  open(name: string): Promise<Tracker> {
-    const t = [...this.trackers].find(([k]) => k.toLowerCase() === name.toLowerCase())?.[1];
-    return t ? Promise.resolve(t) : Promise.reject(new Error(`Ash isn't signed in to ${name}`));
-  }
-
-  /** Adds `name#n`. */
-  add(id: string, over: Partial<Issue> = {}): Issue {
-    const number = Number(id.split("#")[1]);
-    const issue: Issue = {
-      number,
-      title: `Ticket ${id}`,
-      body: "",
-      state: "open",
-      html_url: `https://x/${id}`,
-      labels: [],
-      ...over,
-    };
-    this.issues.set(id, issue);
-    return issue;
-  }
-
-  private linked(from: string, id: string): Issue {
-    const [tracker = ""] = id.split("#");
-    const issue = this.issues.get(id) ?? fail(`no ${id}`);
-    return tracker === from ? issue : { ...issue, tracker };
-  }
-
-  private make(name: string): Tracker {
-    const team = /^linear:(.+)$/.exec(name)?.[1];
-    const key = (n: number): string => `${name}#${String(n)}`;
-    return {
-      kind: team ? "linear" : name.startsWith("gitlab:") ? "gitlab" : "github",
-      name,
-      ticketName: (n: number) => (team ? `${team}-${String(n)}` : `#${String(n)}`),
-      getIssue: (n: number) => {
-        const issue = this.issues.get(key(n));
-        return issue ? Promise.resolve(issue) : Promise.reject(new Error("404: Not Found"));
-      },
-      blockedBy: (n: number) =>
-        Promise.resolve((this.blocked.get(key(n)) ?? []).map((id) => this.linked(name, id))),
-      subIssues: (n: number) =>
-        Promise.resolve(
-          [...this.parents].filter(([, p]) => p === key(n)).map(([c]) => this.linked(name, c)),
-        ),
-      parentIssue: (n: number) => {
-        const p = this.parents.get(key(n));
-        return Promise.resolve(p ? this.linked(name, p) : undefined);
-      },
-    } as unknown as Tracker;
-  }
-}
 
 describe("links written in a description", () => {
   const places = new Places("acme/web", "gitlab:acme/web", "linear:WEB");
@@ -224,7 +149,6 @@ describe("an epic across repositories", () => {
     p.parents.set("acme/api#2", "acme/web#1");
     const found = await epicOf(p.at("acme/api"), child, p);
     expect(found).toMatchObject({
-      native: true,
       issue: { number: 1 },
       tracker: { name: "acme/web" },
     });
@@ -232,7 +156,6 @@ describe("an epic across repositories", () => {
       body: "Part of [web](https://github.com/acme/web/issues/1).\n\nText",
     });
     expect(await epicOf(p.at("gitlab:acme/ops"), written, p)).toMatchObject({
-      native: false,
       tracker: { name: "acme/web" },
     });
     expect(await epicOf(p.at("acme/api"), p.add("acme/api#7"), p)).toBeUndefined();
@@ -244,6 +167,17 @@ const json = (answer: (url: string, body: string) => unknown): typeof fetch =>
     Promise.resolve(
       new Response(JSON.stringify(answer(url, (init?.body as string | undefined) ?? ""))),
     )) as typeof fetch;
+
+const lnIssue = (identifier: string, labels: string[] = []) => ({
+  id: identifier,
+  identifier,
+  number: Number(identifier.split("-")[1]),
+  title: identifier,
+  description: null,
+  url: "u",
+  state: { type: "started" },
+  labels: { nodes: labels.map((name) => ({ id: name, name })) },
+});
 
 describe("each tracker's own links", () => {
   it("says where GitHub's linked issues are", async () => {
@@ -298,17 +232,6 @@ describe("each tracker's own links", () => {
     expect(await note()).toContain("Premium and Ultimate");
   });
 
-  const lnIssue = (identifier: string, labels: string[] = []) => ({
-    id: identifier,
-    identifier,
-    number: Number(identifier.split("-")[1]),
-    title: identifier,
-    description: null,
-    url: "u",
-    state: { type: "started" },
-    labels: { nodes: labels.map((name) => ({ id: name, name })) },
-  });
-
   it("reads Linear blockers in other teams", async () => {
     const ln = new Linear(
       "k",
@@ -352,6 +275,112 @@ describe("each tracker's own links", () => {
     const [two, three] = await of(web);
     expect(two && web?.whyNotOurs(two)).toBeUndefined();
     expect(three && web?.whyNotOurs(three)).toContain("label it with one of acme/web, acme/api");
+  });
+});
+
+describe("making tickets and links", () => {
+  it("asks GitHub by id, and says when it can't link", async () => {
+    const calls: unknown[] = [];
+    let refuse: GitHubError | undefined;
+    const gh = {
+      get: (path: string) => Promise.resolve({ id: path === "/repos/acme/api/issues/7" ? 70 : 0 }),
+      request: (method: string, path: string, body: unknown) => {
+        calls.push([method, path, body]);
+        return refuse ? Promise.reject(refuse) : Promise.resolve({ number: 3, html_url: "u" });
+      },
+    } as unknown as GitHub;
+    const host = new GitHubHost(gh, { owner: "acme", name: "web" });
+    const api = { tracker: "acme/api", number: 7 };
+    await host.createIssue({ title: "T", body: "B", labels: ["ash:epic"] });
+    expect(await host.addBlocker(3, api)).toBe(true);
+    expect(await host.addToEpic(1, api)).toBe(true);
+    expect(await host.addBlocker(3, { tracker: "linear:OPS", number: 7 })).toBe(false);
+    const base = "/repos/acme/web/issues";
+    expect(calls).toEqual([
+      ["POST", base, { title: "T", body: "B", labels: ["ash:epic"] }],
+      ["POST", `${base}/3/dependencies/blocked_by`, { issue_id: 70 }],
+      ["POST", `${base}/1/sub_issues`, { sub_issue_id: 70 }],
+    ]);
+    refuse = new GitHubError(422, "POST", "x", "too many sub-issues");
+    expect(await host.addToEpic(1, api)).toBe(false);
+    refuse = new GitHubError(403, "POST", "x", "You have exceeded a secondary rate limit");
+    await expect(host.addToEpic(1, api)).rejects.toThrow(/rate limit/);
+  });
+
+  it("falls back to a plain link on GitLab's free tier", async () => {
+    const calls: string[] = [];
+    const reply = (url: string): Response => {
+      calls.push(url.replace(/^.*\/projects\//, ""));
+      return url.includes("is_blocked_by")
+        ? new Response("Blocked issues not available for current license", { status: 403 })
+        : new Response("{}", { status: 201 });
+    };
+    const fetchFn = ((url: string) => Promise.resolve(reply(url))) as typeof fetch;
+    const host = new GitLabHost(new GitLab("t", undefined, fetchFn), "acme/web");
+    expect(await host.addBlocker(3, { tracker: "gitlab:acme/api", number: 7 })).toBe(false);
+    expect(await host.addToEpic(1, { tracker: "acme/api", number: 7 })).toBe(false);
+    const link = "acme%2Fweb/issues/3/links?target_project_id=acme%2Fapi&target_issue_iid=7";
+    expect(calls).toEqual([`${link}&link_type=is_blocked_by`, `${link}&link_type=relates_to`]);
+  });
+
+  it("makes Linear tickets, labels and links across teams", async () => {
+    const sent: unknown[] = [];
+    const ln = new Linear(
+      "k",
+      "https://l",
+      json((_url, body) => {
+        const { query, variables } = JSON.parse(body) as {
+          query: string;
+          variables: { id?: string; input?: unknown };
+        };
+        if (query.startsWith("mutation")) sent.push(variables);
+        if (query.includes("teams(")) return { data: { teams: { nodes: [{ id: "team" }] } } };
+        if (query.includes("issueLabels(")) return { data: { issueLabels: { nodes: [] } } };
+        if (query.includes("issueLabelCreate"))
+          return { data: { issueLabelCreate: { issueLabel: { id: "label" } } } };
+        if (query.includes("issueCreate"))
+          return { data: { issueCreate: { issue: lnIssue("WEB-5") } } };
+        return { data: { issue: lnIssue(variables.id ?? "") } };
+      }),
+    );
+    const t = new LinearTracker(ln, "web");
+    const made = await t.createIssue({ title: "T", body: "B", labels: ["acme/web"] });
+    expect(made.number).toBe(5);
+    expect(await t.addBlocker(5, { tracker: "linear:OPS", number: 2 })).toBe(true);
+    expect(await t.addToEpic(1, { tracker: "linear:OPS", number: 2 })).toBe(true);
+    expect(await t.addToEpic(1, { tracker: "acme/api", number: 2 })).toBe(false);
+    expect(sent).toEqual([
+      { input: { name: "acme/web", teamId: "team" } },
+      { input: { teamId: "team", title: "T", description: "B", labelIds: ["label"] } },
+      { input: { issueId: "OPS-2", relatedIssueId: "WEB-5", type: "blocks" } },
+      { id: "OPS-2", input: { parentId: "WEB-1" } },
+    ]);
+  });
+});
+
+describe("whose project it is", () => {
+  it("asks GitHub and GitLab what Ash's sign-in may do", async () => {
+    const github = (push: boolean) =>
+      new GitHubHost(
+        { get: () => Promise.resolve({ permissions: { push } }) } as unknown as GitHub,
+        {
+          owner: "a",
+          name: "b",
+        },
+      ).ours();
+    expect([await github(true), await github(false)]).toEqual([true, false]);
+    const gitlab = (permissions: unknown) =>
+      new GitLabHost(
+        new GitLab(
+          "t",
+          undefined,
+          json(() => ({ permissions })),
+        ),
+        "a/b",
+      ).ours();
+    expect(await gitlab({ project_access: null, group_access: { access_level: 30 } })).toBe(true);
+    expect(await gitlab({ project_access: { access_level: 20 }, group_access: null })).toBe(false);
+    expect(await gitlab(undefined)).toBe(false);
   });
 });
 

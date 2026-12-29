@@ -123,3 +123,12 @@ export function withEpicSection(body: string, section: string): string {
   }
   return `${body.trimEnd()}\n\n${section}\n`;
 }
+
+/** A description as people wrote it, without the tree section. */
+export function withoutEpicSection(body: string): string {
+  const start = body.indexOf(SECTION_START);
+  const end = body.indexOf(SECTION_END);
+  return start !== -1 && end > start
+    ? body.slice(0, start) + body.slice(end + SECTION_END.length)
+    : body;
+}

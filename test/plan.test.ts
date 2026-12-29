@@ -10,7 +10,14 @@ import {
   splitCriteria,
   type PlannedTicket,
 } from "../src/planning/plan-folder.js";
-import { changePlan, makePlan, pins, readReview, type PlanOptions } from "../src/planning/plan.js";
+import {
+  leaning,
+  changePlan,
+  makePlan,
+  pins,
+  readReview,
+  type PlanOptions,
+} from "../src/planning/plan.js";
 import { Cancelled } from "../src/project/prompter.js";
 import { exec, run } from "../src/util/exec.js";
 import { Answers, Bench } from "./planning-fakes.js";
@@ -111,6 +118,12 @@ describe("what stops a plan", () => {
     ];
     expect(check(through, ["acme/web"])).toBe("");
   });
+});
+
+it("finds criteria that lean on another one", () => {
+  const found = leaning("TASK-1", ["Given two items, then 2", "Given the same data as #1, then 3"]);
+  expect(found).toEqual(["TASK-1's criterion 2 leans on #1: write out what it needs"]);
+  expect(leaning("TASK-1", ["Given order #1, then the text is in #333"])).toEqual([]);
 });
 
 it("pins repositories by name, or the only one without", () => {
@@ -264,10 +277,7 @@ describe("ash plan", () => {
     expect(await readdir(join(out, "backlog/tasks"))).toEqual(["task-1 - Return stock.md"]);
     await expect(makePlan(options(), bench.deps(agents(good)))).rejects.toThrow(/plan change/);
     // Created tickets live in the tracker.
-    await writeFile(
-      path,
-      (await readFile(path, "utf8")).replace("repo:", "references: [x]\nrepo:"),
-    );
+    await writeFile(path, (await readFile(path, "utf8")).replace("repo:", "ticket: x\nrepo:"));
     await expect(changePlan({ dir: out, what: "x" }, bench.deps(""))).rejects.toThrow(/tracker/);
   });
 

@@ -1,6 +1,6 @@
 # Review the code quality
 
-You are reviewing a change in `/workspace`. The branch `{{branch}}` was built from `{{base}}`; see the change with `git diff {{base_sha}}...HEAD` and `git log {{base_sha}}..HEAD`. The ticket is in `/ash/in/ticket.md`.{{plan_note}} What people decided after the ticket was written is in whichever of `/ash/in/feedback.md`, `/ash/in/pr-feedback.md` and `/ash/in/answers.md` exist: treat those decisions as part of the ticket, and where they differ from the plan, they win.
+You are reviewing a change in `/workspace`. The branch `{{branch}}` was built from `{{base}}`; see the change with `git diff {{base_sha}}...HEAD` and `git log {{base_sha}}..HEAD`. The ticket is in `/ash/in/ticket.md`.{{plan_note}} {{epic_note}} What people decided after the ticket was written is in whichever of `/ash/in/feedback.md`, `/ash/in/pr-feedback.md` and `/ash/in/answers.md` exist: treat those decisions as part of the ticket, and where they differ from the plan, they win.
 
 {{rules_note}}
 

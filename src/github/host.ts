@@ -4,6 +4,7 @@ import type {
   Forge,
   Issue,
   LabelChange,
+  NewIssue,
   NewPull,
   PullRequest,
   PullReview,
@@ -11,6 +12,7 @@ import type {
   Tracker,
 } from "../hosts/types.js";
 import { LABELS } from "../hosts/labels.js";
+import type { TicketId } from "../hosts/links.js";
 import { onlyWriters, WriteAccess, type Act, type TicketHistory } from "../hosts/trust.js";
 import { GitHubError, repoPath, type GitHub, type RepoRef } from "./client.js";
 import {
@@ -215,6 +217,54 @@ export class GitHubHost implements Tracker, Forge {
 
   async setBody(n: number, body: string): Promise<void> {
     await this.gh.request("PATCH", `${repoPath(this.repo)}/issues/${String(n)}`, { body });
+  }
+
+  async openIssues(): Promise<Issue[]> {
+    const all = await this.gh.list<Issue>(`${repoPath(this.repo)}/issues?state=open`);
+    return all.filter((i) => !i.pull_request);
+  }
+
+  /** GitHub creates labels it doesn't know, without a colour, so Ash's own are made first. */
+  async createIssue(issue: NewIssue): Promise<Issue> {
+    return this.gh.request<Issue>("POST", `${repoPath(this.repo)}/issues`, issue);
+  }
+
+  /** The id that links use, for an issue in any repository on GitHub. */
+  private async linkId(t: TicketId): Promise<number | undefined> {
+    if (!/^[\w.-]+\/[\w.-]+$/.test(t.tracker)) return undefined;
+    const path = `/repos/${t.tracker}/issues/${String(t.number)}`;
+    return (await this.gh.get<GitHubIssue>(path)).id;
+  }
+
+  private async link(path: string, field: string, t: TicketId): Promise<boolean> {
+    const id = await this.linkId(t);
+    if (id === undefined) return false;
+    try {
+      await this.gh.request("POST", `${repoPath(this.repo)}/issues/${path}`, { [field]: id });
+      return true;
+    } catch (err) {
+      // Such as an epic that is full, or a repository whose issues GitHub won't link from here.
+      const refused = err instanceof GitHubError && [403, 404, 410, 422].includes(err.status);
+      if (refused && !/rate limit/i.test(err.message)) return false;
+      throw err;
+    }
+  }
+
+  addBlocker(n: number, blocker: TicketId): Promise<boolean> {
+    return this.link(`${String(n)}/dependencies/blocked_by`, "issue_id", blocker);
+  }
+
+  addToEpic(epic: number, ticket: TicketId): Promise<boolean> {
+    return this.link(`${String(epic)}/sub_issues`, "sub_issue_id", ticket);
+  }
+
+  async ours(): Promise<boolean> {
+    const repo = await this.gh.get<{ permissions?: { push?: boolean } }>(repoPath(this.repo));
+    return repo.permissions?.push === true;
+  }
+
+  trusts(who: string): Promise<boolean> {
+    return this.writers.has(who.toLowerCase());
   }
 
   async openPulls(): Promise<PullRequest[]> {

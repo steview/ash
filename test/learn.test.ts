@@ -401,9 +401,21 @@ describe("learning from a finished pull request", () => {
     const build = `cd /workspace && echo two > two.txt && echo '- No rules.' > .ash/rules.md`;
     const approve = `printf 'VERDICT: approve\n## Evidence\n- two.txt:1, test t\n'`;
     const { hosts, fakeRuntime } = setUp();
+    // The ticket is part of an epic, whose shared design they all read too.
+    hosts.tracker.parentIssue = () =>
+      Promise.resolve({
+        number: 2,
+        title: "Lists",
+        body: "Pages have 20 items",
+        state: "open",
+        html_url: "",
+        labels: [],
+      });
     const ref = { owner: "o", repo: "r", number: 5 };
     const record = await runTicket(hosts, fakeRuntime, ref, {
-      ...options(`grep -q 'Page every list' /ash/in/rules.md || exit 9
+      ...options(`grep -q 'Pages have 20 items' /ash/in/epic.md || exit 7
+        grep -q 'Show your evidence' $ASH_PROMPT || grep -q 'ash/in/epic.md' $ASH_PROMPT || exit 6
+        grep -q 'Page every list' /ash/in/rules.md || exit 9
         grep -q 'ash/in/rules.md' $ASH_PROMPT || exit 8
         case $ROLE in
           build) ${build} ;;

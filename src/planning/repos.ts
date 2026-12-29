@@ -157,6 +157,7 @@ export async function offerRepos(
     say(`  ${projectName(w.project)}${w.description ? `: ${w.description}` : ""}`);
   const left: Wanted[] = [];
   const reasons = new Set<string>();
+  let unasked = false;
   for (const w of wanted) {
     const { repo } = await connect(w.project);
     const why = await repo
@@ -169,7 +170,7 @@ export async function offerRepos(
     }
     const name = projectName({ forge: w.project.forge, path: w.project.path });
     if (!ask) {
-      reasons.add("nobody is here to say yes, and Ash never creates a repository unasked.");
+      unasked = true;
       left.push(w);
       continue;
     }
@@ -197,6 +198,11 @@ export async function offerRepos(
       left.push(w);
     }
   }
-  for (const why of reasons) say(`Ash can't create ${left.length === 1 ? "it" : "them"}: ${why}`);
+  const them = left.length === 1 ? "it" : "them";
+  for (const why of reasons) say(`Ash can't create ${them}: ${why}`);
+  if (unasked)
+    say(
+      `Ash never creates a repository unasked, and nobody is here to ask: create ${them} yourself, or run this without --yes.`,
+    );
   return left;
 }

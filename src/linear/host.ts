@@ -1,6 +1,7 @@
 import { LABEL_DEFINITIONS, LABELS } from "../hosts/labels.js";
 import { onlyWriters, type Act, type TicketHistory } from "../hosts/trust.js";
-import type { Comment, Issue, LabelChange, Tracker } from "../hosts/types.js";
+import type { TicketId } from "../hosts/links.js";
+import type { Comment, Issue, LabelChange, NewIssue, Tracker } from "../hosts/types.js";
 
 export class LinearError extends Error {
   override name = "LinearError";
@@ -179,12 +180,16 @@ export class LinearTracker implements Tracker {
     return `Closes ${this.ticketName(n)}`;
   }
 
-  private async raw(n: number): Promise<LnIssue> {
+  private raw(n: number): Promise<LnIssue> {
+    return this.named(this.ticketName(n));
+  }
+
+  private async named(id: string): Promise<LnIssue> {
     const data = await this.ln.query<{ issue: LnIssue | null }>(
       `query($id: String!) { issue(id: $id) { ${ISSUE_FIELDS} } }`,
-      { id: this.ticketName(n) },
+      { id },
     );
-    if (!data.issue) throw new LinearError(`${this.ticketName(n)} was not found in Linear`);
+    if (!data.issue) throw new LinearError(`${id} was not found in Linear`);
     return data.issue;
   }
 
@@ -331,27 +336,91 @@ export class LinearTracker implements Tracker {
   }
 
   async issuesWithLabel(label: string, state: "open" | "closed" = "open"): Promise<Issue[]> {
+    const issues = await this.find({
+      labels: { name: { eq: label } },
+      state: { type: state === "open" ? { nin: DONE } : { in: DONE } },
+    });
+    return issues.filter((i) => this.isOurs(i));
+  }
+
+  openIssues(): Promise<Issue[]> {
+    return this.find({ state: { type: { nin: DONE } } });
+  }
+
+  private async find(filter: Record<string, unknown>): Promise<Issue[]> {
     const all: Issue[] = [];
     let after: string | null = null;
-    const stateFilter = state === "open" ? { nin: DONE } : { in: DONE };
     for (;;) {
       const data: {
         issues: { nodes: LnIssue[]; pageInfo: { hasNextPage: boolean; endCursor: string | null } };
       } = await this.ln.query(
         `query($filter: IssueFilter, $after: String) { issues(first: 100, after: $after, filter: $filter) { nodes { ${ISSUE_FIELDS} } pageInfo { hasNextPage endCursor } } }`,
-        {
-          after,
-          filter: {
-            team: { key: { eq: this.team } },
-            labels: { name: { eq: label } },
-            state: { type: stateFilter },
-          },
-        },
+        { after, filter: { team: { key: { eq: this.team } }, ...filter } },
       );
       all.push(...data.issues.nodes.map(toIssue));
-      if (!data.issues.pageInfo.hasNextPage) return all.filter((i) => this.ours(i));
+      if (!data.issues.pageInfo.hasNextPage) return all;
       after = data.issues.pageInfo.endCursor;
     }
+  }
+
+  async createIssue(issue: NewIssue): Promise<Issue> {
+    const labelIds: string[] = [];
+    for (const name of issue.labels) labelIds.push(await this.labelId(name));
+    const data = await this.ln.query<{ issueCreate: { issue: LnIssue } }>(
+      `mutation($input: IssueCreateInput!) { issueCreate(input: $input) { issue { ${ISSUE_FIELDS} } } }`,
+      {
+        input: {
+          teamId: await this.team_(),
+          title: issue.title,
+          description: issue.body,
+          labelIds,
+        },
+      },
+    );
+    return toIssue(data.issueCreate.issue);
+  }
+
+  /** Finds a label the team can use, or creates it. */
+  private async labelId(name: string): Promise<string> {
+    const teamId = await this.team_();
+    const data = await this.ln.query<{
+      issueLabels: { nodes: { id: string; team: { id: string } | null }[] };
+    }>(
+      `query($name: String!) { issueLabels(first: 50, filter: { name: { eqIgnoreCase: $name } }) { nodes { id team { id } } } }`,
+      { name },
+    );
+    const known = data.issueLabels.nodes.find((l) => !l.team || l.team.id === teamId);
+    if (known) return known.id;
+    const made = await this.ln.query<{ issueLabelCreate: { issueLabel: { id: string } } }>(
+      `mutation($input: IssueLabelCreateInput!) { issueLabelCreate(input: $input) { issueLabel { id } } }`,
+      { input: { name, teamId } },
+    );
+    return made.issueLabelCreate.issueLabel.id;
+  }
+
+  /** Linear's own name for a ticket, or undefined if it is in another tracker. */
+  private identifier(t: TicketId): string | undefined {
+    const team = /^linear:(.+)$/i.exec(t.tracker)?.[1];
+    return team && `${team.toUpperCase()}-${String(t.number)}`;
+  }
+
+  async addBlocker(n: number, blocker: TicketId): Promise<boolean> {
+    const name = this.identifier(blocker);
+    if (!name) return false;
+    const [first, then] = [await this.named(name), await this.raw(n)];
+    await this.ln.query(
+      `mutation($input: IssueRelationCreateInput!) { issueRelationCreate(input: $input) { success } }`,
+      { input: { issueId: first.id, relatedIssueId: then.id, type: "blocks" } },
+    );
+    return true;
+  }
+
+  async addToEpic(epic: number, ticket: TicketId): Promise<boolean> {
+    const name = this.identifier(ticket);
+    if (!name) return false;
+    const [child, parent] = [await this.named(name), await this.raw(epic)];
+    await this.update(child.id, { parentId: parent.id });
+    return true;
   }
 
   async parentIssue(n: number): Promise<Issue | undefined> {
@@ -396,7 +465,7 @@ export class LinearTracker implements Tracker {
   }
 
   /** With a shared team, a ticket that names no project is left to the first, which says so. */
-  private ours(issue: Issue): boolean {
+  private isOurs(issue: Issue): boolean {
     if (!this.sharing) return true;
     return (this.projectOf(issue) ?? this.sharing.all[0]) === this.sharing.project;
   }

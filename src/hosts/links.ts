@@ -86,6 +86,16 @@ const SHAPES: readonly [
   ],
 ];
 
+/** How to write a ticket in another's description: short where the tracker links it, else its address. */
+export function refFrom(from: Tracker, t: TicketId, url: string): string {
+  const kind = /^(linear|gitlab):/i.exec(t.tracker)?.[1]?.toLowerCase() ?? "github";
+  return kind === from.kind ? nameFrom(from, t) : url;
+}
+
+/** The ticket some text names first, if it starts with one. */
+export const ticketIn = (text: string, home: Tracker, gitlabUrl?: string): TicketId | undefined =>
+  ticketsAtStart(text.trim(), home, gitlabUrl ?? "https://gitlab.com")[0];
+
 /** The tickets some text starts with: one, or several with commas or "and" between them. */
 function ticketsAtStart(text: string, home: Tracker, gitlabUrl: string): TicketId[] {
   const found: TicketId[] = [];
@@ -269,21 +279,20 @@ export async function ticketsOf(
   return children;
 }
 
-/** The epic a ticket is part of, wherever that is, and whether the tracker's own link says so. */
+/** The epic a ticket is part of, wherever that is: by the tracker's own link, else a written one. */
 export async function epicOf(
   tracker: Tracker,
   issue: Issue,
   elsewhere?: Elsewhere,
-): Promise<{ tracker: Tracker; issue: Issue; native: boolean } | undefined> {
+): Promise<{ tracker: Tracker; issue: Issue } | undefined> {
   const parent = await tracker.parentIssue(issue.number);
   if (parent) {
     const { tracker: name } = idOf(tracker, parent);
     return {
       tracker: await trackerOf(tracker, name, elsewhere),
       issue: parent,
-      native: true,
     };
   }
   const id = readLinks(issue.body, tracker, elsewhere?.gitlabUrl).partOf;
-  return id && { ...(await readTicket(tracker, id, elsewhere)), native: false };
+  return id && readTicket(tracker, id, elsewhere);
 }
