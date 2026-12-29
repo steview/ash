@@ -155,7 +155,42 @@ describe("ash init without questions", () => {
       sandbox: "claude-cloud",
       cloud: { routine: "trig_01Ab" },
     });
-    expect(r.out).toContain("ASH_ROUTINE_TOKEN");
+    expect(r.out).toContain("ASH_ROUTINE_TOKEN: ");
+    expect(await r.read("config.yml")).not.toContain("token_env");
+  });
+
+  it("names the routine's own token variable, from the option or the answer", async () => {
+    const dir = await checkout();
+    const r = await init(dir, {
+      sandbox: "claude-cloud",
+      routine: "trig_01Ab",
+      routineTokenEnv: "ASH_ROUTINE_TOKEN_API",
+    });
+    expect(parseConfig(await r.read("config.yml")).cloud).toEqual({
+      routine: "trig_01Ab",
+      token_env: "ASH_ROUTINE_TOKEN_API",
+    });
+    expect(r.out).toContain("ASH_ROUTINE_TOKEN_API: ");
+    expect(r.out).not.toContain("ASH_ROUTINE_TOKEN: ");
+
+    const kept = await init(dir, {});
+    expect(parseConfig(await kept.read("config.yml")).cloud.token_env).toBe(
+      "ASH_ROUTINE_TOKEN_API",
+    );
+    const { ask } = person({ "Which environment variable": "ASH_ROUTINE_TOKEN_WEB" });
+    const asked = await init(dir, {}, { ask });
+    expect(parseConfig(await asked.read("config.yml")).cloud.token_env).toBe(
+      "ASH_ROUTINE_TOKEN_WEB",
+    );
+  });
+
+  it("doesn't repeat what was given as the token variable's name", async () => {
+    const wrong = init(await checkout(), {
+      sandbox: "claude-cloud",
+      routineTokenEnv: "0123456789abcdef",
+    });
+    await expect(wrong).rejects.toThrow("takes a variable's name");
+    await expect(wrong).rejects.not.toThrow("0123456789abcdef");
   });
 
   it.each<[InitFlags, string]>([
@@ -164,6 +199,8 @@ describe("ash init without questions", () => {
     [{ agent: "opencode", sandbox: "claude-cloud", model: "opencode/x" }, "Claude Code only"],
     [{ endpoint: "http://localhost:1/v1", agent: "claude-code" }, "only for --agent opencode"],
     [{ routine: "trig_1" }, "only for --sandbox claude-cloud"],
+    [{ routineTokenEnv: "ASH_ROUTINE_TOKEN_A" }, "only for --sandbox claude-cloud"],
+    [{ routineTokenEnv: "GITHUB_TOKEN", sandbox: "claude-cloud" }, "must be ASH_ROUTINE_TOKEN"],
     [{ commitEmail: "nope" }, "isn't an email address"],
     [{ model: "sk-ant-oat01-abc" }, "looks like a secret"],
     [{ repo: "shop" }, "expected owner/name"],

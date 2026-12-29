@@ -724,6 +724,10 @@ program
   .option("--base-image <image>", "the container image a new Containerfile starts from")
   .option("--sandbox <where>", "where agents run: docker, podman or claude-cloud")
   .option("--routine <id>", "for claude-cloud: the routine's API trigger id")
+  .option(
+    "--routine-token-env <name>",
+    "for claude-cloud: the environment variable that holds the routine's token, not the token itself",
+  )
   .option("--agent <agent>", "the coding agent: claude-code or opencode")
   .option("--model <model>", "the model, in the agent's own naming")
   .option("--endpoint <url>", "for opencode: your own model server's address")

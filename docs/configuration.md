@@ -48,3 +48,16 @@ Coding agents may also credit themselves in commit messages, with a co-author li
 ## Notifications
 
 GitHub is the record, but Ash can also nudge people when a run ends. List targets under `notify` in `.ash/config.yml`: `type` is `slack` (an incoming webhook) or `webhook` (any URL that takes JSON). `url_env` names the environment variable that holds the URL, because webhook URLs are secrets, and `on` can limit which outcomes are sent, such as `[stopped, draft-pr-opened]`. A failed notification is logged and never fails the run.
+
+## Cloud sessions
+
+With `sandbox: claude-cloud`, `cloud` says which routine runs the project's [cloud sessions](cloud-sessions.md):
+
+```yaml
+sandbox: claude-cloud
+cloud:
+  routine: trig_01…
+  token_env: ASH_ROUTINE_TOKEN_API
+```
+
+`routine` is its API trigger id. `token_env` names the environment variable that holds its token, for when Ash runs [several repositories](cloud-sessions.md#several-repositories), each with a routine of its own. It must start with `ASH_ROUTINE_TOKEN_`. Without it, Ash uses `ASH_ROUTINE_TOKEN`. Keep both in the project's own file, not in a shared config: a token works only for its own routine.
