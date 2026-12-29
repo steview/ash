@@ -340,7 +340,7 @@ export class LinearTracker implements Tracker {
       labels: { name: { eq: label } },
       state: { type: state === "open" ? { nin: DONE } : { in: DONE } },
     });
-    return issues.filter((i) => this.ours(i));
+    return issues.filter((i) => this.isOurs(i));
   }
 
   openIssues(): Promise<Issue[]> {
@@ -465,7 +465,7 @@ export class LinearTracker implements Tracker {
   }
 
   /** With a shared team, a ticket that names no project is left to the first, which says so. */
-  private ours(issue: Issue): boolean {
+  private isOurs(issue: Issue): boolean {
     if (!this.sharing) return true;
     return (this.projectOf(issue) ?? this.sharing.all[0]) === this.sharing.project;
   }

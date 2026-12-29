@@ -149,7 +149,6 @@ describe("an epic across repositories", () => {
     p.parents.set("acme/api#2", "acme/web#1");
     const found = await epicOf(p.at("acme/api"), child, p);
     expect(found).toMatchObject({
-      native: true,
       issue: { number: 1 },
       tracker: { name: "acme/web" },
     });
@@ -157,7 +156,6 @@ describe("an epic across repositories", () => {
       body: "Part of [web](https://github.com/acme/web/issues/1).\n\nText",
     });
     expect(await epicOf(p.at("gitlab:acme/ops"), written, p)).toMatchObject({
-      native: false,
       tracker: { name: "acme/web" },
     });
     expect(await epicOf(p.at("acme/api"), p.add("acme/api#7"), p)).toBeUndefined();
@@ -357,6 +355,32 @@ describe("making tickets and links", () => {
       { input: { issueId: "OPS-2", relatedIssueId: "WEB-5", type: "blocks" } },
       { id: "OPS-2", input: { parentId: "WEB-1" } },
     ]);
+  });
+});
+
+describe("whose project it is", () => {
+  it("asks GitHub and GitLab what Ash's sign-in may do", async () => {
+    const github = (push: boolean) =>
+      new GitHubHost(
+        { get: () => Promise.resolve({ permissions: { push } }) } as unknown as GitHub,
+        {
+          owner: "a",
+          name: "b",
+        },
+      ).ours();
+    expect([await github(true), await github(false)]).toEqual([true, false]);
+    const gitlab = (permissions: unknown) =>
+      new GitLabHost(
+        new GitLab(
+          "t",
+          undefined,
+          json(() => ({ permissions })),
+        ),
+        "a/b",
+      ).ours();
+    expect(await gitlab({ project_access: null, group_access: { access_level: 30 } })).toBe(true);
+    expect(await gitlab({ project_access: { access_level: 20 }, group_access: null })).toBe(false);
+    expect(await gitlab(undefined)).toBe(false);
   });
 });
 

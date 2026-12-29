@@ -432,6 +432,15 @@ export class GitLabHost implements Tracker, Forge {
     return false;
   }
 
+  async ours(): Promise<boolean> {
+    type Access = { access_level: number } | null;
+    const { permissions: p } = await this.gl.get<{
+      permissions?: { project_access?: Access; group_access?: Access };
+    }>(this.project);
+    const levels = [p?.project_access?.access_level ?? 0, p?.group_access?.access_level ?? 0];
+    return Math.max(...levels) >= DEVELOPER;
+  }
+
   private mrPath(n: number): string {
     return `${this.project}/merge_requests/${String(n)}`;
   }

@@ -258,6 +258,11 @@ export class GitHubHost implements Tracker, Forge {
     return this.link(`${String(epic)}/sub_issues`, "sub_issue_id", ticket);
   }
 
+  async ours(): Promise<boolean> {
+    const repo = await this.gh.get<{ permissions?: { push?: boolean } }>(repoPath(this.repo));
+    return repo.permissions?.push === true;
+  }
+
   trusts(who: string): Promise<boolean> {
     return this.writers.has(who.toLowerCase());
   }

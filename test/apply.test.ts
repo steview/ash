@@ -296,6 +296,18 @@ describe("helpers", () => {
 });
 
 describe("the epic a builder reads", () => {
+  it("leaves out one in another kind of tracker that Ash can't write to", async () => {
+    const p = new Places("gitlab:x/y", "acme/api");
+    p.add("gitlab:x/y#1", { body: "Design" });
+    const child = p.add("acme/api#2", { body: "Part of https://gitlab.com/x/y/-/issues/1" });
+    let mine = false;
+    Object.assign(p.at("gitlab:x/y"), { ours: () => Promise.resolve(mine) });
+    const read = () => epicText(p.at("acme/api"), child, p, () => undefined);
+    expect(await read()).toBeUndefined();
+    mine = true;
+    expect(await read()).toContain("Design");
+  });
+
   it("gives its text, unless someone who can't write to the ticket's project wrote it", async () => {
     const p = new Places(...both);
     p.add("acme/web#1", {
@@ -315,6 +327,12 @@ describe("the epic a builder reads", () => {
     expect(lines).toEqual([
       "Leaving out the epic acme/web#1: stranger wrote it and can't write to acme/api",
     ]);
+    // A written link is no safer: its text can change after the ticket was released.
+    p.parents.clear();
+    const written = p.add("acme/api#4", { body: "Part of acme/web#1" });
+    expect(await epicText(api, written, p, () => undefined)).toBeUndefined();
+    p.writers = ["o"];
+    expect(await epicText(api, written, p, () => undefined)).toContain("The design");
     expect(await epicText(api, p.add("acme/api#3"), p, (l) => lines.push(l))).toBeUndefined();
     expect(lines).toHaveLength(1);
   });

@@ -279,21 +279,20 @@ export async function ticketsOf(
   return children;
 }
 
-/** The epic a ticket is part of, wherever that is, and whether the tracker's own link says so. */
+/** The epic a ticket is part of, wherever that is: by the tracker's own link, else a written one. */
 export async function epicOf(
   tracker: Tracker,
   issue: Issue,
   elsewhere?: Elsewhere,
-): Promise<{ tracker: Tracker; issue: Issue; native: boolean } | undefined> {
+): Promise<{ tracker: Tracker; issue: Issue } | undefined> {
   const parent = await tracker.parentIssue(issue.number);
   if (parent) {
     const { tracker: name } = idOf(tracker, parent);
     return {
       tracker: await trackerOf(tracker, name, elsewhere),
       issue: parent,
-      native: true,
     };
   }
   const id = readLinks(issue.body, tracker, elsewhere?.gitlabUrl).partOf;
-  return id && { ...(await readTicket(tracker, id, elsewhere)), native: false };
+  return id && readTicket(tracker, id, elsewhere);
 }

@@ -144,8 +144,10 @@ export interface Tracker {
   addBlocker(n: number, blocker: TicketId): Promise<boolean>;
   /** Makes a ticket part of an epic in this tracker. False as for `addBlocker`. */
   addToEpic(epic: number, ticket: TicketId): Promise<boolean>;
-  /** Whether someone, as `history` names them, can write to this project. Unset where that is one list for every project. */
+  /** Whether someone, as `history` names them, can write to this project. */
   trusts?(who: string): Promise<boolean>;
+  /** Whether Ash's own sign-in can write here. Unset where nobody else's project can be read. */
+  ours?(): Promise<boolean>;
 }
 
 export interface NewPull {
