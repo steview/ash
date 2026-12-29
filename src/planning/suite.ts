@@ -339,6 +339,7 @@ export async function makeSuite(opts: SuiteOptions, deps: PlanningDeps): Promise
         say,
         ask,
       );
+      say(`Next, plan a piece of work: ash plan --suite ${opts.file} brief.md`);
       if (left.length)
         say("You can plan without them. They must exist before Ash creates tickets in them.");
       await desk.finish();

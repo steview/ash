@@ -20,7 +20,7 @@ import { agentSettings, type AgentSettings, type Config, type Role } from "../pr
 import type { Prompter } from "../project/prompter.js";
 import { workerUser } from "../run/machine.js";
 import { run, type Exec } from "../util/exec.js";
-import { readRegular } from "../util/files.js";
+import { insidePath, readRegular } from "../util/files.js";
 import { fill } from "../util/fill.js";
 import { answer, parseQuestions, renderAnswers, type Answer, type Question } from "./questions.js";
 
@@ -234,14 +234,22 @@ export class Desk {
 
   /** The text of a file the agent wrote, or "". */
   async read(name: string): Promise<string> {
-    const data = await readRegular(join(this.output, name), MAX_FILE);
+    // An agent could leave a folder that is really a link to somewhere else on this machine.
+    const path = await insidePath(this.output, name);
+    const data = path && (await readRegular(path, MAX_FILE));
     if (data === "too big") throw new Error(`the agent's ${name} is over 1 MB`);
     return data ? data.toString("utf8") : "";
   }
 
   /** The names of the files the agent left in a folder. */
   async list(folder: string): Promise<string[]> {
-    return (await readdir(join(this.output, folder)).catch(() => [])).sort();
+    const path = await insidePath(this.output, folder);
+    return path ? (await readdir(path)).sort() : [];
+  }
+
+  /** Takes something back that the agent was given to read. */
+  async clearInput(name: string): Promise<void> {
+    await rm(join(this.input, name), { recursive: true, force: true });
   }
 
   /** Clears something an agent wrote, so that what is there next is new. */

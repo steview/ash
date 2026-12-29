@@ -11,6 +11,7 @@ import { parseProject, parseTicket, projectName, splitPath } from "./hosts/resol
 import { parseConfig } from "./project/config.js";
 import { diagnose } from "./project/diagnose.js";
 import { renderDoctor } from "./project/doctor.js";
+import { changePlan, makePlan } from "./planning/plan.js";
 import { makeSuite, type PlanningDeps } from "./planning/suite.js";
 import { Cancelled, terminalPrompter } from "./project/prompter.js";
 import { setUp } from "./project/setup.js";
@@ -577,6 +578,84 @@ ${examples(
       );
     },
   );
+
+const plan = planningOptions(
+  program
+    .command("plan")
+    // So that "ash plan change <folder> --yes" is about the change.
+    .enablePositionalOptions()
+    .description(
+      "Split a brief into small tickets across repositories, as files to read, edit and share. Creates nothing in a tracker",
+    )
+    .argument("<brief...>", "Markdown or text files that say what you want")
+    .option(
+      "--suite <file>",
+      "the list of repositories, which `ash suite` makes (default: catalog-info.yaml here)",
+    )
+    .option("--repo <project>", "one repository instead of a list, such as owner/name")
+    .option(
+      "--at <repo=commit>",
+      "plan from an earlier commit, branch or tag of a repository, without what came later (repeat for several)",
+      (value: string, before: string[]) => [...before, value],
+      [],
+    )
+    .option("--out <folder>", "where to write the plan (default: plans/<its name>)"),
+)
+  .addHelpText(
+    "after",
+    examples(
+      ["ash plan --repo acme/shop-web brief.md", "Plan work in one repository"],
+      ["ash plan --suite catalog-info.yaml brief.md", "Plan work across the repositories listed"],
+      [
+        "ash plan --repo acme/shop-web --at v1.2.0 brief.md",
+        "Plan as if nothing after v1.2.0 had happened",
+      ],
+      ["ash plan change plans/online-orders", "Say what to change in a plan"],
+    ),
+  )
+  .action(
+    async (
+      briefs: string[],
+      opts: PlanningFlags & { suite?: string; repo?: string; at: string[]; out?: string },
+    ) => {
+      await planning(() =>
+        makePlan(
+          {
+            briefs,
+            at: opts.at,
+            fresh: opts.fresh ?? false,
+            ...(opts.suite ? { suite: opts.suite } : {}),
+            ...(opts.repo ? { repo: opts.repo } : {}),
+            ...(opts.out ? { out: opts.out } : {}),
+          },
+          planningDeps(opts),
+        ),
+      );
+    },
+  );
+
+planningOptions(
+  plan
+    .command("change")
+    .description("Have the planner change a plan, taking in any edits people made to its files")
+    .argument("<folder>", "the plan's folder")
+    .argument("[what...]", "what should change; without it, Ash asks"),
+)
+  .addHelpText(
+    "after",
+    examples([
+      'ash plan change plans/online-orders "Leave out gift cards"',
+      "Change the plan without being asked",
+    ]),
+  )
+  .action(async (dir: string, what: string[], opts: PlanningFlags) => {
+    await planning(() =>
+      changePlan(
+        { dir, fresh: opts.fresh ?? false, ...(what.length ? { what: what.join(" ") } : {}) },
+        planningDeps(opts),
+      ),
+    );
+  });
 
 program
   .command("ledger")
