@@ -7,7 +7,7 @@ import { LABEL_DEFINITIONS, LABELS } from "../hosts/labels.js";
 import type { Hosts } from "../hosts/types.js";
 import { runtimeFor } from "../docker/docker.js";
 import { ENDPOINT_KEY_ENV, mayKeepCode, openCodeModelProblem } from "../agents/opencode.js";
-import { ROUTINE_ID_ENV, ROUTINE_TOKEN_ENV } from "../cloud/cloud.js";
+import { ROUTINE_ID_ENV, routineOf } from "../cloud/cloud.js";
 import type { Exec } from "../util/exec.js";
 import { branchFor, pullTitle } from "./conventions.js";
 import { agentSettings, loadConfig, ROLES, type Config, type Endpoint } from "./config.js";
@@ -268,12 +268,10 @@ async function checkHosts(hosts: Hosts | Error, add: (f: Finding) => void): Prom
 
 /** For `sandbox: claude-cloud`: the routine to fire and its token, by name only. */
 function checkCloud(config: Config, env: NodeJS.ProcessEnv, add: (f: Finding) => void): void {
+  const { id, tokenEnv, token } = routineOf(config.cloud, env);
   add(
-    config.cloud.routine || env[ROUTINE_ID_ENV]
-      ? {
-          status: "ok",
-          what: `Cloud sessions: routine ${config.cloud.routine ?? env[ROUTINE_ID_ENV] ?? ""}`,
-        }
+    id
+      ? { status: "ok", what: `Cloud sessions: routine ${id}` }
       : {
           status: "fail",
           what: "sandbox is claude-cloud, but no routine is set",
@@ -281,12 +279,12 @@ function checkCloud(config: Config, env: NodeJS.ProcessEnv, add: (f: Finding) =>
         },
   );
   add(
-    env[ROUTINE_TOKEN_ENV]
-      ? { status: "ok", what: `${ROUTINE_TOKEN_ENV} is set` }
+    token
+      ? { status: "ok", what: `${tokenEnv} is set` }
       : {
           status: "fail",
-          what: `${ROUTINE_TOKEN_ENV} isn't set`,
-          fix: "generate the routine's API token in claude.ai/code/routines and export it in this terminal",
+          what: `${tokenEnv} isn't set`,
+          fix: `generate the routine's API token in claude.ai/code/routines and export it as ${tokenEnv} in this terminal`,
         },
   );
 }

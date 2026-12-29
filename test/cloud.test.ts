@@ -1,7 +1,7 @@
 import { mkdtemp, readdir, readFile, symlink, writeFile, mkdir, chmod } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   cloudPrompt,
   fireRoutine,
@@ -11,9 +11,14 @@ import {
   startCommand,
   waitForStep,
 } from "../src/cloud/cloud.js";
+import { Daemon } from "../src/daemon/daemon.js";
+import { Store } from "../src/daemon/store.js";
+import type { Hosts } from "../src/hosts/types.js";
 import { parseConfig } from "../src/project/config.js";
 import { CREDIT_FILTER } from "../src/run/credit.js";
+import { runTicket } from "../src/run/run.js";
 import { exec, run } from "../src/util/exec.js";
+import { Places } from "./fake-trackers.js";
 
 const reply = (status: number, body: unknown, headers: Record<string, string> = {}): Response =>
   new Response(JSON.stringify(body), { status, headers });
@@ -103,6 +108,148 @@ describe("firing a routine", () => {
     expect(c.sandbox).toBe("claude-cloud");
     expect(c.cloud.routine).toBe("trig_01XYZ");
     expect(() => parseConfig("cloud:\n  routine: nope\n")).toThrow();
+  });
+
+  it.each(["ASH_ROUTINE_TOKEN", "ASH_ROUTINE_TOKEN_API", "ASH_ROUTINE_TOKEN_2"])(
+    "lets the config name %s as the token's variable",
+    (name) => {
+      expect(parseConfig(`cloud: { token_env: ${name} }`).cloud.token_env).toBe(name);
+    },
+  );
+
+  it.each([
+    "GITHUB_TOKEN",
+    "ASH_ROUTINE_TOKENS",
+    "ASH_ROUTINE_TOKEN_",
+    "ASH_ROUTINE_TOKEN_api",
+    "MY_ASH_ROUTINE_TOKEN_API",
+    '"ASH_ROUTINE_TOKEN_API\\nGITHUB_TOKEN"',
+  ])("refuses %s as the token's variable", (name) => {
+    expect(() => parseConfig(`cloud: { token_env: ${name} }`)).toThrow("must be ASH_ROUTINE_TOKEN");
+  });
+
+  it("doesn't repeat a token put where its variable's name belongs", () => {
+    const wrong = (): unknown => parseConfig("cloud: { token_env: sk-ant-oat01-x }");
+    expect(wrong).toThrow("must be ASH_ROUTINE_TOKEN");
+    expect(wrong).not.toThrow("oat01");
+  });
+});
+
+describe("one ash serve with several cloud repositories", () => {
+  /** A project with one released ticket. Its config's `cloud` is as given. */
+  async function project(root: string, name: string, cloud: string) {
+    const origin = join(root, `${name}.git`);
+    const work = join(root, name);
+    await run(exec, "git", ["init", "--quiet", "--bare", "--initial-branch=main", origin]);
+    await run(exec, "git", ["init", "--quiet", "--initial-branch=main", work]);
+    await mkdir(join(work, ".ash"));
+    await writeFile(
+      join(work, ".ash", "config.yml"),
+      `sandbox: claude-cloud\ncloud: ${cloud}\ncommits: { name: A, email: a@x.y }\n`,
+    );
+    const git = ["-C", work, "-c", "user.name=A", "-c", "user.email=a@x.y"];
+    await run(exec, "git", [...git, "add", "--all"]);
+    await run(exec, "git", [...git, "commit", "--quiet", "--message", "Start"]);
+    await run(exec, "git", [...git, "push", "--quiet", origin, "main"]);
+    const path = `o/${name}`;
+    const places = new Places(path);
+    places.add(`${path}#1`, { labels: [{ name: "ash:go" }] });
+    const said: string[] = [];
+    const tracker = Object.assign(places.at(path), {
+      branchKey: String,
+      listComments: () => Promise.resolve([]),
+      setLabels: () => Promise.resolve(),
+      history: () =>
+        Promise.resolve({
+          released: [{ at: "2026-12-29T10:00:00Z", by: "o", canWrite: true }],
+          written: [],
+        }),
+      addComment: (_n: number, body: string) => {
+        said.push(body);
+        return Promise.resolve({ id: 1, body, created_at: "", html_url: "", user: null });
+      },
+    });
+    const forge = {
+      kind: "github",
+      path,
+      cloneUrl: origin,
+      openPulls: () => Promise.resolve([]),
+      closedPulls: () => Promise.resolve([]),
+    };
+    return { hosts: { tracker, forge } as unknown as Hosts, origin, said };
+  }
+
+  /** Runs every project's ticket until its first session is fired, which the API then refuses. */
+  async function serve(clouds: string[], env: NodeJS.ProcessEnv) {
+    const root = await mkdtemp(join(tmpdir(), "ash-routines-"));
+    const projects = [];
+    for (const [i, cloud] of clouds.entries())
+      projects.push(await project(root, `repo${String(i)}`, cloud));
+    const fired: string[] = [];
+    vi.stubGlobal("fetch", (url: string, init: { headers: Record<string, string> }) => {
+      fired.push(`${/trig_\w+/.exec(url)?.[0] ?? url} ${init.headers.authorization ?? ""}`);
+      return Promise.resolve(reply(403, { error: { message: "not today" } }));
+    });
+    const store = new Store(":memory:");
+    const lines: string[] = [];
+    try {
+      const daemon = new Daemon({
+        store,
+        projects: projects.map((p) => p.hosts),
+        maxRuns: 2,
+        log: (l) => lines.push(l),
+        runTicket: (ticket, hosts) =>
+          runTicket(hosts, exec, ticket, {
+            home: join(root, "home"),
+            publish: true,
+            echo: false,
+            env,
+            log: (l) => lines.push(l),
+          }),
+      });
+      await daemon.poll();
+      await daemon.idle();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+    const errors = store.ledger().map((r) => r.error ?? "");
+    const heard = JSON.stringify([lines, errors, projects.map((p) => p.said)]);
+    return { fired: fired.sort(), errors, heard, projects };
+  }
+
+  it("fires each repository's own routine with its own token", async () => {
+    const r = await serve(
+      [
+        "{ routine: trig_api, token_env: ASH_ROUTINE_TOKEN_API }",
+        "{ routine: trig_web, token_env: ASH_ROUTINE_TOKEN_WEB }",
+      ],
+      {
+        ASH_ROUTINE_TOKEN: "shared-secret",
+        ASH_ROUTINE_TOKEN_API: "api-secret",
+        ASH_ROUTINE_TOKEN_WEB: "web-secret",
+      },
+    );
+    expect(r.fired).toEqual(["trig_api Bearer api-secret", "trig_web Bearer web-secret"]);
+    expect(r.errors).toHaveLength(2);
+    expect(r.heard).toContain("not today");
+    expect(r.heard).not.toContain("-secret");
+  });
+
+  it("uses ASH_ROUTINE_TOKEN where the config names no variable", async () => {
+    const r = await serve(["{ routine: trig_api }"], { ASH_ROUTINE_TOKEN: "shared-secret" });
+    expect(r.fired).toEqual(["trig_api Bearer shared-secret"]);
+  });
+
+  it("fires and pushes nothing when the named variable is empty, whatever else is set", async () => {
+    const r = await serve(["{ routine: trig_api, token_env: ASH_ROUTINE_TOKEN_API }"], {
+      ASH_ROUTINE_TOKEN: "shared-secret",
+      ASH_ROUTINE_TOKEN_API: "",
+    });
+    expect(r.fired).toEqual([]);
+    expect(r.errors[0]).toContain("needs ASH_ROUTINE_TOKEN_API, the routine's API token");
+    expect(r.heard).not.toContain("Cloud sessions: results come back");
+    const refs = await run(exec, "git", ["-C", r.projects[0]?.origin ?? "", "for-each-ref"]);
+    expect(refs).not.toContain("claude/");
   });
 });
 

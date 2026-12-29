@@ -95,6 +95,24 @@ describe("ash doctor", () => {
     expect(text).toContain("max_fix_rounds: 2");
   });
 
+  it("names the variable this project's routine token goes in, and never its value", async () => {
+    const dir = await temp();
+    await mkdir(join(dir, ".ash"));
+    await writeFile(
+      join(dir, ".ash", "config.yml"),
+      "sandbox: claude-cloud\ncloud: { routine: trig_1, token_env: ASH_ROUTINE_TOKEN_API }\n",
+    );
+    const check = (env: NodeJS.ProcessEnv) =>
+      doctor({ exec: exec(true), env, nodeVersion: "22.13.0", dir });
+    const missing = await check({ ASH_ROUTINE_TOKEN: "other-value" });
+    const finding = missing.findings.find((f) => f.what.includes("ASH_ROUTINE_TOKEN"));
+    expect(finding).toMatchObject({ status: "fail", what: "ASH_ROUTINE_TOKEN_API isn't set" });
+    expect(finding?.fix).toContain("export it as ASH_ROUTINE_TOKEN_API");
+    const ready = await check({ ASH_ROUTINE_TOKEN: "other-value", ASH_ROUTINE_TOKEN_API: "mine" });
+    expect(ready.findings).toContainEqual({ status: "ok", what: "ASH_ROUTINE_TOKEN_API is set" });
+    for (const r of [missing, ready]) expect(renderDoctor(r)).not.toMatch(/other-value|mine/);
+  });
+
   it("shows who commits will be from", async () => {
     const dir = await temp();
     await mkdir(join(dir, ".ash"));

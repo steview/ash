@@ -26,6 +26,7 @@ import {
 } from "./init.js";
 import type { Prompter } from "./prompter.js";
 import { looksSecret } from "./secrets.js";
+import { ROUTINE_TOKEN_ENV, ROUTINE_TOKEN_NAME, ROUTINE_TOKEN_NAME_RULE } from "../cloud/cloud.js";
 import {
   allowedFiles,
   ashHomeOf,
@@ -55,6 +56,7 @@ export interface InitFlags {
   base?: string;
   sandbox?: string;
   routine?: string;
+  routineTokenEnv?: string;
   agent?: string;
   model?: string;
   endpoint?: string;
@@ -264,6 +266,11 @@ function checkFlags(flags: InitFlags): void {
     if (problem) throw new Error(`${flag ?? ""} ${problem}`);
   if (flags.baseImage !== undefined && !/^\S+$/.test(flags.baseImage))
     throw new Error("--base-image must be an image's name");
+  // Without the value, in case it is the token itself.
+  if (flags.routineTokenEnv !== undefined && !ROUTINE_TOKEN_NAME.test(flags.routineTokenEnv))
+    throw new Error(
+      `--routine-token-env takes a variable's name, which ${ROUTINE_TOKEN_NAME_RULE}`,
+    );
 }
 
 /**
@@ -489,7 +496,11 @@ export async function planSetup(
   }
   set(["sandbox"], sandbox, old.sandbox);
   const cloud = sandbox === "claude-cloud";
-  if (flags.routine && !cloud) throw new Error("--routine is only for --sandbox claude-cloud");
+  for (const [flag, value] of [
+    ["--routine", flags.routine],
+    ["--routine-token-env", flags.routineTokenEnv],
+  ])
+    if (value && !cloud) throw new Error(`${flag ?? ""} is only for --sandbox claude-cloud`);
   if (cloud) {
     const routine =
       flags.routine ??
@@ -499,6 +510,21 @@ export async function planSetup(
         validate: (v) => (!v || /^trig_[A-Za-z0-9]+$/.test(v) ? undefined : "It starts with trig_"),
       }));
     set(["cloud", "routine"], routine || undefined, old.cloud.routine);
+    const tokenEnv =
+      flags.routineTokenEnv ??
+      (await text(
+        "Which environment variable will hold the routine's token? Each routine has its own token",
+        {
+          initial: old.cloud.token_env ?? ROUTINE_TOKEN_ENV,
+          validate: (v) =>
+            !v || ROUTINE_TOKEN_NAME.test(v) ? undefined : `It ${ROUTINE_TOKEN_NAME_RULE}`,
+        },
+      ));
+    set(
+      ["cloud", "token_env"],
+      tokenEnv || ROUTINE_TOKEN_ENV,
+      old.cloud.token_env ?? ROUTINE_TOKEN_ENV,
+    );
   }
 
   const agent = flags.agent

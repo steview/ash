@@ -2,7 +2,7 @@ import { chmod, mkdir, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { openCodeModelProblem } from "../agents/opencode.js";
-import { ROUTINE_TOKEN_ENV } from "../cloud/cloud.js";
+import { routineOf } from "../cloud/cloud.js";
 import type { ProjectSpec } from "../hosts/resolve.js";
 import { agentSettings, ROLES, type Config } from "./config.js";
 
@@ -24,7 +24,10 @@ export function missingSecrets(
     if (!env[name]) missing.push({ name, how });
   };
   if (cloud)
-    need(ROUTINE_TOKEN_ENV, "generate it on the routine's API trigger, at claude.ai/code/routines");
+    need(
+      routineOf(config.cloud, env).tokenEnv,
+      "generate it on the routine's API trigger, at claude.ai/code/routines",
+    );
   else {
     const agents = ROLES.map((r) => agentSettings(config, r));
     if (agents.some((a) => a.provider === "claude-code") && !env.ANTHROPIC_API_KEY)

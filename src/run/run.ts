@@ -9,9 +9,8 @@ import {
   cloudPrompt,
   fireRoutine,
   payloadText,
+  readyRoutine,
   ResultsBranch,
-  ROUTINE_ID_ENV,
-  ROUTINE_TOKEN_ENV,
   waitForStep,
   type CheckReport,
 } from "../cloud/cloud.js";
@@ -752,6 +751,8 @@ class TicketRun {
 
   /** For cloud runs: the results branch, which carries each step's inputs and outputs. */
   private async setUpCloud(): Promise<void> {
+    // Before anything is pushed, so a missing token leaves nothing behind.
+    readyRoutine(this.config.cloud, this.env);
     const stamp = new Date().toISOString().replace(/\D/g, "").slice(0, 14);
     const id = `${runId(this.ticket)}-${stamp}`;
     this.workBranch = `claude/ash-work/${id}`;
@@ -1877,15 +1878,7 @@ class TicketRun {
     const builder = kind === "builder";
     const results = this.results;
     if (!results) throw new Error("the cloud run wasn't set up");
-    const routine = this.config.cloud.routine ?? this.env[ROUTINE_ID_ENV];
-    const token = this.env[ROUTINE_TOKEN_ENV];
-    if (!routine) {
-      throw new Error(
-        `sandbox: claude-cloud needs cloud.routine in .ash/config.yml, or ${ROUTINE_ID_ENV}`,
-      );
-    }
-    if (!token)
-      throw new Error(`sandbox: claude-cloud needs ${ROUTINE_TOKEN_ENV}, the routine's API token`);
+    const routine = readyRoutine(this.config.cloud, this.env);
     this.steps += 1;
     const step = `${String(this.steps)}-${label.replace(/_/g, "-")}`;
     await this.git("push", "--quiet", "--force", "origin", `HEAD:refs/heads/${this.workBranch}`);
@@ -1918,7 +1911,7 @@ class TicketRun {
     }
     await results.addStep(step, inputs);
     const startedAt = Date.now();
-    const fired = await fireRoutine(routine, token, payloadText(results.branch, step), {
+    const fired = await fireRoutine(routine.id, routine.token, payloadText(results.branch, step), {
       log: this.log,
     });
     this.log(`${roleName(label)}: running as a cloud session ${fired.sessionUrl}`);

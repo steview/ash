@@ -19,4 +19,33 @@ To set it up once:
 4. Add an API trigger to the routine and generate its token. Put the trigger id in `.ash/config.yml` as `cloud: { routine: trig_… }` (or export it as `ASH_ROUTINE_ID`), and export the token as `ASH_ROUTINE_TOKEN`.
 5. Add a repository ruleset that protects `main` and lets sessions push only `claude/*` branches.
 
-Limits: routines are a research preview, and the fire API is experimental. A routine takes 30 fires an hour, and a ticket uses about 6 (plan, build, two reviews and a fix round). Cloud sessions can't resolve merge conflicts yet, so a conflicted pull request stops for a person. Every role uses the routine's model, and only Claude Code runs there. A session that sends nothing back within the time limits fails the run, and the log gives its session URL so a person can look.
+## Several repositories
+
+One `ash serve` can run cloud sessions for several repositories. Each needs its own routine, because a routine is tied to its repository and environment, and a routine's token works only for that routine. So do the steps above for each repository, and give each token a variable of its own. Name that variable in the repository's `.ash/config.yml`:
+
+```yaml
+sandbox: claude-cloud
+cloud:
+  routine: trig_01…
+  token_env: ASH_ROUTINE_TOKEN_API
+```
+
+Or let `ash init --sandbox claude-cloud --routine trig_01… --routine-token-env ASH_ROUTINE_TOKEN_API` write it. Then export every token where Ash runs, such as in `~/.ash/secrets.env`, and watch the repositories together:
+
+```sh
+export ASH_ROUTINE_TOKEN_API='…'
+export ASH_ROUTINE_TOKEN_WEB='…'
+```
+
+```sh
+ash serve --repo owner/api owner/web
+```
+
+- The config holds the variable's name, never the token. The name must be `ASH_ROUTINE_TOKEN` or start with `ASH_ROUTINE_TOKEN_`, in capitals, digits and underscores, so that a repository's config can't have Ash send one of your other secrets.
+- Without `token_env`, Ash uses `ASH_ROUTINE_TOKEN`. With it, Ash uses only the variable it names: if that is empty, the run stops before it pushes or starts anything, and says which variable is missing.
+- Set `cloud.routine` in each repository too. `ASH_ROUTINE_ID` is one id for every repository without its own.
+- `ash doctor`, run in each repository's checkout, says which variable that repository needs and whether it is set.
+
+## Limits
+
+Routines are a research preview, and the fire API is experimental. A routine takes 30 fires an hour, and a ticket uses about 6 (plan, build, two reviews and a fix round). Cloud sessions can't resolve merge conflicts yet, so a conflicted pull request stops for a person. Every role uses the routine's model, and only Claude Code runs there. A session that sends nothing back within the time limits fails the run, and the log gives its session URL so a person can look.

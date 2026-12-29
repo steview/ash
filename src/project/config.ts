@@ -2,6 +2,7 @@ import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { parse } from "yaml";
 import { z } from "zod";
+import { ROUTINE_TOKEN_NAME, ROUTINE_TOKEN_NAME_RULE } from "../cloud/cloud.js";
 import type { Severity } from "../security/scan.js";
 import {
   bodyProblem,
@@ -221,13 +222,17 @@ export const ConfigSchema = z
      * sessions fired through a routine (`claude-cloud`, with `cloud.routine`).
      */
     sandbox: z.enum(["docker", "podman", "claude-cloud"]).default("docker"),
-    /** For `sandbox: claude-cloud`: the routine's API trigger id. Its token is ASH_ROUTINE_TOKEN. */
+    /**
+     * For `sandbox: claude-cloud`: the routine's API trigger id, and the environment variable that
+     * holds its token, if not ASH_ROUTINE_TOKEN. A token works only for its own routine.
+     */
     cloud: z
       .object({
         routine: z
           .string()
           .regex(/^trig_[A-Za-z0-9]+$/)
           .optional(),
+        token_env: z.string().regex(ROUTINE_TOKEN_NAME, ROUTINE_TOKEN_NAME_RULE).optional(),
       })
       .strict()
       .default({}),

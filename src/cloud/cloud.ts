@@ -19,7 +19,14 @@ import type { Exec } from "../util/exec.js";
 import { run } from "../util/exec.js";
 import { writeInside } from "../util/files.js";
 
+/** Holds the routine's token, unless the project's config names another variable. */
 export const ROUTINE_TOKEN_ENV = "ASH_ROUTINE_TOKEN";
+/**
+ * The variables a project's config may name for its routine's token. Nothing
+ * else, or a repository could have Ash send another of this machine's secrets.
+ */
+export const ROUTINE_TOKEN_NAME = /^ASH_ROUTINE_TOKEN(_[A-Z0-9_]+)?$/;
+export const ROUTINE_TOKEN_NAME_RULE = `must be ${ROUTINE_TOKEN_ENV}, or start with ${ROUTINE_TOKEN_ENV}_ and have only capitals, digits and underscores`;
 /** The routine's trigger id, when it isn't in the project's config. */
 export const ROUTINE_ID_ENV = "ASH_ROUTINE_ID";
 export const FIRE_URL = "https://api.anthropic.com/v1/claude_code/routines";
@@ -28,6 +35,40 @@ const BETA = "experimental-cc-routine-2026-04-01";
 
 export class CloudError extends Error {
   override name = "CloudError";
+}
+
+/** The routine a project's cloud sessions run on. */
+export interface Routine {
+  /** Its trigger id, if one is set. */
+  id: string | undefined;
+  /** The variable that holds its token. */
+  tokenEnv: string;
+  /** Its token, if that variable is set. Never another variable's: that is another routine's. */
+  token: string | undefined;
+}
+
+export function routineOf(
+  cloud: { routine?: string | undefined; token_env?: string | undefined },
+  env: NodeJS.ProcessEnv,
+): Routine {
+  const tokenEnv = cloud.token_env ?? ROUTINE_TOKEN_ENV;
+  return {
+    id: (cloud.routine ?? env[ROUTINE_ID_ENV]) || undefined,
+    tokenEnv,
+    token: env[tokenEnv] || undefined,
+  };
+}
+
+/** The routine and its token, or an error that says which is missing. */
+export function readyRoutine(...from: Parameters<typeof routineOf>): { id: string; token: string } {
+  const { id, tokenEnv, token } = routineOf(...from);
+  if (!id)
+    throw new CloudError(
+      `sandbox: claude-cloud needs cloud.routine in .ash/config.yml, or ${ROUTINE_ID_ENV}`,
+    );
+  if (!token)
+    throw new CloudError(`sandbox: claude-cloud needs ${tokenEnv}, the routine's API token`);
+  return { id, token };
 }
 
 type Fetch = typeof fetch;
