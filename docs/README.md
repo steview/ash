@@ -10,6 +10,7 @@ The [README](../README.md) says what Ash is for and how to start. These pages ha
 
 **Plan a feature**
 
+- [Planning a feature](planning-a-feature.md): split a brief into tickets across repositories with `ash plan`
 - [The list of repositories](repository-list.md): work out which repositories a product needs with `ash suite`
 
 **Choose how it works**
