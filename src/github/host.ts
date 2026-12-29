@@ -23,6 +23,7 @@ import {
   parentIssue,
   setLabels,
   subIssues,
+  type Issue as GitHubIssue,
 } from "./issues.js";
 
 /** A pull request as lists give it. The repository is null once a fork is deleted. */
@@ -63,6 +64,8 @@ export const HISTORY_QUERY = `query($owner: String!, $name: String!, $number: In
     }
   }
 }`;
+
+export const LINKS_NOTE = "GitHub's own blocked-by links and sub-issues, across repositories too";
 
 export interface GitHubHostOptions {
   /** Ash's own login when it signs in as an App, whose bot isn't a collaborator. */
@@ -185,16 +188,29 @@ export class GitHubHost implements Tracker, Forge {
     return issuesWithLabel(this.gh, this.repo, label, state);
   }
 
-  parentIssue(n: number): Promise<Issue | undefined> {
-    return parentIssue(this.gh, this.repo, n);
+  /** Says which repository a linked issue is in, when it isn't this one. */
+  private place(issue: GitHubIssue): Issue {
+    const where = /\/repos\/([^/]+\/[^/]+)$/.exec(issue.repository_url ?? "")?.[1];
+    return where && where.toLowerCase() !== this.name.toLowerCase()
+      ? { ...issue, tracker: where }
+      : issue;
   }
 
-  subIssues(n: number): Promise<Issue[]> {
-    return subIssues(this.gh, this.repo, n);
+  async parentIssue(n: number): Promise<Issue | undefined> {
+    const parent = await parentIssue(this.gh, this.repo, n);
+    return parent && this.place(parent);
   }
 
-  blockedBy(n: number): Promise<Issue[]> {
-    return blockedBy(this.gh, this.repo, n);
+  async subIssues(n: number): Promise<Issue[]> {
+    return (await subIssues(this.gh, this.repo, n)).map((i) => this.place(i));
+  }
+
+  async blockedBy(n: number): Promise<Issue[]> {
+    return (await blockedBy(this.gh, this.repo, n)).map((i) => this.place(i));
+  }
+
+  linksNote(): Promise<string> {
+    return Promise.resolve(LINKS_NOTE);
   }
 
   async setBody(n: number, body: string): Promise<void> {

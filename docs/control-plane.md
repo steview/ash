@@ -2,7 +2,7 @@
 
 `ash serve` runs the workflow without anyone typing `ash run`. Every 30 seconds it reads each project's tracker and forge and:
 
-- **Claims** each open ticket labelled `ash:go` by [someone who can write](who-ash-listens-to.md) that isn't blocked or an epic, and each ticket whose pull request has merge conflicts. A claim is a row in a local SQLite database (`~/.ash/ash.db`) that allows one active run per ticket, so a ticket can never run twice at once.
+- **Claims** each open ticket labelled `ash:go` by [someone who can write](who-ash-listens-to.md) that isn't blocked, [in any repository](dependency-trees.md#tickets-in-several-repositories), or an epic, and each ticket whose pull request has merge conflicts. A claim is a row in a local SQLite database (`~/.ash/ash.db`) that allows one active run per ticket, so a ticket can never run twice at once.
 - **Starts** claimed tickets oldest first, never more than `--max-runs` at once (default 2). Each run moves the ticket on by one phase, as `ash run` does.
 - **Learns** from each of Ash's pull requests once people merge or close it: see [Learning from reviews](learning-from-reviews.md). It takes one of the `--max-runs` places, and shows in the ledger as `owner/name!71`.
 - **Records** every run in a ledger from real clocks and outcomes. `ash ledger` prints it.

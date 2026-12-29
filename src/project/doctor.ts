@@ -2,6 +2,7 @@ import { access, constants, stat } from "node:fs/promises";
 import { join } from "node:path";
 import { stringify } from "yaml";
 import { repoPath, type GitHub, type RepoRef } from "../github/client.js";
+import { LINKS_NOTE } from "../github/host.js";
 import { LABEL_DEFINITIONS, LABELS } from "../hosts/labels.js";
 import type { Hosts } from "../hosts/types.js";
 import { runtimeFor } from "../docker/docker.js";
@@ -254,8 +255,15 @@ async function checkHosts(hosts: Hosts | Error, add: (f: Finding) => void): Prom
         what: `${what} can't be read: ${message(err)}`,
         fix: "check the name, and that the token or key can see it",
       });
+      return;
     }
   }
+  await tracker.linksNote().then(
+    (note) => {
+      add({ status: "ok", what: `Links between tickets: ${note}` });
+    },
+    () => undefined,
+  );
 }
 
 /** For `sandbox: claude-cloud`: the routine to fire and its token, by name only. */
@@ -359,6 +367,8 @@ async function checkGitHub(
         }
       : { status: "ok", what: `${name}: Ash's labels are there` },
   );
+  // With tickets in Linear, that tracker's own line says how they are linked.
+  if (!input.hosts) add({ status: "ok", what: `Links between tickets: ${LINKS_NOTE}` });
 }
 
 async function checkProject(

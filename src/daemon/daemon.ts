@@ -1,5 +1,6 @@
 import { refreshEpicTree } from "../hosts/epic.js";
 import { LABELS } from "../hosts/labels.js";
+import { blockersOf, epicOf, whyWaiting } from "../hosts/links.js";
 import { isTicketPull, ticketOfPull, type Hosts, type Issue } from "../hosts/types.js";
 import { whyNotReleased } from "../hosts/trust.js";
 import { RULES_BRANCH } from "../learn/rules.js";
@@ -324,10 +325,10 @@ export class Daemon {
   /** Why a released ticket can't start now, or undefined if it can. */
   private async whyNot(repo: Hosts, issue: Issue): Promise<string | undefined> {
     if (has(issue, LABELS.epic)) return "it is an epic; release its sub-issues instead";
-    const blockers = (await repo.tracker.blockedBy(issue.number)).filter((b) => b.state === "open");
-    if (blockers.length) {
-      return `blocked by ${blockers.map((b) => repo.tracker.ticketName(b.number)).join(", ")}`;
-    }
+    const notOurs = repo.tracker.whyNotOurs?.(issue);
+    if (notOurs) return notOurs;
+    const waiting = whyWaiting(await blockersOf(repo.tracker, issue, repo.elsewhere));
+    if (waiting) return waiting;
     return whyNotReleased(await repo.tracker.history(issue.number), true);
   }
 
@@ -485,14 +486,15 @@ export class Daemon {
 
   private async redrawTrees(repo: Hosts): Promise<void> {
     for (const epic of await repo.tracker.issuesWithLabel(LABELS.epic)) {
-      await refreshEpicTree(repo.tracker, epic.number);
+      await refreshEpicTree(repo.tracker, epic.number, repo.elsewhere);
     }
   }
 
   private async redrawTreeOf(repo: Hosts, n: number): Promise<void> {
     try {
-      const epic = await repo.tracker.parentIssue(n);
-      if (epic) await refreshEpicTree(repo.tracker, epic.number);
+      const issue = await repo.tracker.getIssue(n);
+      const epic = await epicOf(repo.tracker, issue, repo.elsewhere);
+      if (epic) await refreshEpicTree(epic.tracker, epic.issue.number, repo.elsewhere);
     } catch (err) {
       this.log(`could not redraw the tree for ${repo.tracker.ticketName(n)}: ${String(err)}`);
     }

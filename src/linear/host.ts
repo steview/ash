@@ -51,6 +51,14 @@ interface LnIssue {
   labels: { nodes: { id: string; name: string }[] };
 }
 
+/** Which of several projects that share a team a tracker is for. */
+export interface Sharing {
+  /** This project's code, such as `acme/shop-api`: also the label its tickets carry. */
+  project: string;
+  /** Every project that shares the team, this one included. */
+  all: readonly string[];
+}
+
 interface LnUser {
   displayName: string;
   active: boolean;
@@ -153,6 +161,7 @@ export class LinearTracker implements Tracker {
     /** The team's key, such as `ASH`. */
     readonly team: string,
     private readonly log: (line: string) => void = () => undefined,
+    private readonly sharing?: Sharing,
   ) {
     this.team = team.toUpperCase();
     this.name = `linear:${this.team}`;
@@ -340,7 +349,7 @@ export class LinearTracker implements Tracker {
         },
       );
       all.push(...data.issues.nodes.map(toIssue));
-      if (!data.issues.pageInfo.hasNextPage) return all;
+      if (!data.issues.pageInfo.hasNextPage) return all.filter((i) => this.ours(i));
       after = data.issues.pageInfo.endCursor;
     }
   }
@@ -351,7 +360,7 @@ export class LinearTracker implements Tracker {
       { id: this.ticketName(n) },
     );
     const parent = data.issue?.parent;
-    return parent && this.inTeam(parent) ? toIssue(parent) : undefined;
+    return parent ? this.place(parent) : undefined;
   }
 
   async subIssues(n: number): Promise<Issue[]> {
@@ -359,10 +368,10 @@ export class LinearTracker implements Tracker {
       `query($id: String!) { issue(id: $id) { children(first: 250) { nodes { ${ISSUE_FIELDS} } } } }`,
       { id: this.ticketName(n) },
     );
-    return (data.issue?.children.nodes ?? []).filter((i) => this.inTeam(i)).map(toIssue);
+    return (data.issue?.children.nodes ?? []).map((i) => this.place(i));
   }
 
-  /** Issues with a "blocks" relation to this one. Ones in other teams count, by their state. */
+  /** Issues with a "blocks" relation to this one, in any team the key can see. */
   async blockedBy(n: number): Promise<Issue[]> {
     const data = await this.ln.query<{
       issue: { inverseRelations: { nodes: { type: string; issue: LnIssue }[] } } | null;
@@ -372,9 +381,29 @@ export class LinearTracker implements Tracker {
     );
     return (data.issue?.inverseRelations.nodes ?? [])
       .filter((r) => r.type === "blocks")
-      .map((r) => r.issue)
-      .filter((i) => this.inTeam(i))
-      .map(toIssue);
+      .map((r) => this.place(r.issue));
+  }
+
+  linksNote(): Promise<string> {
+    return Promise.resolve("Linear's own blocks relations and sub-issues, across teams too");
+  }
+
+  /** The project a ticket's labels name, if they name exactly one. */
+  private projectOf(issue: Issue): string | undefined {
+    const names = new Set(issue.labels.map((l) => l.name.toLowerCase()));
+    const named = this.sharing?.all.filter((p) => names.has(p.toLowerCase())) ?? [];
+    return named.length === 1 ? named[0] : undefined;
+  }
+
+  /** With a shared team, a ticket that names no project is left to the first, which says so. */
+  private ours(issue: Issue): boolean {
+    if (!this.sharing) return true;
+    return (this.projectOf(issue) ?? this.sharing.all[0]) === this.sharing.project;
+  }
+
+  whyNotOurs(issue: Issue): string | undefined {
+    if (!this.sharing || this.projectOf(issue)) return undefined;
+    return `${this.name} holds tickets for several repositories: label it with one of ${this.sharing.all.join(", ")}`;
   }
 
   async setBody(n: number, body: string): Promise<void> {
@@ -382,7 +411,9 @@ export class LinearTracker implements Tracker {
     await this.update(issue.id, { description: body });
   }
 
-  private inTeam(i: LnIssue): boolean {
-    return i.identifier.toUpperCase().startsWith(`${this.team}-`);
+  /** Says which team a linked issue is in, when it isn't this one. */
+  private place(i: LnIssue): Issue {
+    const team = i.identifier.replace(/-\d+$/, "").toUpperCase();
+    return team === this.team ? toIssue(i) : { ...toIssue(i), tracker: `linear:${team}` };
   }
 }

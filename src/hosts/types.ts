@@ -7,6 +7,7 @@
  * GitHub's, so the workflow reads one shape whatever the host.
  */
 
+import type { Elsewhere } from "./links.js";
 import type { TicketHistory } from "./trust.js";
 
 export interface Label {
@@ -21,6 +22,10 @@ export interface Issue {
   state: "open" | "closed";
   html_url: string;
   labels: Label[];
+  /** The name of the tracker it is in, when that isn't the one that was asked. */
+  tracker?: string;
+  /** GitHub's count of what blocks it, which includes tickets the token can't see. */
+  issue_dependencies_summary?: { blocked_by: number; total_blocked_by: number };
   /** Set when the "issue" is really a pull request (GitHub lists both together). */
   pull_request?: unknown;
 }
@@ -109,11 +114,18 @@ export interface Tracker {
   ensureLabels(): Promise<void>;
   /** Tickets (never pull requests) carrying a label. */
   issuesWithLabel(label: string, state?: "open" | "closed"): Promise<Issue[]>;
-  /** The epic a ticket belongs to, if it is a sub-issue. */
+  /**
+   * The tracker's own links, which can lead to its other projects. `links.ts`
+   * adds those written in descriptions, so read them through that.
+   */
   parentIssue(n: number): Promise<Issue | undefined>;
   subIssues(n: number): Promise<Issue[]>;
   /** Tickets that must be done before this one. */
   blockedBy(n: number): Promise<Issue[]>;
+  /** How this tracker links tickets, for `ash doctor`. */
+  linksNote(): Promise<string>;
+  /** Why a ticket can't be told to be this project's, when several projects share the tracker. */
+  whyNotOurs?(issue: Issue): string | undefined;
   setBody(n: number, body: string): Promise<void>;
 }
 
@@ -169,6 +181,8 @@ export interface Forge {
 export interface Hosts {
   tracker: Tracker;
   forge: Forge;
+  /** Reaches tickets in other trackers and repositories. Unset, those can't be read. */
+  elsewhere?: Elsewhere;
 }
 
 /** Ash's usual branches are `ash/<key>` or `ash/<key>-<slug>`, where the key is the ticket's number or `team-number`. */

@@ -94,6 +94,8 @@ interface GlIssue {
   web_url: string;
   labels: string[];
   link_type?: string;
+  /** `full` is `group/name#12`. */
+  references?: { full?: string };
 }
 
 interface GlNote {
@@ -202,8 +204,8 @@ export function toConversation(notes: readonly GlNote[], pageUrl: string): Conve
 
 /**
  * A GitLab project, as both tracker and forge. Merge requests stand in for
- * pull requests. GitLab's free tier has no blocking links or sub-issues, so
- * there an epic's tree is empty and nothing counts as blocked.
+ * pull requests. GitLab's free tier has no blocking links, and Ash doesn't read
+ * its epics or child items, so those links come from descriptions instead.
  */
 export class GitLabHost implements Tracker, Forge {
   readonly kind = "gitlab";
@@ -353,13 +355,32 @@ export class GitLabHost implements Tracker, Forge {
     return Promise.resolve([]);
   }
 
-  /** Issues linked as blocking this one, in the same project. Needs GitLab Premium or above. */
+  /** Issues linked as blocking this one, in any project. Needs GitLab Premium or above. */
   async blockedBy(n: number): Promise<Issue[]> {
-    const issue = await this.gl.get<GlIssue>(this.issuePath(n));
     const links = await this.gl.get<GlIssue[]>(`${this.issuePath(n)}/links`);
     return links
-      .filter((l) => l.link_type === "is_blocked_by" && l.project_id === issue.project_id)
-      .map(toIssue);
+      .filter((l) => l.link_type === "is_blocked_by")
+      .map((l) => {
+        const where = l.references?.full?.replace(/#\d+$/, "");
+        return where && where.toLowerCase() !== this.path.toLowerCase()
+          ? { ...toIssue(l), tracker: `gitlab:${where}` }
+          : toIssue(l);
+      });
+  }
+
+  async linksNote(): Promise<string> {
+    const { namespace } = await this.gl.get<{ namespace: { id: number } }>(this.project);
+    // Only owners see a group's plan, and self-managed instances have none.
+    const plan = await this.gl.get<{ plan?: string }>(`/namespaces/${String(namespace.id)}`).then(
+      (ns) => ns.plan,
+      () => undefined,
+    );
+    const written = "a `Blocked by` list in the ticket's description";
+    if (plan === undefined)
+      return `GitLab's blocking links on Premium and Ultimate, and ${written}`;
+    return /^(free|default)$/i.test(plan)
+      ? `${written}, because GitLab's free tier has no blocking links`
+      : `GitLab's own blocking links, across projects too`;
   }
 
   async setBody(n: number, body: string): Promise<void> {
