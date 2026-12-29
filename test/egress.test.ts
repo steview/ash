@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { isListed, splitHostPort, startProxy } from "../egress/proxy.js";
 import { allowList, proxyEnv, summariseEgress } from "../src/egress/egress.js";
 import { parseConfig } from "../src/project/config.js";
-import { upstreamProxy } from "../src/run/run.js";
+import { upstreamProxy } from "../src/egress/start.js";
 
 type Start = (opts: {
   allow: string[];

@@ -6,7 +6,8 @@ import { EXTRA_CA_FILE, hash, workerContainerfile } from "../src/docker/images.j
 import { names, runId, slug } from "../src/naming.js";
 import { parseConfig } from "../src/project/config.js";
 import { parseServices, workerEnvFromServices } from "../src/project/services.js";
-import { fill, prBody, type RunRecord } from "../src/run/run.js";
+import { prBody, type RunRecord } from "../src/run/run.js";
+import { fill } from "../src/util/fill.js";
 import type { Review } from "../src/run/phase.js";
 
 const ticket = { owner: "Steview", repo: "ash-sandbox", number: 30 };

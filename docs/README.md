@@ -8,6 +8,10 @@ The [README](../README.md) says what Ash is for and how to start. These pages ha
 - [Running a ticket](running-a-ticket.md): each step from plan to pull request, and what happens after it opens
 - [How Ash fits together](how-ash-fits-together.md): the parts, and what each can be swapped for
 
+**Plan a feature**
+
+- [The list of repositories](repository-list.md): work out which repositories a product needs with `ash suite`
+
 **Choose how it works**
 
 - [Configuration](configuration.md): the `.ash/` folder, sharing settings between projects, who commits are from, and notifications
