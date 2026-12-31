@@ -14,7 +14,13 @@ import {
   waitForStep,
   type CheckReport,
 } from "../cloud/cloud.js";
-import { CONTAINER_INPUT, containerFor, containerNote, noStackImage } from "../cloud/container.js";
+import {
+  CONTAINER_INPUT,
+  containerFor,
+  containerNote,
+  containerReady,
+  noStackImage,
+} from "../cloud/container.js";
 import type { AgentProvider } from "../agents/types.js";
 import { describeLimits, type AgentUsage } from "../agents/usage.js";
 import { EXTRA_CA_FILE, hash, workerContainerfile } from "../docker/images.js";
@@ -2111,6 +2117,11 @@ class TicketRun {
       throw new Error(
         `${roleName(label)}: the cloud session sent nothing back in time. See ${session.url}`,
       );
+    }
+    if (result.containerLog !== undefined) {
+      await writeFile(join(this.dirs.logs, `container-${step}.log`), result.containerLog);
+      const ready = containerReady(result.containerLog);
+      if (ready) this.log(`${roleName(label)}: ${ready}`);
     }
     if (result.failed !== undefined) {
       await this.progress.stopWaiting();

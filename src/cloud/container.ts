@@ -205,6 +205,7 @@ fail() { echo "$1"; echo "$1" > "$ash/container-error"; exit 1; }
 trap 'code=$?; if [ "$code" != 0 ] && [ ! -s "$ash/container-error" ]; then echo "Line $LINENO of its set-up failed" > "$ash/container-error"; fi' EXIT
 rm -f "$ash/container-error"
 ${buildScript(setup.source)}
+image_seconds=$SECONDS
 docker rm --force --volumes ${names} >/dev/null 2>&1 || true
 docker network inspect ${NETWORK} >/dev/null 2>&1 || docker network create ${NETWORK}
 ${starts.join("")}\
@@ -218,8 +219,15 @@ ${config.caches
     (path) =>
       `docker exec --user root ${PROJECT} sh -c 'mkdir -p "$1" && chown ${USER}:${USER} "$1"' sh ${q(path)}\n`,
   )
-  .join("")}`;
+  .join(
+    "",
+  )}echo "Ash: the container was ready after \${SECONDS}s, \${image_seconds}s of it for the image"
+`;
 }
+
+/** How long its container took to start, from a session's container.log. */
+export const containerReady = (log: string): string | undefined =>
+  /^Ash: (the container was ready after .*)$/m.exec(log)?.[1];
 
 /** The step's script and its services, from the project's own files at the base commit. */
 export async function containerFor(

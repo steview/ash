@@ -41,7 +41,7 @@ cloud:
   container: true
 ```
 
-**This is new, and hasn't yet built a real ticket.** Each session then builds the Containerfile on Claude's machine and starts the services in `services.yml` beside it. The check, mutation testing and every project command the agent runs go through that container. The agent itself stays outside, and edits the same files. If the image doesn't build or a service doesn't start, the run stops and says why: it never carries on with Claude's own tools instead.
+Each session then builds the Containerfile on Claude's machine and starts the services in `services.yml` beside it. The check, mutation testing and every project command the agent runs go through that container. The agent itself stays outside, and edits the same files. If the image doesn't build or a service doesn't start, the run stops and says why: it never carries on with Claude's own tools instead. Each session's own log of this is in the run's `logs` folder, and Ash says how long the container took to start.
 
 |                                      | In a container Ash creates    | In a cloud session                           | In a cloud session with `container: true` |
 | ------------------------------------ | ----------------------------- | -------------------------------------------- | ----------------------------------------- |
@@ -54,7 +54,7 @@ cloud:
 ### Using the container
 
 - **Allow the hosts the build needs** in the cloud environment's network access: the image's registry, and wherever its packages come from. Claude's list of common hosts has Docker Hub and Ubuntu's packages but not Debian's, so an image based on Debian that installs packages with `apt-get` needs `deb.debian.org`. Ash itself installs git that way if the image has none.
-- **Build the image ahead of time.** `ash cloud-setup-script` prints a setup script for the cloud environment, in place of one that installs tools. Claude keeps what it builds for about two days, so sessions start without building. Print and paste it again when the Containerfile or `services.yml` changes: until you do, each session builds the new image itself. Claude doesn't keep the result of a setup that takes longer than about five minutes.
+- **Build the image ahead of time.** `ash cloud-setup-script` prints a setup script for the cloud environment, in place of one that installs tools. Claude keeps what it builds for about two days, so sessions start without building. Without it, starting took about two minutes in every session of our first ticket, half of that run's time. Print and paste it again when the Containerfile or `services.yml` changes: until you do, each session builds the new image itself. Claude doesn't keep the result of a setup that takes longer than about five minutes.
 - **Images can still differ slightly** if the Containerfile names a moving tag or installs the newest version of something. Pin the versions, and the base image by its digest, if that matters to you.
 - **`ash cloud-setup` tests the container too.** Its test session builds it and runs the check inside.
 - **`.ash/cloud-start` doesn't run**, because the services come from `services.yml`.

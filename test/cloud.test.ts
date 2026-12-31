@@ -226,6 +226,9 @@ describe("one ash serve with several cloud repositories", () => {
           const name = results.replace("refs/heads/", "");
           await run(exec, "git", ["clone", "--quiet", "--branch", name, only, session]);
           await writeFile(join(session, step ?? "", "failed.txt"), failed);
+          // It started once, and then the session lost it.
+          const log = "Ash: the container was ready after 90s, 80s of it for the image\n";
+          await writeFile(join(session, step ?? "", "container.log"), log);
           await writeFile(join(session, step ?? "", "done.json"), '{"head":""}');
           const git = ["-C", session, "-c", "user.name=s", "-c", "user.email=s@s"];
           await run(exec, "git", [...git, "add", "--all"]);
@@ -320,6 +323,7 @@ describe("one ash serve with several cloud repositories", () => {
     expect(r.fired).toHaveLength(1);
     expect(r.errors[0]).toContain("the project's container didn't start in the cloud session");
     expect(r.errors[0]).toContain("deb.debian.org");
+    expect(r.heard).toContain("the container was ready after 90s");
     // Its branches are cleared up: nothing waits for that session any more.
     const refs = await run(exec, "git", ["-C", r.projects[0]?.origin ?? "", "for-each-ref"]);
     expect(refs).not.toContain("claude/ash-results");

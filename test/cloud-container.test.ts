@@ -6,6 +6,7 @@ import { ResultsBranch, startCommand, waitForStep } from "../src/cloud/cloud.js"
 import {
   baseImages,
   buildableInCloud,
+  containerReady,
   containerScript,
   setupScript,
   usesContext,
@@ -135,6 +136,9 @@ describe("a cloud session with the project's container", () => {
     expect((await s.bash("bash $ASH_DIR/finish.sh")).code).toBe(0);
     const result = await waitForStep(s.results, "1-build", { timeoutMs: 0 });
     expect(result?.failed).toBeUndefined();
+    expect(containerReady(result?.containerLog ?? "")).toMatch(
+      /^the container was ready after \d+s, \d+s of it for the image$/,
+    );
     expect(result?.checks).toMatchObject([{ label: "check", code: 0 }]);
     expect(result?.checks[0]?.output).toMatch(/^in container: yes, role check, base [0-9a-f]{40}/);
   });
@@ -164,6 +168,7 @@ describe("a cloud session with the project's container", () => {
     const result = await waitForStep(s.results, "1-build", { timeoutMs: 0 });
     expect(result?.failed).toMatch(/couldn't be fetched|didn't build/);
     expect(result?.failed).toContain("error: no such package");
+    expect(containerReady(result?.containerLog ?? "")).toBeUndefined();
     expect(result?.checks).toEqual([]);
     // The routine's prompt has the session run the last command all the same.
     expect((await s.bash("bash $ASH_DIR/finish.sh")).stdout).toContain("already sent back");

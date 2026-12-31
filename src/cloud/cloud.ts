@@ -326,6 +326,7 @@ mkdir -p "$tree/$step/out" "$tree/$step/checks"
 cp -R "$ash/out/." "$tree/$step/out/" 2>/dev/null || true
 cp -R "$ash/checks/." "$tree/$step/checks/" 2>/dev/null || true
 if [ -f "$ash/failed" ]; then cp "$ash/failed" "$tree/$step/failed.txt"; fi
+if [ -f "$ash/container.log" ]; then tail -c 200000 "$ash/container.log" > "$tree/$step/container.log"; fi
 printf '{"head":"%s"}\\n' "$head" > "$tree/$step/done.json"
 git -C "$tree" add --all
 git -C "$tree" commit --quiet --message "Ash step $step"
@@ -350,6 +351,8 @@ export interface StepResult {
   checks: CheckReport[];
   /** Why the project's container didn't start, so that nothing else ran. */
   failed?: string;
+  /** What starting the project's container wrote, if the session used it. */
+  containerLog?: string;
 }
 
 /**
@@ -420,10 +423,19 @@ export class ResultsBranch {
       if (file.startsWith(`${step}/out/`)) out.set(file.slice(`${step}/out/`.length), text);
       if (file.startsWith(`${step}/checks/`)) checks.push(JSON.parse(text) as CheckReport);
     }
-    const failed = files.includes(`${step}/failed.txt`)
-      ? await this.git("show", `${ref}:${step}/failed.txt`)
-      : undefined;
-    return { head, out, checks, ...(failed === undefined ? {} : { failed }) };
+    const read = async (name: string): Promise<string | undefined> =>
+      files.includes(`${step}/${name}`)
+        ? await this.git("show", `${ref}:${step}/${name}`)
+        : undefined;
+    const failed = await read("failed.txt");
+    const containerLog = await read("container.log");
+    return {
+      head,
+      out,
+      checks,
+      ...(failed === undefined ? {} : { failed }),
+      ...(containerLog === undefined ? {} : { containerLog }),
+    };
   }
 
   /** Deletes the branch on the forge. */
