@@ -17,13 +17,26 @@ To set it up once:
 
 1. Connect GitHub to Claude and install the Claude GitHub App on the repository.
 2. Create a cloud environment for the project. Set the network to Limited with your registries, and add a setup script that installs the stack and any services the check needs, such as Postgres.
-3. Create a routine on that environment and repository. Its prompt is the text `ash cloud-prompt` prints. Its model is the one every role uses.
-4. Add an API trigger to the routine and generate its token. Put the trigger id in `.ash/config.yml` as `cloud: { routine: trig_… }` (or export it as `ASH_ROUTINE_ID`), and export the token as `ASH_ROUTINE_TOKEN`.
-5. Add a repository ruleset that protects `main` and lets sessions push only `claude/*` branches.
+3. Add a repository ruleset that protects `main` and lets sessions push only `claude/*` branches.
+4. In the project's checkout, once it has a `.ash` folder, run `ash cloud-setup`.
+
+`ash cloud-setup` does what it can of the rest and guides you through what it can't. Each project needs a routine with an API trigger, and Claude only gives out a routine's token on [its web page](https://claude.ai/code/routines). So Ash copies the prompt to your clipboard, tells you what to choose there, and asks for the token and the Fire URL it shows you. Then it:
+
+- saves the token in `~/.ash/secrets.env`, readable only by you. The token never shows in the terminal or your shell's history
+- writes `sandbox: claude-cloud`, the routine's id and the token's variable to `.ash/config.yml`, for you to commit
+- offers to test it with one Claude session, which runs the project's check on the base branch and sends the result back. That shows that the token, repository, prompt and environment are right, and it deletes the branches it used
+
+Run it again to test again, to carry on after stopping, or to replace a routine or token.
 
 ## Several repositories
 
-One `ash serve` can run cloud sessions for several repositories. Each needs its own routine, because a routine is tied to its repository and environment, and a routine's token works only for that routine. So do the steps above for each repository, and give each token a variable of its own. Name that variable in the repository's `.ash/config.yml`:
+One `ash serve` can run cloud sessions for several repositories. Each needs its own routine, because a routine is tied to its repositories and environment, and its token works only for that routine. Name all the checkouts at once:
+
+```sh
+ash cloud-setup ~/Code/api ~/Code/web
+```
+
+Each token gets a variable named after its repository, and the repository's `.ash/config.yml` says which:
 
 ```yaml
 sandbox: claude-cloud
@@ -32,11 +45,10 @@ cloud:
   token_env: ASH_ROUTINE_TOKEN_API
 ```
 
-Or let `ash init --sandbox claude-cloud --routine trig_01… --routine-token-env ASH_ROUTINE_TOKEN_API` write it. Then export every token where Ash runs, such as in `~/.ash/secrets.env`, and watch the repositories together:
+Load the tokens where Ash runs, and watch the repositories together:
 
 ```sh
-export ASH_ROUTINE_TOKEN_API='…'
-export ASH_ROUTINE_TOKEN_WEB='…'
+. ~/.ash/secrets.env
 ```
 
 ```sh
@@ -46,6 +58,7 @@ ash serve --repo owner/api owner/web
 - The config holds the variable's name, never the token. The name must be `ASH_ROUTINE_TOKEN` or start with `ASH_ROUTINE_TOKEN_`, in capitals, digits and underscores, so that a repository's config can't have Ash send one of your other secrets.
 - Without `token_env`, Ash uses `ASH_ROUTINE_TOKEN`. With it, Ash uses only the variable it names: if that is empty, the run stops before it pushes or starts anything, and says which variable is missing.
 - Set `cloud.routine` in each repository too. `ASH_ROUTINE_ID` is one id for every repository without its own.
+- To set it up without `ash cloud-setup`, `ash cloud-prompt` prints the routine's prompt, and `ash init --sandbox claude-cloud --routine trig_01… --routine-token-env ASH_ROUTINE_TOKEN_API` writes the config.
 - `ash doctor`, run in each repository's checkout, says which variable that repository needs and whether it is set.
 
 ## Limits

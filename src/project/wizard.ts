@@ -505,7 +505,7 @@ export async function planSetup(
     const routine =
       flags.routine ??
       (await text("What is the routine's API trigger id?", {
-        placeholder: "trig_…, or leave it empty until you've made the routine",
+        placeholder: "trig_…, or leave it empty and run ash cloud-setup afterwards",
         ...(old.cloud.routine ? { initial: old.cloud.routine } : {}),
         validate: (v) => (!v || /^trig_[A-Za-z0-9]+$/.test(v) ? undefined : "It starts with trig_"),
       }));

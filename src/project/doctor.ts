@@ -299,7 +299,7 @@ function checkCloud(config: Config, env: NodeJS.ProcessEnv, add: (f: Finding) =>
       : {
           status: "fail",
           what: "sandbox is claude-cloud, but no routine is set",
-          fix: `add \`cloud: { routine: trig_… }\` to .ash/config.yml, or set ${ROUTINE_ID_ENV}, from the routine's API trigger`,
+          fix: `run \`ash cloud-setup\` in the project's checkout, or set ${ROUTINE_ID_ENV} from the routine's API trigger`,
         },
   );
   add(
@@ -308,7 +308,7 @@ function checkCloud(config: Config, env: NodeJS.ProcessEnv, add: (f: Finding) =>
       : {
           status: "fail",
           what: `${tokenEnv} isn't set`,
-          fix: `generate the routine's API token in claude.ai/code/routines and export it as ${tokenEnv} in this terminal`,
+          fix: `run \`ash cloud-setup\` in the project's checkout to make and save one, or export it as ${tokenEnv} in this terminal`,
         },
   );
 }
