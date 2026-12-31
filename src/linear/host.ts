@@ -50,6 +50,7 @@ interface LnIssue {
   url: string;
   state: { type: string };
   labels: { nodes: { id: string; name: string }[] };
+  assignee?: { displayName: string } | null;
 }
 
 /** Which of several projects that share a team a tracker is for. */
@@ -90,7 +91,7 @@ interface LnComment extends LnBy {
   url: string;
 }
 
-const ISSUE_FIELDS = `id identifier number title description url state { type } labels { nodes { id name } }`;
+const ISSUE_FIELDS = `id identifier number title description url state { type } labels { nodes { id name } } assignee { displayName }`;
 const USER_FIELDS = `{ displayName active app }`;
 const COMMENT_FIELDS = `id body createdAt url user ${USER_FIELDS} botActor { name }`;
 export const HISTORY_QUERY = `query($id: String!, $after: String) { issue(id: $id) { createdAt creator ${USER_FIELDS} botActor { name } history(first: 100, after: $after) { nodes { createdAt updatedAt actor ${USER_FIELDS} botActor { name } addedLabels { name } updatedDescription toTitle } pageInfo { hasNextPage endCursor } } } }`;
@@ -125,6 +126,9 @@ const toIssue = (i: LnIssue): Issue => ({
   state: DONE.includes(i.state.type) ? "closed" : "open",
   html_url: i.url,
   labels: i.labels.nodes.map((l) => ({ name: l.name })),
+  state_reason:
+    i.state.type === "canceled" ? "not_planned" : i.state.type === "duplicate" ? "duplicate" : null,
+  assignees: i.assignee ? [{ login: i.assignee.displayName }] : [],
 });
 
 const toComment = (c: LnComment): Comment => ({
@@ -345,6 +349,27 @@ export class LinearTracker implements Tracker {
 
   openIssues(): Promise<Issue[]> {
     return this.find({ state: { type: { nin: DONE } } });
+  }
+
+  async allIssues(since?: Date): Promise<Issue[]> {
+    const issues = await this.find(since ? { updatedAt: { gt: since.toISOString() } } : {});
+    return issues.filter((i) => this.isOurs(i));
+  }
+
+  async assign(n: number, who: string): Promise<string> {
+    type Person = { id: string; displayName: string };
+    const user =
+      who === "me"
+        ? (await this.ln.query<{ viewer: Person }>("query { viewer { id displayName } }")).viewer
+        : (
+            await this.ln.query<{ users: { nodes: Person[] } }>(
+              `query($who: String!) { users(first: 1, filter: { or: [{ displayName: { eqIgnoreCase: $who } }, { email: { eqIgnoreCase: $who } }] }) { nodes { id displayName } } }`,
+              { who },
+            )
+          ).users.nodes[0];
+    if (!user) throw new LinearError(`Linear has nobody with the display name or email ${who}`);
+    await this.update((await this.raw(n)).id, { assigneeId: user.id });
+    return user.displayName;
   }
 
   private async find(filter: Record<string, unknown>): Promise<Issue[]> {

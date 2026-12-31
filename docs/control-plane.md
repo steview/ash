@@ -8,6 +8,7 @@
 - **Records** every run in a ledger from real clocks and outcomes. `ash ledger` prints it.
 - **Tidies** labels that no longer match what is happening: a "working" label with no run, "PR open" when the pull request was closed, and Ash's labels on closed tickets. A ticket whose run failed loses `ash:go`, so it isn't retried in a loop.
 - **Redraws** an epic's dependency tree when one of its tickets finishes, and every few minutes. A ticket waiting on a blocker starts by itself once the blocker closes, if it has `ash:go`.
+- **Updates** the [project board](project-boards.md), if a project's config names one.
 
 ## Usage guard
 

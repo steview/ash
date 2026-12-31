@@ -8,7 +8,7 @@ import { connect, connectOne } from "./hosts/connect.js";
 import type { Hosts } from "./hosts/types.js";
 import { loadEpicTree, refreshEpicTree } from "./hosts/epic.js";
 import { parseProject, parseTicket, projectName, splitPath } from "./hosts/resolve.js";
-import { parseConfig } from "./project/config.js";
+import { parseConfig, resolveConfig, type BoardSettings } from "./project/config.js";
 import { diagnose } from "./project/diagnose.js";
 import { renderDoctor } from "./project/doctor.js";
 import { applyPlan } from "./planning/apply.js";
@@ -28,12 +28,14 @@ import { loadScenario, scenarioTree } from "./sandbox/scenario.js";
 import { learnFromPull, runTicket } from "./run/run.js";
 import type { Tree } from "./tree/graph.js";
 import { exec, type Exec } from "./util/exec.js";
-import { Daemon, parseTicketKey } from "./daemon/daemon.js";
+import { BoardSync } from "./board/sync.js";
+import { Daemon, parseTicketKey, type DaemonStatus } from "./daemon/daemon.js";
 import { names } from "./naming.js";
 import { parseStatusPort, startStatusPage, type StatusPage } from "./daemon/status-page.js";
 import { Store } from "./daemon/store.js";
 import { renderLedger, renderLimits } from "./daemon/ledger.js";
 import { parsePauseAt } from "./daemon/guard.js";
+import { readFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { renderMermaid, renderText } from "./tree/render.js";
@@ -260,12 +262,82 @@ async function removeRunContainers(
   }
 }
 
+/** A project's board settings, from the config on its default branch. */
+async function boardSettings(project: Hosts): Promise<BoardSettings | undefined> {
+  const text = await project.forge.readFile(".ash/config.yml");
+  return text === undefined ? undefined : (await resolveConfig(text)).config.board;
+}
+
+program
+  .command("board")
+  .description(
+    "Bring project boards up to date with their tickets, once. `ash serve` does this by itself, for projects whose config names a board",
+  )
+  .argument("<project...>", "the projects, such as owner/name")
+  .option("--check", "show what would change, and change nothing")
+  .option(
+    "--config <path>",
+    "read the settings from this file instead of the projects' own, such as to try them before you commit them",
+  )
+  .addHelpText(
+    "after",
+    examples(
+      ["ash board owner/name --check", "Show what Ash would change on the project's board"],
+      [
+        "ash board owner/name --check --config .ash/config.yml",
+        "Try settings you haven't committed yet",
+      ],
+      ["ash board acme/shop-api acme/shop-web", "Update the boards of two projects"],
+    ),
+  )
+  .action(async (projects: string[], opts: { check?: boolean; config?: string }) => {
+    const auth = await connect(projects.map(parseProject), exec, process.env, say);
+    const { config } = opts;
+    const own = config
+      ? (await resolveConfig(await readFile(config, "utf8"))).config.board
+      : undefined;
+    const named = new Set<Hosts>();
+    const sync = new BoardSync({
+      projects: auth.projects,
+      settings: async (project) => {
+        const settings = config ? own : await boardSettings(project);
+        if (settings) named.add(project);
+        return settings;
+      },
+      open: auth.board,
+      check: opts.check ?? false,
+      log: say,
+    });
+    await sync.sync();
+    const problems = sync.problems();
+    for (const project of auth.projects) {
+      if (named.has(project) || problems.some((p) => p.startsWith(`${project.forge.path}: `)))
+        continue;
+      say(
+        `${project.forge.path}: no board. Set board.url in ${config ?? ".ash/config.yml on its default branch"}`,
+      );
+      process.exitCode = 1;
+    }
+    if (problems.length) process.exitCode = 1;
+    else if (named.size && !sync.changed) say("Up to date: nothing to change.");
+    else if (sync.changed && opts.check)
+      say(`${String(sync.changed)} to change. Run it again without --check to do it.`);
+  });
+
 const storePath = (): string => join(process.env.ASH_HOME ?? join(homedir(), ".ash"), "ash.db");
+
+/** How often `ash serve` looks for tickets to update on project boards. */
+const BOARD_INTERVAL_MS = 30_000;
+
+const withProblems = (status: DaemonStatus, more: readonly string[]): DaemonStatus => ({
+  ...status,
+  problems: [...status.problems, ...more],
+});
 
 program
   .command("serve")
   .description(
-    "Run the control plane: poll the trackers, start tickets labelled ash:go up to the cap, and keep labels tidy",
+    "Run the control plane: poll the trackers, start tickets labelled ash:go up to the cap, and keep labels and project boards up to date",
   )
   .requiredOption(
     "--repo <project...>",
@@ -372,6 +444,12 @@ program
         await removeRunContainers(exec, ticket, auth.projects);
       }
       const state = { stopping: false, wake: false };
+      const boards = new BoardSync({
+        projects: auth.projects,
+        settings: boardSettings,
+        open: auth.board,
+        log,
+      });
       if (opts.webhookPort) {
         const secret = process.env.ASH_WEBHOOK_SECRET;
         if (!secret)
@@ -411,7 +489,7 @@ program
               now,
               projects: specs.map(projectName),
               maxRuns,
-              daemon: daemon.status(),
+              daemon: withProblems(daemon.status(), boards.problems()),
               active,
               finished: store.finished(20),
               limits: store.limits(now),
@@ -431,6 +509,7 @@ program
           process.exit(130);
         }
         state.stopping = true;
+        boards.stop();
         firstStopAt = Date.now();
         daemon.drain();
         log(
@@ -440,6 +519,14 @@ program
         );
       });
       const woken = (): boolean => state.wake;
+      // On its own, so that a board with a lot to change never holds up tickets.
+      const keepingBoards = (async () => {
+        while (!stopped()) {
+          await boards.sync();
+          const until = Date.now() + BOARD_INTERVAL_MS;
+          while (!stopped() && Date.now() < until) await new Promise((r) => setTimeout(r, 250));
+        }
+      })();
       while (!stopped()) {
         state.wake = false;
         await daemon.poll();
@@ -448,7 +535,7 @@ program
           await new Promise((r) => setTimeout(r, 250));
         }
       }
-      await daemon.idle();
+      await Promise.all([daemon.idle(), keepingBoards]);
       page?.close();
       store.close();
     },
