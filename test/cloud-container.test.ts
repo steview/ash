@@ -61,6 +61,8 @@ case "$1" in
   inspect) [ -e "$FAKE/running" ] && echo true ;;
   run) case "$*" in *"--name ash-project"*) touch "$FAKE/running" ;; esac ;;
   exec)
+    # What Ash sets up as the container's root has no place on this machine.
+    case "$*" in *"--user root"*) exit 0 ;; esac
     shift
     while [ "$1" != ash-project ]; do
       case "$1" in ash-service-*) exit 0 ;; --env) export "$2"; shift ;; esac
@@ -138,7 +140,9 @@ async function session(prepare: (fake: string) => Promise<void> = () => Promise.
     GIT_CONFIG_GLOBAL: join(root, "gitconfig"),
   };
   const bash = (script: string) => exec("bash", ["-c", script], { cwd: clone, env });
-  const started = await bash(startCommand(results.branch, "1-build"));
+  // A file of its own, because test files run at once and share /tmp.
+  const command = startCommand(results.branch, "1-build");
+  const started = await bash(command.replaceAll("/tmp/", `${root}/`));
   return {
     started,
     fake,
@@ -170,6 +174,7 @@ describe("a cloud session with the project's container", () => {
 
   it("runs the agent's commands inside, in the folder it is in, with their exit code", async () => {
     const s = await session();
+    expect(s.started.stdout).toContain("Now follow");
     const r = await s.bash(
       `mkdir sub && cd sub && $ASH_DIR/run sh -c 'echo "$1"; exit 7' sh "a  b"`,
     );

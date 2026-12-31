@@ -196,18 +196,22 @@ describe("one ash serve with several cloud repositories", () => {
     for (const [i, cloud] of clouds.entries())
       projects.push(await project(root, `repo${String(i)}`, cloud, files));
     const fired: string[] = [];
-    /** What the first session would get: each of the step's inputs, by name. */
+    /** With one project, what its session would get: each of the step's inputs, by name. */
     const inputs = new Map<string, string>();
     vi.stubGlobal("fetch", async (url: string, init: { headers: Record<string, string> }) => {
-      const git = ["-C", projects[0]?.origin ?? ""];
-      const refs = await run(exec, "git", [...git, "for-each-ref", "--format=%(refname)"]);
-      const results = refs.split("\n").find((r) => r.includes("ash-results")) ?? "";
-      const listed = await run(exec, "git", [...git, "ls-tree", "-r", "--name-only", results]);
-      for (const file of listed.split("\n").filter((f) => f.includes("/in/")))
-        inputs.set(
-          file.split("/in/")[1] ?? "",
-          await run(exec, "git", [...git, "show", `${results}:${file}`]),
-        );
+      // With several, one run may be deleting its branches while another's session fires.
+      const only = projects.length === 1 ? projects[0]?.origin : undefined;
+      if (only) {
+        const git = ["-C", only];
+        const refs = await run(exec, "git", [...git, "for-each-ref", "--format=%(refname)"]);
+        const results = refs.split("\n").find((r) => r.includes("ash-results")) ?? "";
+        const listed = await run(exec, "git", [...git, "ls-tree", "-r", "--name-only", results]);
+        for (const file of listed.split("\n").filter((f) => f.includes("/in/")))
+          inputs.set(
+            file.split("/in/")[1] ?? "",
+            await run(exec, "git", [...git, "show", `${results}:${file}`]),
+          );
+      }
       fired.push(`${/trig_\w+/.exec(url)?.[0] ?? url} ${init.headers.authorization ?? ""}`);
       return reply(403, { error: { message: "not today" } });
     });
