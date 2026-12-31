@@ -49,6 +49,20 @@ Coding agents may also credit themselves in commit messages, with a co-author li
 
 GitHub is the record, but Ash can also nudge people when a run ends. List targets under `notify` in `.ash/config.yml`: `type` is `slack` (an incoming webhook) or `webhook` (any URL that takes JSON). `url_env` names the environment variable that holds the URL, because webhook URLs are secrets, and `on` can limit which outcomes are sent, such as `[stopped, draft-pr-opened]`. A failed notification is logged and never fails the run.
 
+## Who tickets are assigned to
+
+Ash leaves assignees alone unless you set `assign` in `.ash/config.yml`:
+
+```yaml
+assign: me
+```
+
+Ash then assigns each ticket when it starts work on it, if nobody has it yet. It never replaces someone. `me` is whoever Ash signs in as, so when several people run Ash on a project, each ticket shows whose Ash is on it. To always use one person, give their name in the tracker instead: a GitHub or GitLab username, or a Linear display name or email. With a [GitHub App](control-plane.md#webhooks-and-a-github-app), Ash can't tell who is running it, so give a name. If someone can't be assigned, Ash logs why and carries on with the ticket.
+
+## Project board
+
+`board` names a board for `ash serve` to keep up to date: see [Project boards](project-boards.md).
+
 ## Cloud sessions
 
 With `sandbox: claude-cloud`, `cloud` says which routine runs the project's [cloud sessions](cloud-sessions.md):

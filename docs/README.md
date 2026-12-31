@@ -32,6 +32,7 @@ The [README](../README.md) says what Ash is for and how to start. These pages ha
 **Run it all the time**
 
 - [The control plane](control-plane.md): `ash serve`, the usage guard, the status page and webhooks
+- [Project boards](project-boards.md): keep a GitHub Project up to date with your tickets
 - [Dependency trees](dependency-trees.md): epics, and which tickets can run at once
 
 **Work on Ash**

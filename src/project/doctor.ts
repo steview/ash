@@ -10,7 +10,14 @@ import { ENDPOINT_KEY_ENV, mayKeepCode, openCodeModelProblem } from "../agents/o
 import { ROUTINE_ID_ENV, routineOf } from "../cloud/cloud.js";
 import type { Exec } from "../util/exec.js";
 import { branchFor, pullTitle } from "./conventions.js";
-import { agentSettings, loadConfig, ROLES, type Config, type Endpoint } from "./config.js";
+import {
+  agentSettings,
+  loadConfig,
+  ROLES,
+  type BoardSettings,
+  type Config,
+  type Endpoint,
+} from "./config.js";
 import { chosenIdentity, commitIdentity, creditsAgent } from "./identity.js";
 import { loadServices } from "./services.js";
 import { isShared, locate, SharedFileError } from "./shared.js";
@@ -41,6 +48,8 @@ export interface DoctorInput {
    * it couldn't be. GitHub projects are checked through `gh` and `repo`.
    */
   hosts?: Hosts | Error;
+  /** Reads the board the config names. Left out when there is no sign-in to try. */
+  board?: (settings: BoardSettings) => Promise<string>;
 }
 
 export interface DoctorReport {
@@ -81,6 +90,21 @@ export async function doctor(input: DoctorInput): Promise<DoctorReport> {
 
   let config: Config | undefined;
   if (input.dir) config = await checkProject(input.dir, input.env, add);
+
+  if (config?.board && input.board) {
+    await input.board(config.board).then(
+      (what) => {
+        add({ status: "ok", what });
+      },
+      (err: unknown) => {
+        add({
+          status: "fail",
+          what: `Project board: ${(err instanceof Error ? err.message : String(err)).replace(/\s+/g, " ")}`,
+          fix: "see https://github.com/steview/ash/blob/main/docs/project-boards.md",
+        });
+      },
+    );
+  }
 
   const cloud = config?.sandbox === "claude-cloud";
   if (git.code === 0) await checkIdentity(config, input, add);

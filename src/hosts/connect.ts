@@ -12,6 +12,9 @@ import { GitHubRepoMaker } from "../github/repos.js";
 import { GitLab, GitLabHost } from "../gitlab/host.js";
 import { GitLabRepoMaker } from "../gitlab/repos.js";
 import { Linear, LinearTracker, type Sharing } from "../linear/host.js";
+import { BOARD_ADDRESS_RULE, boardAddress } from "../board/address.js";
+import { BoardError, type Board } from "../board/board.js";
+import { accessNeeded, GitHubBoard } from "../board/github.js";
 import type { Exec } from "../util/exec.js";
 import { basicAuth, withGitHeader } from "../util/git-auth.js";
 import { sameTracker, type Elsewhere } from "./links.js";
@@ -23,6 +26,8 @@ export interface Connected {
   projects: Hosts[];
   /** For each project, whether its repository exists, and creating it. For planning. */
   repos: RepoMaker[];
+  /** Signs in to a project board by its address. */
+  board: (url: string) => Promise<Board>;
   /** Runs git with each forge's token where Ash holds one. */
   exec: Exec;
   /** Set when Ash signs in to GitHub as an App. */
@@ -36,6 +41,7 @@ export interface Connected {
  *   else GITHUB_TOKEN, GH_TOKEN or the GitHub CLI's login.
  * - GitLab: GITLAB_TOKEN, on gitlab.com or the instance at GITLAB_URL.
  * - Linear: LINEAR_API_KEY.
+ * - A project board: ASH_BOARD_TOKEN, else the sign-in for the tool it is in.
  */
 export async function connect(
   specs: readonly ProjectSpec[],
@@ -144,7 +150,18 @@ export async function connect(
     repos.push(repo);
     return { tracker, forge, elsewhere };
   });
-  return { projects, repos, exec, ...(app ? { app } : {}) };
+  const board = async (url: string): Promise<Board> => {
+    const at = boardAddress(url);
+    if (!at) throw new BoardError(`${url} ${BOARD_ADDRESS_RULE}`);
+    if (env.ASH_BOARD_TOKEN) return new GitHubBoard(new GitHub(env.ASH_BOARD_TOKEN), at);
+    if (app && at.owner === "user") {
+      throw new BoardError(
+        `Ash signs in as a GitHub App, which can't reach ${at.login}'s own boards. ${accessNeeded("user")}`,
+      );
+    }
+    return new GitHubBoard(gh ?? (await personal()), at);
+  };
+  return { projects, repos, board, exec, ...(app ? { app } : {}) };
 }
 
 /** Signs in for one project. */
@@ -153,10 +170,10 @@ export async function connectOne(
   baseExec: Exec,
   env: NodeJS.ProcessEnv = process.env,
   log?: (line: string) => void,
-): Promise<{ hosts: Hosts; repo: RepoMaker; exec: Exec }> {
+): Promise<{ hosts: Hosts; repo: RepoMaker; exec: Exec; board: Connected["board"] }> {
   const c = await connect([spec], baseExec, env, log);
   const hosts = c.projects[0];
   const repo = c.repos[0];
   if (!hosts || !repo) throw new Error("no project to connect");
-  return { hosts, repo, exec: c.exec };
+  return { hosts, repo, exec: c.exec, board: c.board };
 }
