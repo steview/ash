@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { access, mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { access, mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { allowList, proxyEnv, summariseEgress } from "../egress/egress.js";
@@ -82,6 +82,7 @@ import {
   parseReview,
   parseStop,
   planComment,
+  isAshComment,
   planProblems,
   renderFeedback,
   renderPullFeedback,
@@ -91,9 +92,19 @@ import {
   type Stop,
 } from "./phase.js";
 import { CREDIT_FILTER, dropCredit } from "./credit.js";
+import {
+  basisOf,
+  isPublic,
+  Progress,
+  pushedTo,
+  type Kept,
+  type Step,
+  type WaitingSession,
+} from "./progress.js";
 import { commitId, Workspace } from "./workspace.js";
 import { startEgress } from "../egress/start.js";
 import { fill } from "../util/fill.js";
+import { isHostFailure, isTemporary } from "../util/retry.js";
 import { configAt, updateMirror, workerUser } from "./machine.js";
 
 import {
@@ -139,6 +150,10 @@ export interface RunOptions {
   skipPlan?: boolean;
   /** A person named this ticket to Ash themselves, which releases it as `ash:go` would. */
   byHand?: boolean;
+  /** An earlier run of this ticket was interrupted: carry on without waiting for `ash:go`. */
+  carryOn?: boolean;
+  /** The caller runs the ticket again by itself if the code host can't be reached. */
+  comesBack?: boolean;
   log?: (line: string) => void;
   /** Show agent output as it happens, and the end of a check's output when it fails. */
   echo?: boolean;
@@ -162,6 +177,8 @@ export type Outcome =
   | "tried"
   | "rules-proposed"
   | "nothing-learnt"
+  /** The code host couldn't be reached. Ash carries on from there by itself. */
+  | "interrupted"
   | "failed";
 
 /**
@@ -288,13 +305,43 @@ export async function runTicket(
       branchFor(config.pulls, ticketNames(tracker, ticket, issue)),
       ticket,
     ));
-  const phase = decidePhase({
-    issue,
+  const conversation = pull ? await forge.conversation(pull.number) : undefined;
+  const basis = basisOf(
+    opts.publish,
+    opts.agentOverride ?? {},
+    config,
+    issue.title,
+    issue.body,
+    // Only the words: a reaction to a comment changes nothing.
+    ...[comments, conversation?.comments ?? []].map((all) =>
+      all.filter((c) => !isAshComment(c)).map((c) => c.body),
+    ),
+    conversation?.reviews.map((r) => [r.state, r.body]),
+    conversation?.lineComments.map((c) => [c.path, c.body]),
+  );
+  const labelled = (label: string): boolean => issue.labels.some((l) => l.name === label);
+  const go = labelled(LABELS.go);
+  // What an interrupted run left. Nobody has to release its ticket again, unless they were asked to.
+  const left = await Progress.read(folder);
+  const released =
+    go || ((opts.carryOn === true || opts.byHand === true) && !labelled(LABELS.needsHuman));
+  const kept =
+    left && released && (await stillFits(execFn, folder, left, basis, pull)) ? left : undefined;
+  let phase = decidePhase({
+    // The run that was interrupted took ash:go off. A plan still needs its own approval.
+    issue:
+      left && left.phase !== "plan" && opts.carryOn && released && !go
+        ? { ...issue, labels: [...issue.labels, { name: LABELS.go }] }
+        : issue,
     comments,
     planReview: config.plan_review,
     skipPlan: opts.skipPlan ?? false,
     conflicted: pull?.mergeable === false,
   });
+  if (phase.kind !== "refuse") {
+    if (kept) phase = { kind: kept.phase, plan: kept.plan };
+    else if (left?.phase === "plan" && opts.carryOn && released && !go) phase = { kind: "plan" };
+  }
   if (phase.kind === "refuse") {
     throw new Error(`Ash won't work on ${record.ticket}: ${phase.reason}`);
   }
@@ -304,10 +351,7 @@ export async function runTicket(
       ? phase.reason
       : opts.byHand
         ? undefined
-        : whyNotReleased(
-            await tracker.history(ticket.number),
-            issue.labels.some((l) => l.name === LABELS.go),
-          );
+        : whyNotReleased(await tracker.history(ticket.number), go);
   if (phase.kind === "wait" || held) {
     log(`Nothing to do yet: ${held ?? ""}`);
     record.outcome = "waiting";
@@ -318,6 +362,25 @@ export async function runTicket(
   if (phase.kind === "respond" && pull) {
     record.pullRequest = pull.html_url;
   }
+  if (kept) {
+    record.branch = kept.branch;
+    log(`Carrying on from the ${countOf(kept.steps.length, "step")} an earlier run finished`);
+  }
+  const since =
+    latest(conversation?.comments ?? [], MARKERS.prReply)?.created_at ?? pull?.created_at ?? "";
+  const progress = kept
+    ? Progress.resume(folder, kept)
+    : await Progress.start(folder, {
+        phase: phase.kind,
+        branch: record.branch,
+        basis,
+        ...("plan" in phase && phase.plan ? { plan: phase.plan } : {}),
+        feedback: renderFeedback(feedbackSince(comments)),
+        answers: ticketAnswers(comments),
+        pullFeedback: conversation ? renderPullFeedback(conversation, since) : "",
+        ...(pull ? { pull: { number: pull.number, head: pull.head.sha } } : {}),
+      });
+  const { feedback, answers, pullFeedback } = progress.kept;
 
   const run = new TicketRun(
     hosts,
@@ -329,9 +392,14 @@ export async function runTicket(
     folder,
     record,
     opts,
-    pull,
+    progress,
+    // Where its branch was when the work started, even if that work is pushed by now.
+    phase.kind === "respond" && pull && progress.kept.pull
+      ? { ...pull, head: { ...pull.head, sha: progress.kept.pull.head } }
+      : undefined,
   );
   const labels = phase.kind === "plan" ? [LABELS.planning] : [LABELS.running];
+  let interrupted = false;
   try {
     if (opts.publish) {
       await tracker.ensureLabels();
@@ -341,24 +409,31 @@ export async function runTicket(
       });
     }
     await run.setUp();
-    const feedback = renderFeedback(feedbackSince(comments));
     if (phase.kind === "plan") await run.plan(feedback);
-    else if (phase.kind === "respond") await run.respond(phase.plan, ticketAnswers(comments));
+    else if (phase.kind === "respond") await run.respond(phase.plan, pullFeedback, answers);
     else await run.build(phase.plan, feedback);
+    await progress.clear();
   } catch (err) {
     record.error = err instanceof Error ? err.message : String(err);
-    record.outcome = "failed";
-    if (opts.publish) await run.reportFailure().catch(() => undefined);
+    // Any other failure can come from what the steps so far did, so that starts again.
+    if (isHostFailure(err)) await progress.interrupt();
+    else await progress.clear();
+    interrupted = opts.comesBack === true && isTemporary(err);
+    record.outcome = interrupted ? "interrupted" : "failed";
+    const keeps = progress.kept.steps.length > 0;
+    if (keeps) log("The work so far is kept: the next run of this ticket carries on from it");
+    if (opts.publish && !interrupted) await run.reportFailure(keeps).catch(() => undefined);
     throw err;
   } finally {
-    if (opts.publish) {
+    // An interrupted ticket is still being worked on.
+    if (opts.publish && !interrupted) {
       await tracker.setLabels(ticket.number, { remove: labels }).catch(() => undefined);
     }
     await run.tearDown();
     record.endedAt = new Date().toISOString();
     await mkdir(folder, { recursive: true });
     await writeFile(join(folder, "run.json"), `${JSON.stringify(record, null, 2)}\n`);
-    if (opts.publish) {
+    if (opts.publish && !interrupted) {
       const lines = await notifyRun(
         config,
         {
@@ -376,6 +451,31 @@ export async function runTicket(
     }
   }
   return record;
+}
+
+const countOf = (n: number, what: string): string => `${String(n)} ${what}${n === 1 ? "" : "s"}`;
+
+/** Whether what an earlier run finished is still what the ticket needs. */
+async function stillFits(
+  execFn: Exec,
+  folder: string,
+  left: Kept,
+  basis: string,
+  pull: PullRequest | undefined,
+): Promise<boolean> {
+  if (!left.interrupted || !left.base || !left.steps.length) return false;
+  // Once people can see some of it, finish it: what they said since is for the next run.
+  if (left.basis !== basis && !isPublic(left)) return false;
+  if (left.phase === "respond") {
+    if (pull?.number !== left.pull?.number) return false;
+    if (![left.pull?.head, pushedTo(left)].includes(pull?.head.sha)) return false;
+  } else if (pull && !isPublic(left)) return false;
+  const commits = [left.base, left.start, ...left.steps.flatMap((s) => s.head ?? [])];
+  for (const c of new Set(commits)) {
+    const args = ["-C", join(folder, "commits.git"), "cat-file", "-e", `${commitId(c)}^{commit}`];
+    if ((await execFn("git", args)).code !== 0) return false;
+  }
+  return true;
 }
 
 /** Learning in the same repository shares one branch and one proposal: one at a time there. */
@@ -463,6 +563,7 @@ async function learnOne(
     folder,
     record,
     opts,
+    Progress.none(),
     proposal,
   );
   try {
@@ -636,6 +737,10 @@ class TicketRun {
   private mutationTail = "";
   /** Whether mutation testing hit its time limit in any round. */
   private mutationTimedOut = false;
+  /** An agent's finished turn, to keep once Ash has settled what it left in the workspace. */
+  private unsettled: Step | undefined;
+  /** The latest agent's turn, if it came from an earlier run. */
+  private replayed: Step | undefined;
 
   constructor(
     private readonly hosts: Hosts,
@@ -647,6 +752,8 @@ class TicketRun {
     folder: string,
     private readonly record: RunRecord,
     private readonly opts: RunOptions,
+    /** What is finished, by this run or the interrupted one it carries on from. */
+    private readonly progress: Progress,
     /** The open pull request, when acting on it rather than opening one. */
     private readonly pull?: PullRequest,
   ) {
@@ -697,12 +804,15 @@ class TicketRun {
       await mkdir(d, { recursive: true });
     }
 
-    const base = await run(this.execFn, "git", [
-      "-C",
-      this.mirror,
-      "rev-parse",
-      `refs/heads/${this.config.base}`,
-    ]);
+    const { resumed, kept } = this.progress;
+    const base = resumed
+      ? kept.base
+      : await run(this.execFn, "git", [
+          "-C",
+          this.mirror,
+          "rev-parse",
+          `refs/heads/${this.config.base}`,
+        ]);
     this.record.base = base;
     const identity = await commitIdentity(this.execFn, this.config.commits, this.env);
     await prepareWorkspace(
@@ -711,12 +821,13 @@ class TicketRun {
       workspace,
       this.forge.cloneUrl,
       this.record.branch,
-      this.pull ? `origin/${this.pull.head.ref}` : base,
+      resumed ? kept.start : this.pull ? `origin/${this.pull.head.ref}` : base,
       identity,
     );
     // Still untouched by any worker, so this machine's git can read it.
     const start = await run(this.execFn, "git", ["-C", workspace, "rev-parse", "HEAD"]);
-    await this.workspace.setUp(this.mirror, [base, start]);
+    await this.workspace.setUp(this.mirror, [base, start], resumed);
+    await this.progress.setUp(base, start);
     this.log(`Branch ${this.record.branch} from ${this.config.base} at ${base.slice(0, 7)}`);
 
     const user = workerUser();
@@ -753,11 +864,27 @@ class TicketRun {
   private async setUpCloud(): Promise<void> {
     // Before anything is pushed, so a missing token leaves nothing behind.
     readyRoutine(this.config.cloud, this.env);
+    const dir = join(this.dirs.workspace, "..", "results");
+    await rm(dir, { recursive: true, force: true });
+    const { waiting } = this.progress;
+    if (waiting) {
+      this.results = new ResultsBranch(this.execFn, dir, waiting.results);
+      this.workBranch = waiting.work;
+      // The branch has this run's earlier steps on it already.
+      this.steps = waiting.n;
+      try {
+        await this.results.open(this.forge.cloneUrl);
+        return;
+      } catch (err) {
+        if (isTemporary(err)) throw err;
+        this.log(`The results branch ${waiting.results} is gone: starting that step again`);
+        await this.progress.stopWaiting();
+        await rm(dir, { recursive: true, force: true });
+      }
+    }
     const stamp = new Date().toISOString().replace(/\D/g, "").slice(0, 14);
     const id = `${runId(this.ticket)}-${stamp}`;
     this.workBranch = `claude/ash-work/${id}`;
-    const dir = join(this.dirs.workspace, "..", "results");
-    await rm(dir, { recursive: true, force: true });
     this.results = new ResultsBranch(this.execFn, dir, `claude/ash-results/${id}`);
     await this.results.create(this.forge.cloneUrl);
     this.log(`Cloud sessions: results come back on ${this.results.branch}`);
@@ -860,7 +987,8 @@ class TicketRun {
 
   async tearDown(): Promise<void> {
     if (this.cloud) {
-      if (this.results) {
+      // A session may still be sending its results there.
+      if (this.results && !this.progress.waiting) {
         await this.results.remove().catch(() => undefined);
         await this.execFn("git", [
           "-C",
@@ -921,7 +1049,11 @@ class TicketRun {
     if (problems.length) this.log(`The plan is not in the expected shape: ${problems.join("; ")}`);
     const model = this.record.agents.at(-1)?.model ?? undefined;
     if (this.opts.publish) {
-      const comment = await this.tracker.addComment(this.ticket.number, planComment(plan, model));
+      const comment = await this.kept(
+        "post-plan",
+        () => this.tracker.addComment(this.ticket.number, planComment(plan, model)),
+        "public",
+      );
       await this.tracker.setLabels(this.ticket.number, { add: [LABELS.planReview] });
       this.record.comment = comment.html_url;
       this.log(`Posted the plan for review: ${comment.html_url}`);
@@ -1087,6 +1219,18 @@ class TicketRun {
     const head = await this.workspace.bring();
     const before = this.record.gate.security;
     if (before && this.scanned === head) return before;
+    const result = await this.kept("security", () => this.scanAndCombine(head, before));
+    if (result.combined) this.record.commits = await this.countCommits();
+    this.scanned = await this.workspace.head();
+    this.record.gate.security = result;
+    this.log(securitySummary(result));
+    return result;
+  }
+
+  private async scanAndCombine(
+    head: string,
+    before: SecurityResult | undefined,
+  ): Promise<SecurityResult> {
     let result = await this.scanSecurity(head);
     let combined = before?.combined;
     if (worthCombining(result)) {
@@ -1094,9 +1238,6 @@ class TicketRun {
       result = await this.scanSecurity(await this.workspace.bring());
     }
     if (combined) result.combined = combined;
-    this.scanned = await this.workspace.head();
-    this.record.gate.security = result;
-    this.log(securitySummary(result));
     return result;
   }
 
@@ -1145,7 +1286,6 @@ class TicketRun {
       this.title(),
     );
     await this.git("reset", "--quiet", "--soft", commit);
-    this.record.commits = await this.countCommits();
     this.log(`Combined ${String(n)} commits into one: an earlier one held a possible secret`);
     return n;
   }
@@ -1163,13 +1303,10 @@ class TicketRun {
    * reply, and a merge conflict with the base. Pushes to the same branch,
    * updates the description and replies on the pull request.
    */
-  async respond(plan: Comment | undefined, answers = ""): Promise<void> {
+  async respond(plan: Comment | undefined, feedback: string, answers: string): Promise<void> {
     const pull = this.pull;
     if (!pull) throw new Error("respond needs the open pull request");
     if (plan) await this.writeInput("plan.md", planText(plan));
-    const conversation = await this.forge.conversation(pull.number);
-    const since = latest(conversation.comments, MARKERS.prReply)?.created_at ?? pull.created_at;
-    const feedback = renderPullFeedback(conversation, since);
     if (feedback) await this.writeInput("pr-feedback.md", feedback);
     if (answers) await this.writeInput("answers.md", answers);
 
@@ -1272,30 +1409,37 @@ class TicketRun {
     }
     if (await this.heldBack(gate.stop)) return;
     await this.screenshots();
-    const pushed = await this.push(
-      this.record.branch,
-      `--force-with-lease=refs/heads/${this.record.branch}:${pull.head.sha}`,
+    const pushed = await this.kept(
+      "push",
+      () =>
+        this.push(
+          this.record.branch,
+          `--force-with-lease=refs/heads/${this.record.branch}:${pull.head.sha}`,
+        ),
+      "public",
     );
     const summary = (await this.readOutput("summary.md")).trim();
-    await this.forge.setPullBody(
-      pull.number,
-      prBody({
-        ticket: this.ticket,
-        summary,
-        record: this.record,
-        check: this.config.check,
-        checkTail: gate.checkTail,
-        mutationTail: gate.mutationTail,
-        planUrl: plan?.html_url,
-        reviews: gate.reviews,
-        closingLine: this.tracker.closingLine(this.ticket.number),
-        layout: this.config.pulls.body,
-        ticketName: this.tracker.ticketName(this.ticket.number),
-        ticketUrl: this.issue.html_url,
-        pushes: [...parsePushes(pull.body), { from: pull.head.sha, to: pushed }],
-        screenshots: screenshotSection(this.record.gate.screenshots, this.forge),
-      }),
-    );
+    const describe = (): Promise<void> =>
+      this.forge.setPullBody(
+        pull.number,
+        prBody({
+          ticket: this.ticket,
+          summary,
+          record: this.record,
+          check: this.config.check,
+          checkTail: gate.checkTail,
+          mutationTail: gate.mutationTail,
+          planUrl: plan?.html_url,
+          reviews: gate.reviews,
+          closingLine: this.tracker.closingLine(this.ticket.number),
+          layout: this.config.pulls.body,
+          ticketName: this.tracker.ticketName(this.ticket.number),
+          ticketUrl: this.issue.html_url,
+          pushes: [...parsePushes(pull.body), { from: pull.head.sha, to: pushed }],
+          screenshots: screenshotSection(this.record.gate.screenshots, this.forge),
+        }),
+      );
+    await this.kept("body", describe, "public");
     const approved = gateMet(this.record, gate.reviews);
     this.record.outcome = "pr-updated";
     if (this.record.gate.unverified) {
@@ -1438,7 +1582,7 @@ class TicketRun {
       "",
       gateLine,
     ].join("\n");
-    const c = await this.forge.commentOnPull(pull.number, body);
+    const c = await this.kept("reply", () => this.forge.commentOnPull(pull.number, body), "public");
     this.record.comment = c.html_url;
   }
 
@@ -1462,33 +1606,36 @@ class TicketRun {
     // must still be new, or this would overwrite someone's work.
     const { branch } = this.record;
     const own = isTicketBranch(branch, this.ticket.key ?? this.ticket.number);
-    const pushed = await this.push(
-      branch,
-      own ? "--force" : `--force-with-lease=refs/heads/${branch}:`,
+    const pushed = await this.kept(
+      "push",
+      () => this.push(branch, own ? "--force" : `--force-with-lease=refs/heads/${branch}:`),
+      "public",
     );
     const summary = (await this.readOutput("summary.md")).trim();
-    const pr = await this.forge.createPull({
-      title: `${this.record.gate.unverified ? "[unverified] " : ""}${this.title()}`,
-      head: this.record.branch,
-      base: this.config.base,
-      draft: !approved,
-      body: prBody({
-        ticket: this.ticket,
-        summary,
-        record: this.record,
-        check: this.config.check,
-        checkTail,
-        mutationTail,
-        planUrl: plan?.html_url,
-        reviews,
-        closingLine: this.tracker.closingLine(this.ticket.number),
-        layout: this.config.pulls.body,
-        ticketName: this.tracker.ticketName(this.ticket.number),
-        ticketUrl: this.issue.html_url,
-        pushes: [{ from: this.record.base, to: pushed }],
-        screenshots: screenshotSection(this.record.gate.screenshots, this.forge),
-      }),
-    });
+    const open = (): Promise<PullRequest> =>
+      this.forge.createPull({
+        title: `${this.record.gate.unverified ? "[unverified] " : ""}${this.title()}`,
+        head: this.record.branch,
+        base: this.config.base,
+        draft: !approved,
+        body: prBody({
+          ticket: this.ticket,
+          summary,
+          record: this.record,
+          check: this.config.check,
+          checkTail,
+          mutationTail,
+          planUrl: plan?.html_url,
+          reviews,
+          closingLine: this.tracker.closingLine(this.ticket.number),
+          layout: this.config.pulls.body,
+          ticketName: this.tracker.ticketName(this.ticket.number),
+          ticketUrl: this.issue.html_url,
+          pushes: [{ from: this.record.base, to: pushed }],
+          screenshots: screenshotSection(this.record.gate.screenshots, this.forge),
+        }),
+      });
+    const pr = await this.kept("pull", open, "public");
     this.record.pullRequest = pr.html_url;
     await this.tracker.setLabels(this.ticket.number, { add: [LABELS.review] });
     if (this.record.gate.unverified) {
@@ -1661,18 +1808,20 @@ class TicketRun {
   private async screenshots(): Promise<void> {
     if (!(await exists(join(this.dirs.workspace, this.config.screenshots)))) return;
     const head = await this.workspace.head();
-    let result: ScreenshotResult;
-    try {
-      result = await this.takeScreenshots();
-    } catch (err) {
-      const why = err instanceof Error ? err.message : String(err);
-      this.log(`Screenshots: ${why}`);
-      result = noScreenshots("failed", "Ash hit an error, which is in its log");
-    } finally {
-      // What the script did to the checkout mustn't be pushed, and the base may be checked out.
-      await this.git("checkout", "--quiet", "--force", "-B", this.record.branch, head);
-      await this.git("clean", "-fd");
-    }
+    const take = async (): Promise<ScreenshotResult> => {
+      try {
+        return await this.takeScreenshots();
+      } catch (err) {
+        const why = err instanceof Error ? err.message : String(err);
+        this.log(`Screenshots: ${why}`);
+        return noScreenshots("failed", "Ash hit an error, which is in its log");
+      } finally {
+        // What the script did to the checkout mustn't be pushed, and the base may be checked out.
+        await this.git("checkout", "--quiet", "--force", "-B", this.record.branch, head);
+        await this.git("clean", "-fd");
+      }
+    };
+    const result = await this.kept("screenshots", take);
     this.record.gate.screenshots = result;
     this.log(`Screenshots: ${screenshotWords(result)}`);
   }
@@ -1738,7 +1887,7 @@ class TicketRun {
     const dir = join(this.dirs.output, "screenshots");
     await rm(dir, { recursive: true, force: true });
     const minutes = this.config.timeouts.screenshot_minutes;
-    const r = await this.runCheck(
+    const r = await this.runInWorker(
       label,
       `mkdir -p "$ASH_SCREENSHOTS" && ${this.config.screenshots}`,
       minutes,
@@ -1765,6 +1914,20 @@ class TicketRun {
     env: Record<string, string> = {},
   ): Promise<ExecResult> {
     if (this.cloud) return this.cloudCheck(label);
+    return this.kept(label, async () => {
+      const r = await this.runInWorker(label, command, minutes, env);
+      // Only the end is ever shown, and this is kept: the whole output is in the log.
+      const end = (text: string): string => text.slice(-100_000);
+      return { ...r, stdout: end(r.stdout), stderr: end(r.stderr) };
+    });
+  }
+
+  private async runInWorker(
+    label: string,
+    command: string,
+    minutes: number,
+    env: Record<string, string> = {},
+  ): Promise<ExecResult> {
     const image = await this.imageFor(this.agent("build").agent);
     const name = `${names.worker(this.ticket)}-${label}`;
     await this.docker.remove(name);
@@ -1810,6 +1973,11 @@ class TicketRun {
   ): Promise<void> {
     if (this.cloud) {
       await this.cloudStep(label, prompt, role === "build" ? "builder" : "reader");
+      return;
+    }
+    const done = await this.replay(label);
+    if (done) {
+      if (session && done.session) session.id = done.session;
       return;
     }
     if (role === "build" && !creditsAgent(this.config.commits, this.env)) {
@@ -1863,6 +2031,7 @@ class TicketRun {
     const failure = r.timedOut || r.code === 0 ? undefined : agent.failure?.(r.stdout);
     if (failure)
       throw new Error(`${roleName(label)}: ${agent.name} stopped with an error: ${failure}`);
+    this.unsettled = { label, ...(session ? { session: session.id } : {}) };
   }
 
   /**
@@ -1878,6 +2047,56 @@ class TicketRun {
     const builder = kind === "builder";
     const results = this.results;
     if (!results) throw new Error("the cloud run wasn't set up");
+    const done = await this.replay(label);
+    if (done) {
+      for (const c of done.value as CheckReport[]) this.cloudChecks.set(`${c.label}@${c.sha}`, c);
+      this.cloudBaseline = false;
+      return;
+    }
+    const session =
+      this.progress.waiting ?? (await this.startSession(label, prompt, kind, results));
+    this.steps = session.n;
+    this.cloudBaseline = false;
+    const { step } = session;
+    const t = this.config.timeouts;
+    const minutes = t.agent_minutes + t.check_minutes * 2 + t.mutation_minutes + 10;
+    const result = await waitForStep(results, step, {
+      timeoutMs: session.startedAt + minutes * 60_000 - Date.now(),
+      log: this.log,
+      ...(this.opts.cloudPollMs !== undefined ? { everyMs: this.opts.cloudPollMs } : {}),
+    });
+    this.record.agents.push({
+      role: label,
+      provider: "claude-cloud",
+      model: null,
+      exit: result ? 0 : null,
+      seconds: Math.round((Date.now() - session.startedAt) / 1000),
+    });
+    if (!result) {
+      await this.progress.stopWaiting();
+      throw new Error(
+        `${roleName(label)}: the cloud session sent nothing back in time. See ${session.url}`,
+      );
+    }
+    for (const [name, text] of result.out) {
+      await writeInside(this.dirs.output, name, text);
+    }
+    for (const c of result.checks) this.cloudChecks.set(`${c.label}@${c.sha}`, c);
+    if (builder && result.head) {
+      await this.git("fetch", "--quiet", "origin", `+refs/heads/${this.workBranch}:refs/ash/work`);
+      await this.git("reset", "--quiet", "--hard", commitId(result.head));
+    }
+    await this.keep({ label, value: result.checks });
+    this.log(`${roleName(label)}: the cloud session finished`);
+  }
+
+  /** Gives a new cloud session its step, and notes that Ash is waiting for it. */
+  private async startSession(
+    label: AgentRecordRole,
+    prompt: string,
+    kind: "builder" | "reader" | "check",
+    results: ResultsBranch,
+  ): Promise<WaitingSession> {
     const routine = readyRoutine(this.config.cloud, this.env);
     this.steps += 1;
     const step = `${String(this.steps)}-${label.replace(/_/g, "-")}`;
@@ -1896,13 +2115,9 @@ class TicketRun {
     if (chosen.name) inputs.commit_name = chosen.name;
     if (chosen.email) inputs.commit_email = chosen.email;
     if (!creditsAgent(this.config.commits, this.env)) inputs.commit_filter = CREDIT_FILTER;
-    if (builder) inputs.builder = "";
+    if (kind === "builder") inputs.builder = "";
     if (kind !== "reader") inputs.run_checks = "";
-    if (this.cloudBaseline) {
-      inputs.baseline = "";
-      this.cloudBaseline = false;
-    }
-    const { readdir } = await import("node:fs/promises");
+    if (this.cloudBaseline) inputs.baseline = "";
     for (const name of await readdir(this.dirs.input)) {
       inputs[name] = await readFile(join(this.dirs.input, name), "utf8");
     }
@@ -1915,32 +2130,16 @@ class TicketRun {
       log: this.log,
     });
     this.log(`${roleName(label)}: running as a cloud session ${fired.sessionUrl}`);
-    const t = this.config.timeouts;
-    const result = await waitForStep(results, step, {
-      timeoutMs: (t.agent_minutes + t.check_minutes * 2 + t.mutation_minutes + 10) * 60_000,
-      ...(this.opts.cloudPollMs !== undefined ? { everyMs: this.opts.cloudPollMs } : {}),
-    });
-    this.record.agents.push({
-      role: label,
-      provider: "claude-cloud",
-      model: null,
-      exit: result ? 0 : null,
-      seconds: Math.round((Date.now() - startedAt) / 1000),
-    });
-    if (!result) {
-      throw new Error(
-        `${roleName(label)}: the cloud session sent nothing back in time. See ${fired.sessionUrl}`,
-      );
-    }
-    for (const [name, text] of result.out) {
-      await writeInside(this.dirs.output, name, text);
-    }
-    for (const c of result.checks) this.cloudChecks.set(`${c.label}@${c.sha}`, c);
-    if (builder && result.head) {
-      await this.git("fetch", "--quiet", "origin", `+refs/heads/${this.workBranch}:refs/ash/work`);
-      await this.git("reset", "--quiet", "--hard", commitId(result.head));
-    }
-    this.log(`${roleName(label)}: the cloud session finished`);
+    const waiting: WaitingSession = {
+      step,
+      n: this.steps,
+      url: fired.sessionUrl,
+      startedAt,
+      results: results.branch,
+      work: this.workBranch,
+    };
+    await this.progress.add({ label, waiting });
+    return waiting;
   }
 
   private async cloudReported(label: string): Promise<boolean> {
@@ -2094,13 +2293,17 @@ class TicketRun {
 
   /** Puts the workspace back to a commit if an agent that mustn't change it did. */
   private async discardChanges(head: string, who: string): Promise<boolean> {
+    if (this.replayed) return this.replayed.discarded === true;
     const now = await this.workspace.head();
     const dirty = await this.git("status", "--porcelain");
-    if (now === head && !dirty) return false;
-    this.log(`Discarding changes ${who} made`);
-    await this.git("reset", "--hard", head);
-    await this.git("clean", "-fd");
-    return true;
+    const changed = now !== head || dirty !== "";
+    if (changed) {
+      this.log(`Discarding changes ${who} made`);
+      await this.git("reset", "--hard", head);
+      await this.git("clean", "-fd");
+    }
+    await this.settle(changed);
+    return changed;
   }
 
   /** Settles the builder's turn: commits what it left, and takes out its credit lines if asked to. */
@@ -2114,6 +2317,65 @@ class TicketRun {
       await dropCredit((...args) => this.git(...args), this.turnStart, this.record.base);
       this.turnStart = undefined;
     }
+    await this.settle();
+  }
+
+  /** Keeps the agent's turn that just ended, now that the workspace holds all of it. */
+  private async settle(discarded = false): Promise<void> {
+    const turn = this.unsettled;
+    this.unsettled = undefined;
+    if (turn) await this.keep({ ...turn, ...(discarded ? { discarded } : {}) });
+  }
+
+  /** Does a step, or takes its result from the run this one carries on from. */
+  private async kept<T>(label: string, work: () => Promise<T>, visible?: "public"): Promise<T> {
+    const done = await this.replay(label);
+    if (done) return done.value as T;
+    const value = await work();
+    // What Ash writes to a host changes nothing in the workspace.
+    if (visible) await this.progress.add({ label, value, public: true });
+    else await this.keep({ label, value });
+    return value;
+  }
+
+  /** Keeps a finished step, with where it left the workspace and the output folder. */
+  private async keep(step: Step): Promise<void> {
+    if (!this.progress.keeps) return;
+    const out: Record<string, string> = {};
+    for (const name of await readdir(this.dirs.output)) {
+      // Never written back, whoever left it.
+      if (name === ".git") continue;
+      const data = await readRegular(join(this.dirs.output, name), MAX_OUTPUT);
+      if (Buffer.isBuffer(data)) out[name] = data.toString("utf8");
+    }
+    await this.progress.add({
+      ...step,
+      head: await this.workspace.keep(this.progress.done),
+      out,
+      agents: this.record.agents,
+    });
+  }
+
+  /** Puts everything back to how a step left it, if an earlier run finished it. */
+  private async replay(label: string): Promise<Step | undefined> {
+    const step = this.progress.take(label);
+    this.replayed = step;
+    if (!step) return undefined;
+    this.log(`Already done: ${roleName(label)}`);
+    if (step.agents) this.record.agents = step.agents;
+    if (step.head) await this.workspace.goTo(step.head);
+    if (step.out) {
+      const { output } = this.dirs;
+      for (const name of await readdir(output)) {
+        await rm(join(output, name), { recursive: true, force: true });
+      }
+      for (const [name, text] of Object.entries(step.out)) await writeInside(output, name, text);
+      const user = workerUser();
+      if (user.handOver && !this.cloud) {
+        await run(this.execFn, "chown", ["-R", `${user.uid}:${user.gid}`, output]);
+      }
+    }
+    return step;
   }
 
   private async countCommits(): Promise<number> {
@@ -2145,17 +2407,25 @@ class TicketRun {
     if (setOutcome) this.record.outcome = "stopped";
     this.log(`Stopped (${stop.kind}): ${stop.text.split("\n")[0] ?? ""}`);
     if (!this.opts.publish) return;
-    const comment = await this.tracker.addComment(this.ticket.number, stopComment(stop, phase));
+    const comment = await this.kept(
+      "stop",
+      () => this.tracker.addComment(this.ticket.number, stopComment(stop, phase)),
+      "public",
+    );
     await this.tracker.setLabels(this.ticket.number, { add: [LABELS.needsHuman] });
     this.record.comment = comment.html_url;
   }
 
   /** After a crash: tell the ticket, so it doesn't look like Ash is still working. */
-  async reportFailure(): Promise<void> {
+  async reportFailure(keeps: boolean): Promise<void> {
     await this.tracker.addComment(
       this.ticket.number,
       `<!-- ash:note -->\nAsh failed while working on this: ${this.record.error ?? "unknown error"}\n\n` +
-        `_The run folder on the machine that ran it has the logs. Add \`${LABELS.go}\` to try again._`,
+        `_The run folder on the machine that ran it has the logs. ${
+          keeps
+            ? `Ash kept what it finished: add \`${LABELS.go}\` to carry on from there. To start again instead, comment here first with what to do differently._`
+            : `Add \`${LABELS.go}\` to try again._`
+        }`,
     );
     await this.tracker.setLabels(this.ticket.number, { add: [LABELS.needsHuman] });
   }

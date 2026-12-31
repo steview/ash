@@ -2,8 +2,9 @@ import { LABEL_DEFINITIONS, LABELS } from "../hosts/labels.js";
 import { onlyWriters, type Act, type TicketHistory } from "../hosts/trust.js";
 import type { TicketId } from "../hosts/links.js";
 import type { Comment, Issue, LabelChange, NewIssue, Tracker } from "../hosts/types.js";
+import { HostError } from "../util/retry.js";
 
-export class LinearError extends Error {
+export class LinearError extends HostError {
   override name = "LinearError";
 }
 
@@ -29,13 +30,18 @@ export class Linear {
       body: JSON.stringify({ query, variables }),
     });
     const text = await res.text();
-    const parsed = (text ? JSON.parse(text) : {}) as {
-      data?: T;
-      errors?: { message: string }[];
-    };
+    let parsed: { data?: T; errors?: { message: string }[] } = {};
+    try {
+      if (text) parsed = JSON.parse(text) as typeof parsed;
+    } catch {
+      // Such as a gateway's own error page, which goes in the error below.
+    }
     if (!res.ok || parsed.errors?.length || !parsed.data) {
       const detail = parsed.errors?.map((e) => e.message).join("; ") ?? text.slice(0, 500);
-      throw new LinearError(`Linear request failed with ${String(res.status)}: ${detail}`);
+      throw new LinearError(
+        res.status,
+        `Linear request failed with ${String(res.status)}: ${detail}`,
+      );
     }
     return parsed.data;
   }
@@ -189,7 +195,7 @@ export class LinearTracker implements Tracker {
       `query($id: String!) { issue(id: $id) { ${ISSUE_FIELDS} } }`,
       { id },
     );
-    if (!data.issue) throw new LinearError(`${id} was not found in Linear`);
+    if (!data.issue) throw new LinearError(404, `${id} was not found in Linear`);
     return data.issue;
   }
 
@@ -226,7 +232,7 @@ export class LinearTracker implements Tracker {
             })
           | null;
       } = await this.ln.query(HISTORY_QUERY, { id: this.ticketName(n), after });
-      if (!data.issue) throw new LinearError(`${this.ticketName(n)} was not found in Linear`);
+      if (!data.issue) throw new LinearError(404, `${this.ticketName(n)} was not found in Linear`);
       created = data.issue;
       entries.push(...data.issue.history.nodes);
       if (!data.issue.history.pageInfo.hasNextPage) break;
@@ -270,7 +276,7 @@ export class LinearTracker implements Tracker {
       { key: this.team },
     );
     const id = data.teams.nodes[0]?.id;
-    if (!id) throw new LinearError(`No Linear team with the key ${this.team}`);
+    if (!id) throw new LinearError(404, `No Linear team with the key ${this.team}`);
     this.teamId = id;
     return id;
   }

@@ -14,6 +14,7 @@ import { GitLabRepoMaker } from "../gitlab/repos.js";
 import { Linear, LinearTracker, type Sharing } from "../linear/host.js";
 import type { Exec } from "../util/exec.js";
 import { basicAuth, withGitHeader } from "../util/git-auth.js";
+import { retryingFetch, withRetries } from "../util/retry.js";
 import { sameTracker, type Elsewhere } from "./links.js";
 import { splitPath, type ProjectSpec } from "./resolve.js";
 import { once } from "./trust.js";
@@ -44,19 +45,22 @@ export async function connect(
   log: (line: string) => void = () => undefined,
 ): Promise<Connected> {
   let exec = baseExec;
+  const fetchFn = retryingFetch({ log });
+  const onGitHub = (token: string | (() => Promise<string>)): GitHub =>
+    new GitHub(token, undefined, fetchFn);
   const gitlabUrl = (env.GITLAB_URL ?? "https://gitlab.com").replace(/\/+$/, "");
   const appCreds = once(() => appCredentialsFromEnv(env, (p) => readFile(p, "utf8")));
-  const personal = once(async () => new GitHub(await resolveToken(env)));
+  const personal = once(async () => onGitHub(await resolveToken(env)));
   const gitlab = (): GitLab => {
     const token = env.GITLAB_TOKEN;
     if (!token)
       throw new Error("No GitLab token: set GITLAB_TOKEN to an access token with the api scope.");
-    return new GitLab(token, gitlabUrl);
+    return new GitLab(token, gitlabUrl, fetchFn);
   };
   const linear = (): Linear => {
     const key = env.LINEAR_API_KEY;
     if (!key) throw new Error("No Linear key: set LINEAR_API_KEY to a personal API key.");
-    return new Linear(key);
+    return new Linear(key, undefined, fetchFn);
   };
 
   let app: AppCredentials | undefined;
@@ -74,8 +78,8 @@ export async function connect(
         throw new Error("With a GitHub App, every GitHub project must belong to the same owner.");
       }
       const { owner, repo } = splitPath(first.path);
-      const token = installationTokens(app, { owner, name: repo });
-      gh = new GitHub(token);
+      const token = installationTokens(app, { owner, name: repo }, { fetch: fetchFn });
+      gh = onGitHub(token);
       exec = withGitToken(exec, token);
     } else {
       gh = await personal();
@@ -93,7 +97,7 @@ export async function connect(
 
   // Asked for once, the first time someone comments.
   const creds = app;
-  const self = creds ? once(() => appBotLogin(creds)) : undefined;
+  const self = creds ? once(() => appBotLogin(creds, { fetch: fetchFn })) : undefined;
   const repos: RepoMaker[] = [];
   /** Trackers a ticket links to that aren't one of the projects, signed in to when first needed. */
   const others = new Map<string, () => Promise<Tracker>>();
@@ -113,7 +117,7 @@ export async function connect(
         const { owner, repo } = splitPath(name);
         const creds = await appCreds();
         const client = creds
-          ? new GitHub(installationTokens(creds, { owner, name: repo }))
+          ? onGitHub(installationTokens(creds, { owner, name: repo }, { fetch: fetchFn }))
           : await personal();
         return new GitHubHost(client, { owner, name: repo }, { log, ...(self ? { self } : {}) });
       });
@@ -144,7 +148,8 @@ export async function connect(
     repos.push(repo);
     return { tracker, forge, elsewhere };
   });
-  return { projects, repos, exec, ...(app ? { app } : {}) };
+  // Outside the sign-ins, so that each try has a token that is still good.
+  return { projects, repos, exec: withRetries(exec, { log }), ...(app ? { app } : {}) };
 }
 
 /** Signs in for one project. */

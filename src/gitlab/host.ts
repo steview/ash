@@ -13,16 +13,17 @@ import type {
   ReviewComment,
   Tracker,
 } from "../hosts/types.js";
+import { createOnce, HostError, sameComment } from "../util/retry.js";
 
-export class GitLabError extends Error {
+export class GitLabError extends HostError {
   override name = "GitLabError";
   constructor(
-    readonly status: number,
+    status: number,
     readonly method: string,
     readonly path: string,
     detail: string,
   ) {
-    super(`GitLab ${method} ${path} failed with ${String(status)}: ${detail}`);
+    super(status, `GitLab ${method} ${path} failed with ${String(status)}: ${detail}`);
   }
 }
 
@@ -318,8 +319,16 @@ export class GitLabHost implements Tracker, Forge {
 
   async addComment(n: number, body: string): Promise<Comment> {
     const issue = await this.gl.get<GlIssue>(this.issuePath(n));
-    const note = await this.gl.request<GlNote>("POST", `${this.issuePath(n)}/notes`, { body });
-    return toComment(note, issue.web_url);
+    return toComment(await this.addNote(this.issuePath(n), body), issue.web_url);
+  }
+
+  private addNote(on: string, body: string): Promise<GlNote> {
+    const from = Date.now();
+    const notes = `${on}/notes`;
+    return createOnce(
+      () => this.gl.request<GlNote>("POST", notes, { body }),
+      async () => sameComment(await this.gl.list<GlNote>(`${notes}?sort=asc`), body, from),
+    );
   }
 
   async setLabels(n: number, change: LabelChange): Promise<void> {
@@ -473,15 +482,20 @@ export class GitLabHost implements Tracker, Forge {
   }
 
   async createPull(pull: NewPull): Promise<PullRequest> {
-    const mr = await this.gl.request<GlMergeRequest>("POST", `${this.project}/merge_requests`, {
-      source_branch: pull.head,
-      target_branch: pull.base,
-      // GitLab marks a merge request as a draft by its title.
-      title: pull.draft ? `Draft: ${pull.title}` : pull.title,
-      description: pull.body,
-      remove_source_branch: true,
-    });
-    return toPull(mr);
+    return createOnce(
+      async () =>
+        toPull(
+          await this.gl.request<GlMergeRequest>("POST", `${this.project}/merge_requests`, {
+            source_branch: pull.head,
+            target_branch: pull.base,
+            // GitLab marks a merge request as a draft by its title.
+            title: pull.draft ? `Draft: ${pull.title}` : pull.title,
+            description: pull.body,
+            remove_source_branch: true,
+          }),
+        ),
+      async () => (await this.openPulls()).find((p) => p.head.ref === pull.head),
+    );
   }
 
   async setPullBody(n: number, body: string): Promise<void> {
@@ -490,8 +504,7 @@ export class GitLabHost implements Tracker, Forge {
 
   async commentOnPull(n: number, body: string): Promise<Comment> {
     const mr = await this.gl.get<GlMergeRequest>(this.mrPath(n));
-    const note = await this.gl.request<GlNote>("POST", `${this.mrPath(n)}/notes`, { body });
-    return toComment(note, mr.web_url);
+    return toComment(await this.addNote(this.mrPath(n), body), mr.web_url);
   }
 
   async labelPull(n: number, labels: readonly string[]): Promise<void> {

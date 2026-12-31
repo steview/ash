@@ -1,4 +1,5 @@
 import { GitHubError, repoPath, type GitHub, type RepoRef } from "./client.js";
+import { createOnce, sameComment } from "../util/retry.js";
 
 import type { Comment, Issue as HostIssue } from "../hosts/types.js";
 export type { Comment } from "../hosts/types.js";
@@ -18,7 +19,11 @@ export function listComments(gh: GitHub, repo: RepoRef, n: number): Promise<Comm
 }
 
 export function addComment(gh: GitHub, repo: RepoRef, n: number, body: string): Promise<Comment> {
-  return gh.request<Comment>("POST", `${repoPath(repo)}/issues/${String(n)}/comments`, { body });
+  const from = Date.now();
+  return createOnce(
+    () => gh.request<Comment>("POST", `${repoPath(repo)}/issues/${String(n)}/comments`, { body }),
+    async () => sameComment(await listComments(gh, repo, n), body, from),
+  );
 }
 
 /** Adds and removes labels on an issue. Removing a label it doesn't have is not an error. */

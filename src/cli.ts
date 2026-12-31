@@ -347,8 +347,9 @@ program
         maxRuns,
         pauseAt,
         log,
-        runTicket: (ticket, hosts, onUsage) =>
+        runTicket: (ticket, hosts, onUsage, attempt) =>
           runTicket(hosts, detachedExec, ticket, {
+            ...attempt,
             publish: true,
             agentOverride,
             echo: false,
