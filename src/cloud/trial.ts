@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { randomBytes } from "node:crypto";
 import type { Exec } from "../util/exec.js";
 import { run } from "../util/exec.js";
+import { isTemporary } from "../util/retry.js";
 import { fireRoutine, payloadText, ResultsBranch, waitForStep, type CheckReport } from "./cloud.js";
 
 /** What a trial session showed. */
@@ -80,10 +81,16 @@ export async function tryRoutine(exec: Exec, opts: TrialOptions): Promise<Trial>
       log: say,
     });
     say(`testing in ${fired.sessionUrl}`);
-    const every = opts.everyMs !== undefined ? { everyMs: opts.everyMs } : {};
+    const every = { log: say, ...(opts.everyMs !== undefined ? { everyMs: opts.everyMs } : {}) };
     const timeoutMs = opts.timeoutMs ?? (opts.checkMinutes + 15) * 60_000;
     const patienceMs = Math.min(opts.patienceMs ?? 5 * 60_000, timeoutMs);
-    let result = await waitForStep(results, STEP, { ...every, timeoutMs: patienceMs });
+    let result = await waitForStep(results, STEP, { ...every, timeoutMs: patienceMs }).catch(
+      (err: unknown) => {
+        // The forge can't be reached for now, but there is still time left to look again.
+        if (isTemporary(err) && timeoutMs > patienceMs) return undefined;
+        throw err;
+      },
+    );
     if (!result && timeoutMs > patienceMs) {
       say(
         "nothing back yet. A slow set-up or check can take a while. If the session has already stopped, the routine may have the wrong repository or prompt",

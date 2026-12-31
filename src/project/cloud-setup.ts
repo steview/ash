@@ -218,7 +218,12 @@ export async function setUpCloud(dirs: readonly string[], deps: CloudSetupDeps):
     const tryOne =
       deps.test ??
       (async (project: ProjectSpec, opts: Omit<TrialOptions, "cloneUrl">) => {
-        const c = await connectOne({ forge: project.forge, path: project.path }, exec, env);
+        const c = await connectOne(
+          { forge: project.forge, path: project.path },
+          exec,
+          env,
+          opts.say,
+        );
         return tryRoutine(c.exec, { ...opts, cloneUrl: c.hosts.forge.cloneUrl });
       });
     const passed = await Promise.all(
