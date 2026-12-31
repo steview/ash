@@ -213,6 +213,9 @@ describe("a project's conventions in a run", () => {
     [opened, bodies, pulls, labels] = [[], [], [], ["bug"]];
   });
 
+  let assignees: { login: string }[] = [];
+  const asked: string[] = [];
+
   const go = (build: string): Promise<RunRecord> => {
     const runtime: Exec = async (cmd, args, opts) => {
       if (cmd !== "docker") return exec(cmd, args, opts);
@@ -240,7 +243,14 @@ describe("a project's conventions in a run", () => {
             state: "open",
             html_url: "https://x/issues/5",
             labels: labels.map((name) => ({ name })),
+            assignees,
           }),
+        assign: (_n: number, who: string) => {
+          asked.push(who);
+          return who === "nobody"
+            ? Promise.reject(new Error("no such person"))
+            : Promise.resolve(who);
+        },
         listComments: () => Promise.resolve([]),
         history: () => Promise.resolve({ released: [], written: [] }),
         branchKey: String,
@@ -314,6 +324,20 @@ describe("a project's conventions in a run", () => {
     expect(next).toMatchObject({ outcome: "pr-updated", branch: "fix/5-fix-home" });
     expect(await inOrigin("show", "fix/5-fix-home:home")).toBe("newer");
     expect(bodies[0]?.startsWith(`${ticketMarker(5)}\n`)).toBe(true);
+  });
+
+  it("assigns a ticket as it starts, but never one that is someone's", async () => {
+    await configure("assign: me\n");
+    expect((await go("echo new > home")).outcome).toBe("pr-opened");
+    expect(asked.splice(0)).toEqual(["me"]);
+    assignees = [{ login: "bo" }];
+    await go("echo newer > home");
+    expect(asked).toEqual([]);
+    // Nor does it hold up the work when it can't.
+    assignees = [];
+    await configure("assign: nobody\n");
+    expect((await go("echo newest > home")).outcome).toBe("pr-opened");
+    expect(asked).toEqual(["nobody"]);
   });
 
   it("never overwrites a branch outside its own namespace", async () => {

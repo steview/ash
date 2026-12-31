@@ -96,6 +96,7 @@ interface GlIssue {
   state: string;
   web_url: string;
   labels: string[];
+  assignees?: GlUser[] | null;
   link_type?: string;
   /** `full` is `group/name#12`. */
   references?: { full?: string };
@@ -144,6 +145,7 @@ const toIssue = (i: GlIssue): Issue => ({
   state: i.state === "closed" ? "closed" : "open",
   html_url: i.web_url,
   labels: i.labels.map((name) => ({ name })),
+  assignees: (i.assignees ?? []).map((a) => ({ login: a.username })),
 });
 
 const toComment = (n: GlNote, pageUrl: string): Comment => ({
@@ -402,6 +404,26 @@ export class GitLabHost implements Tracker, Forge {
     return (await this.gl.list<GlIssue>(`${this.project}/issues?state=opened`)).map(toIssue);
   }
 
+  async allIssues(since?: Date): Promise<Issue[]> {
+    const changed = since ? `&updated_after=${since.toISOString()}` : "";
+    return (await this.gl.list<GlIssue>(`${this.project}/issues?state=all${changed}`)).map(toIssue);
+  }
+
+  async assign(n: number, who: string): Promise<string> {
+    const user =
+      who === "me"
+        ? await this.self()
+        : (await this.gl.get<GlUser[]>(`/users?username=${encodeURIComponent(who)}`))[0];
+    if (!user) throw new Error(`GitLab has nobody called ${who}`);
+    const issue = await this.gl.request<GlIssue>("PUT", this.issuePath(n), {
+      assignee_ids: [user.id],
+    });
+    if (issue.assignees?.some((a) => a.id === user.id)) return user.username;
+    throw new Error(
+      `GitLab didn't assign ${user.username}. Check that they are a member of ${this.path}`,
+    );
+  }
+
   async createIssue(issue: NewIssue): Promise<Issue> {
     return toIssue(
       await this.gl.request<GlIssue>("POST", `${this.project}/issues`, {
@@ -509,6 +531,18 @@ export class GitLabHost implements Tracker, Forge {
 
   async labelPull(n: number, labels: readonly string[]): Promise<void> {
     await this.gl.request("PUT", this.mrPath(n), labelEdit({ add: labels }));
+  }
+
+  async readFile(path: string): Promise<string | undefined> {
+    try {
+      const file = await this.gl.get<{ content: string }>(
+        `${this.project}/repository/files/${encodeURIComponent(path)}?ref=HEAD`,
+      );
+      return Buffer.from(file.content, "base64").toString("utf8");
+    } catch (err) {
+      if (err instanceof GitLabError && err.status === 404) return undefined;
+      throw err;
+    }
   }
 
   fileUrl(sha: string, path: string): string {

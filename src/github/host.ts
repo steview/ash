@@ -84,6 +84,7 @@ export class GitHubHost implements Tracker, Forge {
   readonly cloneUrl: string;
   private readonly writers: WriteAccess;
   private readonly log: (line: string) => void;
+  private readonly self: GitHubHostOptions["self"];
 
   constructor(
     private readonly gh: GitHub,
@@ -94,6 +95,7 @@ export class GitHubHost implements Tracker, Forge {
     this.path = this.name;
     this.cloneUrl = `https://github.com/${this.name}.git`;
     this.log = opts.log ?? (() => undefined);
+    this.self = opts.self;
     this.writers = new WriteAccess(async (login) => {
       if (opts.self && (await opts.self()).toLowerCase() === login) return true;
       return this.mayWrite(login);
@@ -225,6 +227,28 @@ export class GitHubHost implements Tracker, Forge {
     return all.filter((i) => !i.pull_request);
   }
 
+  async allIssues(since?: Date): Promise<Issue[]> {
+    const changed = since ? `&since=${since.toISOString()}` : "";
+    const all = await this.gh.list<Issue>(`${repoPath(this.repo)}/issues?state=all${changed}`);
+    return all.filter((i) => !i.pull_request);
+  }
+
+  async assign(n: number, who: string): Promise<string> {
+    if (who === "me" && this.self) {
+      throw new Error(
+        "Ash signs in as a GitHub App, so it can't tell who is running it. Set assign to a person's GitHub name",
+      );
+    }
+    const login = who === "me" ? (await this.gh.get<{ login: string }>("/user")).login : who;
+    const path = `${repoPath(this.repo)}/issues/${String(n)}/assignees`;
+    const issue = await this.gh.request<Issue>("POST", path, { assignees: [login] });
+    // GitHub leaves out people it can't assign, without an error.
+    if (issue.assignees?.some((a) => a.login.toLowerCase() === login.toLowerCase())) return login;
+    throw new Error(
+      `GitHub didn't assign ${login}. Check the name, and that they have access to ${this.name}`,
+    );
+  }
+
   /** GitHub creates labels it doesn't know, without a colour, so Ash's own are made first. */
   async createIssue(issue: NewIssue): Promise<Issue> {
     return this.gh.request<Issue>("POST", `${repoPath(this.repo)}/issues`, issue);
@@ -324,6 +348,18 @@ export class GitHubHost implements Tracker, Forge {
 
   labelPull(n: number, labels: readonly string[]): Promise<void> {
     return setLabels(this.gh, this.repo, n, { add: labels });
+  }
+
+  async readFile(path: string): Promise<string | undefined> {
+    try {
+      const file = await this.gh.get<{ content?: string }>(
+        `${repoPath(this.repo)}/contents/${path}`,
+      );
+      return Buffer.from(file.content ?? "", "base64").toString("utf8");
+    } catch (err) {
+      if (err instanceof GitHubError && err.status === 404) return undefined;
+      throw err;
+    }
   }
 
   fileUrl(sha: string, path: string): string {

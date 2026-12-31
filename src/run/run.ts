@@ -309,7 +309,8 @@ export async function runTicket(
   const basis = basisOf(
     opts.publish,
     opts.agentOverride ?? {},
-    config,
+    // Neither says anything about the work itself.
+    { ...config, board: undefined, assign: undefined },
     issue.title,
     issue.body,
     // Only the words: a reaction to a comment changes nothing.
@@ -407,6 +408,19 @@ export async function runTicket(
         remove: [LABELS.go, LABELS.needsHuman, LABELS.planReview],
         add: labels,
       });
+      if (config.assign && !issue.assignees?.length) {
+        // Who a ticket belongs to never holds up the work.
+        await tracker.assign(ticket.number, config.assign).then(
+          (who) => {
+            log(`Assigned ${record.ticket} to ${who}`);
+          },
+          (err: unknown) => {
+            log(
+              `Could not assign ${record.ticket}: ${err instanceof Error ? err.message : String(err)}`,
+            );
+          },
+        );
+      }
     }
     await run.setUp();
     if (phase.kind === "plan") await run.plan(feedback);

@@ -93,6 +93,12 @@ describe("asking a host again", () => {
     expect(refused.seen).toHaveLength(2);
   });
 
+  it.each(["labels", "assignees"])("repeats adding %s, which twice is the same", async (what) => {
+    const t = answers(broken("ECONNRESET"), status(200, "{}"));
+    await new GitHub("t", HOST, t.f).request("POST", `/repos/o/r/issues/1/${what}`, {});
+    expect(t.seen).toHaveLength(2);
+  });
+
   it("repeats a GraphQL query, but not a mutation", async () => {
     const query = answers(status(502, "<html>"), status(200, '{"data":{"a":1}}'));
     expect(await new Linear("k", undefined, query.f).query("query { a }")).toEqual({ a: 1 });

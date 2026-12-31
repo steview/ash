@@ -91,8 +91,8 @@ const RATE_LIMIT = /rate ?limit/i;
 function repeatable(url: string, init: RequestInit | undefined): boolean {
   if ((init?.method ?? "GET") !== "POST") return true;
   const path = new URL(url).pathname;
-  // Adding labels an issue already has changes nothing.
-  if (/\/issues\/\d+\/labels$/.test(path)) return true;
+  // Adding labels or people an issue already has changes nothing.
+  if (/\/issues\/\d+\/(labels|assignees)$/.test(path)) return true;
   return (
     path.endsWith("/graphql") &&
     typeof init?.body === "string" &&
