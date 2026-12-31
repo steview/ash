@@ -14,10 +14,32 @@ Claude Code's auto mode can block a command in a cloud session, and has blocked 
 To set it up once:
 
 1. Connect GitHub to Claude and install the Claude GitHub App on the repository.
-2. Create a cloud environment for the project. Set the network to Limited with your registries, and add a setup script that installs the stack and any services the check needs, such as Postgres.
+2. Create a cloud environment for the project. Set the network to Limited with your registries, and add a setup script that installs the stack and any services the check needs, such as Postgres. Sessions [don't use the Containerfile](#what-a-session-runs-in), so give both the same versions.
 3. Create a routine on that environment and repository. Its prompt is the text `ash cloud-prompt` prints. Its model is the one every role uses.
 4. Add an API trigger to the routine and generate its token. Put the trigger id in `.ash/config.yml` as `cloud: { routine: trig_… }` (or export it as `ASH_ROUTINE_ID`), and export the token as `ASH_ROUTINE_TOKEN`.
 5. Add a repository ruleset that protects `main` and lets sessions push only `claude/*` branches.
+
+## What a session runs in
+
+**Cloud sessions don't use the project's Containerfile.** On your own machine, Ash creates each container, so it builds the image from `.ash/Containerfile`. Claude creates the machine for a cloud session, and [doesn't yet let anyone replace its image](https://code.claude.com/docs/en/cloud-environments). So the agent and the project's check both run directly on Claude's machine, with what the cloud environment's setup script added to it.
+
+If a project uses containers and cloud sessions, its tools are therefore listed in two places, and nothing in Ash compares them. Code can pass its check in one and fail in the other, or be written against a different version of a tool. What differs:
+
+|                                      | In a container Ash creates    | In a Claude cloud session                    |
+| ------------------------------------ | ----------------------------- | -------------------------------------------- |
+| System and tools                     | `.ash/Containerfile`          | Claude's Ubuntu image, plus the setup script |
+| Services, and settings to reach them | `.ash/services.yml`           | the setup script and `.ash/cloud-start`      |
+| Variables                            | `env` in `.ash/config.yml`    | the cloud environment's own variables        |
+| Network                              | `egress` in `.ash/config.yml` | the cloud environment's network access       |
+| Processor                            | your machine's, often ARM     | x86-64                                       |
+
+To keep the two close:
+
+- **Pin the same versions in both**, and change the setup script whenever the Containerfile or `services.yml` changes. The setup script lives in the cloud environment, not in the repository, so a pull request can't change it.
+- **Let the project pin its own tools where its stack can**, with a version file or a lockfile in the repository. Both places then read the same one.
+- **Run the project's own CI on every pull request**, in the image you treat as the reference.
+
+The same question applies to any other cloud provider Ash supports in future: where the provider lets Ash supply the image, the Containerfile can be used, and where it creates the machine from its own image, it can't.
 
 ## Several repositories
 
