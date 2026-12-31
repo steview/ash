@@ -22,6 +22,11 @@ export interface Issue {
   state: "open" | "closed";
   html_url: string;
   labels: Label[];
+  /** Why it was closed: `not_planned` and `duplicate` mean nobody did it. */
+  state_reason?: string | null;
+  assignees?: { login: string }[] | null;
+  /** GitHub's id for it in its GraphQL API. */
+  node_id?: string;
   /** The name of the tracker it is in, when that isn't the one that was asked. */
   tracker?: string;
   /** GitHub's count of what blocks it, which includes tickets the token can't see. */
@@ -136,6 +141,13 @@ export interface Tracker {
   setBody(n: number, body: string): Promise<void>;
   /** Every open ticket, to find ones that already cover what a plan asks for. */
   openIssues(): Promise<Issue[]>;
+  /** Every ticket, open or closed, or only those that changed since a time. */
+  allIssues(since?: Date): Promise<Issue[]>;
+  /**
+   * Assigns a ticket to someone, by their name in the tracker, or with "me" to
+   * whoever Ash signs in as. Returns who that is. Throws a reason if it can't.
+   */
+  assign(n: number, who: string): Promise<string>;
   createIssue(issue: NewIssue): Promise<Issue>;
   /**
    * Links a ticket to one that must be done first. False if the tracker has no
@@ -194,6 +206,8 @@ export interface Forge {
   setPullBody(n: number, body: string): Promise<void>;
   commentOnPull(n: number, body: string): Promise<Comment>;
   labelPull(n: number, labels: readonly string[]): Promise<void>;
+  /** A file on the default branch, or undefined if it isn't there. */
+  readFile(path: string): Promise<string | undefined>;
   /** The address of a file at a commit, which shows an image in a comment to anyone who can see the project. */
   fileUrl(sha: string, path: string): string;
 }

@@ -290,6 +290,30 @@ export class Store {
     return rows.map((r) => r.ticket);
   }
 
+  /** Each run that was interrupted and hasn't been picked up again since: it is its ticket's latest. */
+  interrupted(): LedgerRow[] {
+    return (
+      this.db
+        .prepare(
+          `SELECT * FROM runs WHERE id IN (SELECT max(id) FROM runs GROUP BY ticket)
+             AND outcome = 'interrupted' ORDER BY id`,
+        )
+        .all() as unknown as Row[]
+    ).map(toLedger);
+  }
+
+  /** How many times in a row a ticket's finished runs were interrupted, up to now. */
+  interruptions(ticket: string): number {
+    const row = this.db
+      .prepare(
+        `SELECT count(*) AS n FROM runs WHERE ticket = ?1 AND outcome = 'interrupted' AND id >
+           (SELECT coalesce(max(id), 0) FROM runs
+              WHERE ticket = ?1 AND state = 'done' AND outcome != 'interrupted')`,
+      )
+      .get(ticket) as unknown as { n: number };
+    return row.n;
+  }
+
   active(): LedgerRow[] {
     return (
       this.db

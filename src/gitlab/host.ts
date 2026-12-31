@@ -13,16 +13,17 @@ import type {
   ReviewComment,
   Tracker,
 } from "../hosts/types.js";
+import { createOnce, HostError, sameComment } from "../util/retry.js";
 
-export class GitLabError extends Error {
+export class GitLabError extends HostError {
   override name = "GitLabError";
   constructor(
-    readonly status: number,
+    status: number,
     readonly method: string,
     readonly path: string,
     detail: string,
   ) {
-    super(`GitLab ${method} ${path} failed with ${String(status)}: ${detail}`);
+    super(status, `GitLab ${method} ${path} failed with ${String(status)}: ${detail}`);
   }
 }
 
@@ -95,6 +96,7 @@ interface GlIssue {
   state: string;
   web_url: string;
   labels: string[];
+  assignees?: GlUser[] | null;
   link_type?: string;
   /** `full` is `group/name#12`. */
   references?: { full?: string };
@@ -143,6 +145,7 @@ const toIssue = (i: GlIssue): Issue => ({
   state: i.state === "closed" ? "closed" : "open",
   html_url: i.web_url,
   labels: i.labels.map((name) => ({ name })),
+  assignees: (i.assignees ?? []).map((a) => ({ login: a.username })),
 });
 
 const toComment = (n: GlNote, pageUrl: string): Comment => ({
@@ -318,8 +321,16 @@ export class GitLabHost implements Tracker, Forge {
 
   async addComment(n: number, body: string): Promise<Comment> {
     const issue = await this.gl.get<GlIssue>(this.issuePath(n));
-    const note = await this.gl.request<GlNote>("POST", `${this.issuePath(n)}/notes`, { body });
-    return toComment(note, issue.web_url);
+    return toComment(await this.addNote(this.issuePath(n), body), issue.web_url);
+  }
+
+  private addNote(on: string, body: string): Promise<GlNote> {
+    const from = Date.now();
+    const notes = `${on}/notes`;
+    return createOnce(
+      () => this.gl.request<GlNote>("POST", notes, { body }),
+      async () => sameComment(await this.gl.list<GlNote>(`${notes}?sort=asc`), body, from),
+    );
   }
 
   async setLabels(n: number, change: LabelChange): Promise<void> {
@@ -391,6 +402,26 @@ export class GitLabHost implements Tracker, Forge {
 
   async openIssues(): Promise<Issue[]> {
     return (await this.gl.list<GlIssue>(`${this.project}/issues?state=opened`)).map(toIssue);
+  }
+
+  async allIssues(since?: Date): Promise<Issue[]> {
+    const changed = since ? `&updated_after=${since.toISOString()}` : "";
+    return (await this.gl.list<GlIssue>(`${this.project}/issues?state=all${changed}`)).map(toIssue);
+  }
+
+  async assign(n: number, who: string): Promise<string> {
+    const user =
+      who === "me"
+        ? await this.self()
+        : (await this.gl.get<GlUser[]>(`/users?username=${encodeURIComponent(who)}`))[0];
+    if (!user) throw new Error(`GitLab has nobody called ${who}`);
+    const issue = await this.gl.request<GlIssue>("PUT", this.issuePath(n), {
+      assignee_ids: [user.id],
+    });
+    if (issue.assignees?.some((a) => a.id === user.id)) return user.username;
+    throw new Error(
+      `GitLab didn't assign ${user.username}. Check that they are a member of ${this.path}`,
+    );
   }
 
   async createIssue(issue: NewIssue): Promise<Issue> {
@@ -473,15 +504,20 @@ export class GitLabHost implements Tracker, Forge {
   }
 
   async createPull(pull: NewPull): Promise<PullRequest> {
-    const mr = await this.gl.request<GlMergeRequest>("POST", `${this.project}/merge_requests`, {
-      source_branch: pull.head,
-      target_branch: pull.base,
-      // GitLab marks a merge request as a draft by its title.
-      title: pull.draft ? `Draft: ${pull.title}` : pull.title,
-      description: pull.body,
-      remove_source_branch: true,
-    });
-    return toPull(mr);
+    return createOnce(
+      async () =>
+        toPull(
+          await this.gl.request<GlMergeRequest>("POST", `${this.project}/merge_requests`, {
+            source_branch: pull.head,
+            target_branch: pull.base,
+            // GitLab marks a merge request as a draft by its title.
+            title: pull.draft ? `Draft: ${pull.title}` : pull.title,
+            description: pull.body,
+            remove_source_branch: true,
+          }),
+        ),
+      async () => (await this.openPulls()).find((p) => p.head.ref === pull.head),
+    );
   }
 
   async setPullBody(n: number, body: string): Promise<void> {
@@ -490,12 +526,23 @@ export class GitLabHost implements Tracker, Forge {
 
   async commentOnPull(n: number, body: string): Promise<Comment> {
     const mr = await this.gl.get<GlMergeRequest>(this.mrPath(n));
-    const note = await this.gl.request<GlNote>("POST", `${this.mrPath(n)}/notes`, { body });
-    return toComment(note, mr.web_url);
+    return toComment(await this.addNote(this.mrPath(n), body), mr.web_url);
   }
 
   async labelPull(n: number, labels: readonly string[]): Promise<void> {
     await this.gl.request("PUT", this.mrPath(n), labelEdit({ add: labels }));
+  }
+
+  async readFile(path: string): Promise<string | undefined> {
+    try {
+      const file = await this.gl.get<{ content: string }>(
+        `${this.project}/repository/files/${encodeURIComponent(path)}?ref=HEAD`,
+      );
+      return Buffer.from(file.content, "base64").toString("utf8");
+    } catch (err) {
+      if (err instanceof GitLabError && err.status === 404) return undefined;
+      throw err;
+    }
   }
 
   fileUrl(sha: string, path: string): string {

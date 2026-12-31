@@ -15,6 +15,8 @@ import { run, type Exec, type ExecResult } from "../util/exec.js";
 
 const TRANSFER = "/ash/transfer";
 const BUNDLE = "work.bundle";
+/** Where Ash's own repository keeps the commit each finished step ended on. */
+const STEPS = "refs/ash/steps/";
 const TIMEOUT_MS = 10 * 60_000;
 
 export interface WorkspaceOptions {
@@ -54,10 +56,20 @@ export class Workspace {
     return this.opts.store;
   }
 
-  /** Makes Ash's own repository. `known` are commits it and the workspace both start with. */
-  async setUp(mirror: string, known: readonly string[]): Promise<void> {
-    await rm(this.store, { recursive: true, force: true });
-    await run(this.execFn, "git", ["clone", "--quiet", "--bare", mirror, this.store]);
+  /**
+   * Makes Ash's own repository. `known` are commits it and the workspace both
+   * start with. With `resume`, keeps the one an earlier run left, and gives the
+   * workspace that run's commits. Only for before a worker starts.
+   */
+  async setUp(mirror: string, known: readonly string[], resume = false): Promise<void> {
+    if (resume) {
+      const steps = `+${STEPS}*:${STEPS}*`;
+      const fetch = ["fetch", "--quiet", "--no-tags", this.store, steps];
+      await run(this.execFn, "git", ["-C", this.opts.dir, ...fetch]);
+    } else {
+      await rm(this.store, { recursive: true, force: true });
+      await run(this.execFn, "git", ["clone", "--quiet", "--bare", mirror, this.store]);
+    }
     this.known = [...new Set(known)];
   }
 
@@ -114,7 +126,22 @@ export class Workspace {
 
   /** Checks a commit out from Ash's own repository, to a folder that workers don't see. */
   async checkOut(commit: string, dir: string): Promise<void> {
+    // An earlier run may have left one there, whose folder is gone.
+    await this.own("worktree", "prune");
     await this.own("worktree", "add", "--quiet", "--detach", dir, commit);
+  }
+
+  /** Copies the current commit to Ash's own repository, for a later run to go back to. */
+  async keep(step: number): Promise<string> {
+    const head = await this.bring();
+    await this.own("update-ref", `${STEPS}${String(step)}`, head);
+    return head;
+  }
+
+  /** Puts the workspace at a commit that `keep` copied. */
+  async goTo(head: string): Promise<void> {
+    await this.git("reset", "--quiet", "--hard", commitId(head));
+    await this.git("clean", "--quiet", "-fd");
   }
 
   private async has(commit: string): Promise<boolean> {

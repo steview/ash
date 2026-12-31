@@ -8,6 +8,11 @@
 - **Records** every run in a ledger from real clocks and outcomes. `ash ledger` prints it.
 - **Tidies** labels that no longer match what is happening: a "working" label with no run, "PR open" when the pull request was closed, and Ash's labels on closed tickets. A ticket whose run failed loses `ash:go`, so it isn't retried in a loop.
 - **Redraws** an epic's dependency tree when one of its tickets finishes, and every few minutes. A ticket waiting on a blocker starts by itself once the blocker closes, if it has `ash:go`.
+- **Updates** the [project board](project-boards.md), if a project's config names one.
+
+## Interruptions
+
+If a code host or tracker still can't be reached after [a few tries](running-a-ticket.md#when-a-code-host-or-tracker-cant-be-reached), the ticket's run ends as `interrupted`. Its finished work is kept and it stays labelled as being worked on. `ash serve` carries on with it from the step that failed after 5 minutes, then 15, 30, 60 and 120 if it is interrupted again, also if Ash restarts in between. Adding `ash:go` makes it carry on at once. After the sixth interruption in a row, the run fails, and Ash says so on the ticket. The status page shows interrupted tickets with those that haven't started.
 
 ## Usage guard
 

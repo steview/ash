@@ -8,6 +8,8 @@ import {
 import { GitHub, parseRepo, resolveToken } from "../github/client.js";
 import { connectOne } from "../hosts/connect.js";
 import type { ProjectSpec } from "../hosts/resolve.js";
+import { matchColumns, STATES } from "../board/rules.js";
+import type { BoardSettings } from "./config.js";
 import type { Exec } from "../util/exec.js";
 import { doctor, type DoctorReport } from "./doctor.js";
 
@@ -39,9 +41,14 @@ export async function diagnose(
       gh = asError(err);
     }
   }
+  const connected = project
+    ? await connectOne(project, exec, env).catch((err: unknown) => asError(err))
+    : undefined;
   const hosts =
     project && (project.forge !== "github" || project.linearTeam)
-      ? await connectOne(project, exec, env).then((c) => c.hosts, asError)
+      ? connected instanceof Error
+        ? connected
+        : connected?.hosts
       : undefined;
   return doctor({
     exec,
@@ -51,6 +58,19 @@ export async function diagnose(
     ...(gh ? { gh } : {}),
     ...(hosts ? { hosts } : {}),
     ...(repo ? { repo } : {}),
+    ...(connected && !(connected instanceof Error)
+      ? {
+          board: async (settings: BoardSettings): Promise<string> => {
+            const board = await connected.board(settings.url);
+            const cannot = board.whyNotFrom(connected.hosts.tracker);
+            if (cannot) throw new Error(cannot);
+            const { columns, readOnly } = await board.read();
+            if (readOnly) throw new Error(readOnly);
+            const used = matchColumns(settings.columns, columns);
+            return `Project board: Ash can change ${board.name}, and uses its columns ${[...new Set(STATES.map((s) => used[s][0]))].join(", ")}`;
+          },
+        }
+      : {}),
     ...(app && gh && !(gh instanceof Error) ? { app } : {}),
   });
 }

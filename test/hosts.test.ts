@@ -1,4 +1,6 @@
 import { describe, expect, it } from "vitest";
+import { GitHubError, type GitHub } from "../src/github/client.js";
+import { GitHubHost } from "../src/github/host.js";
 import { GitLab, GitLabHost, toConversation, toPull } from "../src/gitlab/host.js";
 import { parseProject, parseTicket, projectName, splitPath } from "../src/hosts/resolve.js";
 import { hideMarker, Linear, LinearTracker, showMarker } from "../src/linear/host.js";
@@ -288,5 +290,69 @@ describe("branch names", () => {
     expect(isTicketBranch("ash/ash-12-x", 12)).toBe(false);
     const linear = new LinearTracker(new Linear("k"), "ASH");
     expect(linear.branchKey(12)).toBe("ash-12");
+  });
+});
+
+describe("assigning tickets", () => {
+  const github = (assigned: string[], self?: () => Promise<string>) => {
+    const sent: unknown[] = [];
+    const gh = {
+      get: () => Promise.resolve({ login: "Ada" }),
+      request: (_m: string, path: string, body: unknown) => {
+        sent.push([path, body]);
+        return Promise.resolve({ assignees: assigned.map((login) => ({ login })) });
+      },
+    } as unknown as GitHub;
+    const host = new GitHubHost(gh, { owner: "o", name: "r" }, self ? { self } : {});
+    return { host, sent };
+  };
+
+  it("assigns whoever Ash signs in as on GitHub, unless that is an App", async () => {
+    const { host, sent } = github(["ada"]);
+    expect(await host.assign(4, "me")).toBe("Ada");
+    expect(sent).toEqual([["/repos/o/r/issues/4/assignees", { assignees: ["Ada"] }]]);
+    const app = github(["bo"], () => Promise.resolve("ash[bot]")).host;
+    await expect(app.assign(4, "me")).rejects.toThrow("Set assign to a person's GitHub name");
+    expect(await app.assign(4, "bo")).toBe("bo");
+  });
+
+  it("notices when GitHub leaves someone out", async () => {
+    await expect(github([]).host.assign(4, "stranger")).rejects.toThrow("didn't assign stranger");
+  });
+
+  it("finds people by name on GitLab and Linear", async () => {
+    const gl = fakeFetch((c) =>
+      c.url.includes("/users?")
+        ? [{ id: 7, username: "bo" }]
+        : { labels: [], assignees: [{ id: 7 }] },
+    );
+    expect(await new GitLabHost(new GitLab("t", undefined, gl.fetch), "g/a").assign(3, "bo")).toBe(
+      "bo",
+    );
+    expect(gl.calls.at(-1)?.body).toEqual({ assignee_ids: [7] });
+
+    const ln = fakeFetch((c) => {
+      const { query } = c.body as { query: string };
+      if (query.includes("viewer")) return { data: { viewer: { id: "u1", displayName: "ada" } } };
+      if (query.includes("users(")) return { data: { users: { nodes: [] } } };
+      return { data: { issue: { id: "i1" }, issueUpdate: { success: true } } };
+    });
+    const linear = new LinearTracker(new Linear("k", undefined, ln.fetch), "ASH");
+    expect(await linear.assign(5, "me")).toBe("ada");
+    expect(ln.calls.at(-1)?.body).toMatchObject({ variables: { input: { assigneeId: "u1" } } });
+    await expect(linear.assign(5, "nobody")).rejects.toThrow("nobody");
+  });
+});
+
+describe("reading a file on the default branch", () => {
+  it("decodes it, and tells a missing one from other trouble", async () => {
+    const host = (answer: () => Promise<unknown>) =>
+      new GitHubHost({ get: answer } as unknown as GitHub, { owner: "o", name: "r" });
+    const content = Buffer.from("base: café\n").toString("base64");
+    expect(await host(() => Promise.resolve({ content })).readFile("a")).toBe("base: café\n");
+    const failing = (status: number) =>
+      host(() => Promise.reject(new GitHubError(status, "GET", "/x", "no"))).readFile("a");
+    expect(await failing(404)).toBeUndefined();
+    await expect(failing(500)).rejects.toThrow("500");
   });
 });

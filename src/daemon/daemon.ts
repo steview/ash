@@ -8,7 +8,8 @@ import { learnKey, type TicketRef } from "../naming.js";
 import type { AgentUsage } from "../agents/usage.js";
 import type { RunRecord } from "../run/run.js";
 import { clock, pauseFor, type Pause } from "./guard.js";
-import type { Store } from "./store.js";
+import { isTemporary } from "../util/retry.js";
+import type { LedgerRow, Store } from "./store.js";
 
 export interface DaemonOptions {
   store: Store;
@@ -21,6 +22,7 @@ export interface DaemonOptions {
     ticket: TicketRef,
     hosts: Hosts,
     onUsage: (usage: AgentUsage) => void,
+    attempt: Attempt,
   ) => Promise<RunRecord>;
   /** Learns from a pull request people have finished with. Unset means Ash never does. */
   learn?: DaemonOptions["runTicket"];
@@ -32,6 +34,14 @@ export interface DaemonOptions {
   treeEvery?: number;
   now?: () => Date;
   log?: (line: string) => void;
+}
+
+/** Where a run stands among those that a code host or tracker cut short. */
+export interface Attempt {
+  /** The one before was interrupted, so this one carries on from it. */
+  carryOn: boolean;
+  /** The ticket is run again by itself if this one is interrupted too. */
+  comesBack: boolean;
 }
 
 /** Something Ash can't move on by itself, and what would. */
@@ -72,6 +82,9 @@ export const pullKey = (hosts: Hosts, n: number): string => `${hosts.forge.path}
 
 /** How long after a pull request closes Ash learns from it. */
 const LEARN_AFTER_MS = 10 * 60_000;
+
+/** How long an interrupted ticket waits before each further run, in minutes. */
+const CARRY_ON_AFTER = [5, 15, 30, 60, 120];
 
 const isPullKey = (key: string): boolean => /!\d+$/.test(key);
 
@@ -160,7 +173,15 @@ export class Daemon {
       pause: this.pause,
       stopping: this.draining,
       waiting: idle([...this.waiting.values()].flatMap((w) => w.items)),
-      held: idle([...this.held.values()].flat()),
+      held: [
+        ...idle([...this.held.values()].flat()),
+        ...this.opts.store.interrupted().map((r) => ({
+          key: r.ticket,
+          title: r.title ?? r.ticket,
+          url: r.url ?? "",
+          why: `Interrupted: a code host or tracker didn't answer. Ash carries on by itself after ${clock(this.carriesOnAt(r))}`,
+        })),
+      ],
     };
   }
 
@@ -244,12 +265,15 @@ export class Daemon {
   private async claimReleased(repo: Hosts): Promise<void> {
     const released = await repo.tracker.issuesWithLabel(LABELS.go);
     const releasedKeys = new Set(released.map((i) => ticketKey(repo, i.number)));
+    const interrupted = this.carryOn(repo);
     for (const key of await this.claimConflicted(repo)) releasedKeys.add(key);
     const active = new Set(this.opts.store.active().map((r) => r.ticket));
     for (const issue of released) {
       const key = ticketKey(repo, issue.number);
       // Already queued or running: a run looks again as it starts, so don't ask every poll.
       if (active.has(key)) continue;
+      const cut = interrupted.get(key);
+      if (cut && !(await this.releasedSince(repo, issue.number, cut))) continue;
       if (this.skip(key, await this.whyNot(repo, issue))) continue;
       if (this.opts.store.claim(key, this.now(), aboutIssue(issue)) !== undefined) {
         this.log(`${key}: queued "${issue.title}"`);
@@ -259,18 +283,50 @@ export class Daemon {
       repo,
       released.flatMap((issue) => {
         const key = ticketKey(repo, issue.number);
-        const why = active.has(key) ? undefined : this.skipped.get(key);
+        const why = active.has(key) || interrupted.has(key) ? undefined : this.skipped.get(key);
         return why ? [{ key, ...aboutIssue(issue), why }] : [];
       }),
     );
     // A person took ash:go off a ticket that hadn't started yet: drop it from the queue.
     for (const run of this.opts.store.active()) {
       if (run.state !== "queued" || !run.ticket.startsWith(`${repo.forge.path}#`)) continue;
-      if (!releasedKeys.has(run.ticket)) {
+      if (!releasedKeys.has(run.ticket) && !this.opts.store.interruptions(run.ticket)) {
         this.opts.store.cancel(run.id, this.now(), "ash:go was removed before it started");
         this.log(`${run.ticket}: dropped from the queue: ash:go was removed`);
       }
     }
+  }
+
+  private carriesOnAt(run: LedgerRow): Date {
+    const tries = this.opts.store.interruptions(run.ticket);
+    const minutes = CARRY_ON_AFTER[tries - 1] ?? 0;
+    return new Date(Date.parse(run.endedAt ?? run.queuedAt) + minutes * 60_000);
+  }
+
+  /** Queues interrupted tickets whose wait is over, and returns the rest, by key. */
+  private carryOn(repo: Hosts): Map<string, LedgerRow> {
+    const waiting = new Map<string, LedgerRow>();
+    for (const run of this.interruptedIn(repo)) {
+      if (this.carriesOnAt(run) > this.now()) {
+        waiting.set(run.ticket, run);
+        continue;
+      }
+      const about = run.title === null ? undefined : { title: run.title, url: run.url ?? "" };
+      if (this.opts.store.claim(run.ticket, this.now(), about) !== undefined) {
+        this.log(`${run.ticket}: queued: carrying on after it was interrupted`);
+      }
+    }
+    return waiting;
+  }
+
+  private interruptedIn(repo: Hosts): LedgerRow[] {
+    return this.opts.store.interrupted().filter((r) => r.ticket.startsWith(`${repo.forge.path}#`));
+  }
+
+  /** Whether a person added ash:go after a run was interrupted, so that Ash needn't wait. */
+  private async releasedSince(repo: Hosts, n: number, run: LedgerRow): Promise<boolean> {
+    const { released } = await repo.tracker.history(n);
+    return released.some((a) => Date.parse(a.at) > Date.parse(run.endedAt ?? ""));
   }
 
   /** Finds what is waiting for a person: plans, questions, pull requests and proposed rules. */
@@ -344,10 +400,11 @@ export class Daemon {
       (i) => !has(i, LABELS.go) && !has(i, LABELS.needsHuman) && !has(i, LABELS.running),
     );
     if (!waiting.length) return keys;
+    const interrupted = new Set(this.interruptedIn(repo).map((r) => r.ticket));
     const open = await repo.forge.openPulls();
     for (const issue of waiting) {
       const key = ticketKey(repo, issue.number);
-      if (this.settling(key)) continue;
+      if (this.settling(key) || interrupted.has(key)) continue;
       const branchKey = repo.tracker.branchKey(issue.number);
       const listed = open.find((p) => isTicketPull(p, branchKey));
       if (!listed) continue;
@@ -409,12 +466,15 @@ export class Daemon {
   }
 
   private async execute(id: number, key: string, ticket: TicketRef, repo: Hosts): Promise<void> {
+    const tries = this.opts.store.interruptions(key);
+    const comesBack = !isPullKey(key) && tries < CARRY_ON_AFTER.length;
     try {
       const work = isPullKey(key) ? this.opts.learn : this.opts.runTicket;
       if (!work) throw new Error("learning from pull requests is off");
-      const record = await work(ticket, repo, (usage) => {
+      const onUsage = (usage: AgentUsage): void => {
         this.opts.store.recordUsage(id, usage, this.now());
-      });
+      };
+      const record = await work(ticket, repo, onUsage, { carryOn: tries > 0, comesBack });
       this.opts.store.finish(id, this.now(), {
         phase: record.phase,
         outcome: record.outcome,
@@ -425,6 +485,15 @@ export class Daemon {
       this.log(`${key}: ${record.outcome}${record.pullRequest ? ` ${record.pullRequest}` : ""}`);
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
+      if (comesBack && isTemporary(err)) {
+        this.opts.store.finish(id, this.now(), { outcome: "interrupted", error: message });
+        this.finishedAt.set(key, this.now().getTime());
+        this.log(`${key}: interrupted: ${message}`);
+        this.log(
+          `${key}: Ash carries on by itself in ${String(CARRY_ON_AFTER[tries] ?? 0)} minutes`,
+        );
+        return;
+      }
       this.opts.store.finish(id, this.now(), { outcome: "failed", error: message });
       this.log(`${key}: failed: ${message}`);
       if (isPullKey(key)) {
@@ -432,7 +501,9 @@ export class Daemon {
         return;
       }
       // Never leave ash:go on a ticket that just failed, or the next poll starts it again.
-      await repo.tracker.setLabels(ticket.number, { remove: [LABELS.go] }).catch(() => undefined);
+      // An interrupted run also left its working label.
+      const remove = [LABELS.go, ...(tries ? [LABELS.running, LABELS.planning] : [])];
+      await repo.tracker.setLabels(ticket.number, { remove }).catch(() => undefined);
     }
     if (isPullKey(key)) return;
     this.finishedAt.set(key, this.now().getTime());
@@ -452,7 +523,8 @@ export class Daemon {
     const runningHere = new Set(
       this.opts.store
         .active()
-        .filter((r) => r.state === "running")
+        .filter((r) => r.state === "running" || this.opts.store.interruptions(r.ticket) > 0)
+        .concat(this.opts.store.interrupted())
         .map((r) => r.ticket),
     );
     for (const label of [LABELS.running, LABELS.planning]) {
