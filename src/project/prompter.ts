@@ -1,4 +1,4 @@
-import { confirm, note, select, text } from "@clack/prompts";
+import { confirm, note, password, select, text } from "@clack/prompts";
 
 export interface Choice<T extends string> {
   value: T;
@@ -16,6 +16,8 @@ export interface Prompter {
       validate?: (value: string) => string | undefined;
     },
   ): Promise<string>;
+  /** Like `text`, for a secret: what is typed or pasted never shows. */
+  secret(message: string, validate: (value: string) => string | undefined): Promise<string>;
   confirm(message: string, initial: boolean): Promise<boolean>;
   select<T extends string>(message: string, choices: readonly Choice<T>[], initial: T): Promise<T>;
   note(message: string, title?: string): void;
@@ -41,6 +43,8 @@ export const terminalPrompter: Prompter = {
         validate: (v) => opts.validate?.((v ?? "").trim()),
       }),
     ).trim(),
+  secret: async (message, validate) =>
+    answered(await password({ message, validate: (v) => validate((v ?? "").trim()) })).trim(),
   confirm: async (message, initial) => answered(await confirm({ message, initialValue: initial })),
   select: async <T extends string>(message: string, choices: readonly Choice<T>[], initial: T) =>
     answered(

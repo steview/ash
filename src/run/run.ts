@@ -14,13 +14,7 @@ import {
   waitForStep,
   type CheckReport,
 } from "../cloud/cloud.js";
-import {
-  buildableInCloud,
-  CONTAINER_INPUT,
-  containerNote,
-  containerScript,
-  type ImageSource,
-} from "../cloud/container.js";
+import { CONTAINER_INPUT, containerFor, containerNote, noStackImage } from "../cloud/container.js";
 import type { AgentProvider } from "../agents/types.js";
 import { describeLimits, type AgentUsage } from "../agents/usage.js";
 import { EXTRA_CA_FILE, hash, workerContainerfile } from "../docker/images.js";
@@ -75,12 +69,7 @@ import {
   creditsAgent,
   type Identity,
 } from "../project/identity.js";
-import {
-  loadServices,
-  parseServices,
-  workerEnvFromServices,
-  type Service,
-} from "../project/services.js";
+import { loadServices, workerEnvFromServices, type Service } from "../project/services.js";
 import { isShared, locate, readShared } from "../project/shared.js";
 import { run, type Exec, type ExecResult } from "../util/exec.js";
 import { insidePath, readInside, readRegular, writeInside } from "../util/files.js";
@@ -924,22 +913,15 @@ class TicketRun {
    * containers here, its files come from the base, never from the branch.
    */
   private async containerForCloud(): Promise<string> {
-    const { image, services } = this.config;
-    const source: ImageSource = isShared(image)
-      ? { containerfile: await readShared(image, this.env) }
-      : { containerfile: await this.fileAt(this.record.base, image), context: ".ash" };
-    if (!source.containerfile.trim()) throw new Error(noStackImage(this.config));
-    buildableInCloud(source, image);
-    // Learning only reads, so it needs no database or other service.
-    if (this.record.phase !== "learn")
-      this.services = parseServices(await this.fileAt(this.record.base, services));
-    return containerScript({
-      source,
+    const { script, services } = await containerFor(this.config, {
       base: this.record.base,
-      services: this.services,
-      config: this.config,
       ticket: this.record.ticket,
+      fileAt: (path) => this.fileAt(this.record.base, path),
+      env: this.env,
+      services: this.record.phase !== "learn",
     });
+    this.services = services;
+    return script;
   }
 
   private async setUpContainers(): Promise<void> {
@@ -2627,9 +2609,6 @@ async function prepareWorkspace(
   await git("config", "user.name", identity.name);
   await git("config", "user.email", identity.email);
 }
-
-const noStackImage = (config: Config): string =>
-  `No stack image: ${config.image} is missing on ${config.base}. Run \`ash init\` in the project's checkout and get what it writes onto ${config.base}, or set "image" in .ash/config.yml.`;
 
 async function buildImages(
   docker: Docker,

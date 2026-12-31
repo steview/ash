@@ -1,4 +1,4 @@
-import { chmod, mkdir, writeFile } from "node:fs/promises";
+import { appendFile, chmod, mkdir, readFile, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { openCodeModelProblem } from "../agents/opencode.js";
@@ -26,7 +26,7 @@ export function missingSecrets(
   if (cloud)
     need(
       routineOf(config.cloud, env).tokenEnv,
-      "generate it on the routine's API trigger, at claude.ai/code/routines",
+      "run `ash cloud-setup`, which helps you make the routine and saves its token",
     );
   else {
     const agents = ROLES.map((r) => agentSettings(config, r));
@@ -79,4 +79,33 @@ export async function createSecretsFile(
   }
   await chmod(path, 0o600);
   return true;
+}
+
+/** The names of the variables a secrets file gives a value. Their values go nowhere. */
+export async function savedNames(path: string): Promise<Set<string>> {
+  const text = await readFile(path, "utf8").catch((err: unknown) => {
+    if ((err as NodeJS.ErrnoException).code === "ENOENT") return "";
+    throw err;
+  });
+  const names = new Set<string>();
+  // The last line for a name is the one that counts when the file is loaded.
+  for (const [, name, value] of text.matchAll(/^[ \t]*(?:export[ \t]+)?(\w+)=(.*)$/gm))
+    if (name && value !== undefined)
+      names[/^(''|"")?\s*(#.*)?$/.test(value) ? "delete" : "add"](name);
+  return names;
+}
+
+/**
+ * Adds one secret to the end of the secrets file, which only its owner can
+ * then read. A line already there for the same name stays, and no longer counts.
+ */
+export async function saveSecret(path: string, name: string, value: string): Promise<void> {
+  // It becomes a line of shell that people load.
+  if (!/^\w+$/.test(name) || !/^[\w.-]+$/.test(value))
+    throw new Error(`${name} can't be saved: it has characters a token doesn't have`);
+  await mkdir(join(path, ".."), { recursive: true });
+  // Made private before the secret goes in.
+  await appendFile(path, "", { mode: 0o600 });
+  await chmod(path, 0o600);
+  await appendFile(path, `\nexport ${name}='${value}'\n`);
 }

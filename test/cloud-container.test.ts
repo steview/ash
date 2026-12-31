@@ -14,6 +14,7 @@ import { setupScriptFor } from "../src/cloud/setup-script.js";
 import { parseConfig } from "../src/project/config.js";
 import { parseServices } from "../src/project/services.js";
 import { exec, run } from "../src/util/exec.js";
+import { fakeDocker } from "./fake-docker.js";
 
 describe("the images a Containerfile builds on", () => {
   it("finds each one from elsewhere, once, and leaves out its own stages", () => {
@@ -48,31 +49,6 @@ describe("the images a Containerfile builds on", () => {
   });
 });
 
-/**
- * Stands in for Docker: writes down what it was asked, and runs what should
- * run in a container on this machine instead.
- */
-const FAKE_DOCKER = `#!/usr/bin/env bash
-echo "$*" >> "$FAKE/calls"
-case "$1" in
-  info) exit 0 ;;
-  image) exit 1 ;;
-  build) if [ -e "$FAKE/no-build" ]; then echo "error: no such package"; exit 1; fi ;;
-  inspect) [ -e "$FAKE/running" ] && echo true ;;
-  run) case "$*" in *"--name ash-project"*) touch "$FAKE/running" ;; esac ;;
-  exec)
-    # What Ash sets up as the container's root has no place on this machine.
-    case "$*" in *"--user root"*) exit 0 ;; esac
-    shift
-    while [ "$1" != ash-project ]; do
-      case "$1" in ash-service-*) exit 0 ;; --env) export "$2"; shift ;; esac
-      shift
-    done
-    shift
-    IN_CONTAINER=yes exec "$@" ;;
-esac
-`;
-
 const SOURCE = { containerfile: "FROM node:22\nCOPY tool /tool\n", context: ".ash" };
 
 /** A session that starts, does nothing, and finishes. */
@@ -82,10 +58,7 @@ async function session(prepare: (fake: string) => Promise<void> = () => Promise.
     run(exec, "git", ["-C", dir, "-c", "user.name=t", "-c", "user.email=t@t", ...args]);
   const forge = join(root, "forge.git");
   const seed = join(root, "seed");
-  const bin = join(root, "bin");
-  const fake = join(root, "fake");
-  await mkdir(bin);
-  await mkdir(fake);
+  const { fake, env: fakeEnv } = await fakeDocker(root);
   await run(exec, "git", ["init", "--quiet", "--bare", "--initial-branch=main", forge]);
   await run(exec, "git", ["init", "--quiet", "--initial-branch=main", seed]);
   await mkdir(join(seed, ".ash"));
@@ -124,20 +97,14 @@ async function session(prepare: (fake: string) => Promise<void> = () => Promise.
     run_checks: "",
   });
 
-  await writeFile(join(bin, "docker"), FAKE_DOCKER);
-  // Tests don't run as root, and nothing here needs another owner.
-  await writeFile(join(bin, "chown"), "#!/bin/sh\n");
-  for (const f of ["docker", "chown"]) await chmod(join(bin, f), 0o755);
   await prepare(fake);
   const clone = join(root, "clone");
   await run(exec, "git", ["clone", "--quiet", forge, clone]);
   const env = {
     ...process.env,
-    FAKE: fake,
-    PATH: `${bin}:${process.env.PATH ?? ""}`,
+    ...fakeEnv,
     ASH_DIR: join(root, "ash"),
     ASH_WORKSPACE: join(root, "workspace"),
-    GIT_CONFIG_GLOBAL: join(root, "gitconfig"),
   };
   const bash = (script: string) => exec("bash", ["-c", script], { cwd: clone, env });
   // A file of its own, because test files run at once and share /tmp.

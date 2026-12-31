@@ -8,7 +8,8 @@
  */
 
 import type { Config } from "../project/config.js";
-import { workerEnvFromServices, type Service } from "../project/services.js";
+import { parseServices, workerEnvFromServices, type Service } from "../project/services.js";
+import { isShared, readShared } from "../project/shared.js";
 import { ashLayer, hash } from "../docker/images.js";
 
 /** Its input's name in a step: the script that builds and starts everything. */
@@ -219,6 +220,39 @@ ${config.caches
   )
   .join("")}`;
 }
+
+/** The step's script and its services, from the project's own files at the base commit. */
+export async function containerFor(
+  config: Config,
+  opts: {
+    base: string;
+    ticket: string;
+    /** A file's text at the base commit, or "" if it isn't there. */
+    fileAt: (path: string) => Promise<string>;
+    env: NodeJS.ProcessEnv;
+    /** False where the session only reads, and needs no database or other service. */
+    services: boolean;
+  },
+): Promise<{ script: string; services: Service[] }> {
+  const { image } = config;
+  const source: ImageSource = isShared(image)
+    ? { containerfile: await readShared(image, opts.env) }
+    : { containerfile: await opts.fileAt(image), context: ".ash" };
+  if (!source.containerfile.trim()) throw new Error(noStackImage(config));
+  buildableInCloud(source, image);
+  const services = opts.services ? parseServices(await opts.fileAt(config.services)) : [];
+  const script = containerScript({
+    source,
+    base: opts.base,
+    services,
+    config,
+    ticket: opts.ticket,
+  });
+  return { script, services };
+}
+
+export const noStackImage = (config: Config): string =>
+  `No stack image: ${config.image} is missing on ${config.base}. Run \`ash init\` in the project's checkout and get what it writes onto ${config.base}, or set "image" in .ash/config.yml.`;
 
 /** /ash/run: runs one command in the project's container, from the same folder of the checkout. */
 export const RUN_SCRIPT = `#!/usr/bin/env bash

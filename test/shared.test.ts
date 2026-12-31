@@ -63,6 +63,7 @@ function person(answers: Record<string, string | boolean>) {
     text: (message, opts) => answer(message, opts?.initial ?? ""),
     confirm: answer,
     select: (message, _choices, initial) => answer(message, initial),
+    secret: () => Promise.reject(new Error("ash init asks for no secret")),
     note: () => undefined,
   };
   return { ask, asked };
