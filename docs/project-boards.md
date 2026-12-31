@@ -40,7 +40,10 @@
 
 If something is wrong, such as a missing permission or a column that isn't there, `ash serve` logs it and shows it on the [status page](control-plane.md#status-page), and tickets carry on as usual. It tries again five minutes later.
 
-GitHub Projects have automations of their own, under **Workflows** in the board's menu. If "Auto-close issue" is on there, GitHub closes an epic when Ash moves it to Done.
+GitHub Projects have automations of their own, under **Workflows** in the board's menu, and new boards start with some of them on. Two are worth knowing about:
+
+- **Auto-close issue** closes a ticket when its card moves to Done. That includes an epic that Ash moves there because all its tickets are done, and any card a person moves there by hand.
+- **Pull request linked to issue** moves a ticket to In progress when a pull request is linked to it, even an old one that was closed. Where that isn't the ticket's real state, Ash puts it back within five minutes. Turn the rule off to avoid the flicker.
 
 ## Choose the columns
 
