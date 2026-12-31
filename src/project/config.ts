@@ -2,6 +2,7 @@ import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { parse } from "yaml";
 import { z } from "zod";
+import { BOARD_ADDRESS_RULE, boardAddress } from "../board/address.js";
 import { ROUTINE_TOKEN_NAME, ROUTINE_TOKEN_NAME_RULE } from "../cloud/cloud.js";
 import type { Severity } from "../security/scan.js";
 import {
@@ -108,6 +109,39 @@ const PullsSchema = z
   })
   .strict();
 
+/** A board column's name, or several: the first is where Ash puts tickets. */
+const ColumnSchema = z
+  .union([z.string().min(1), z.array(z.string().min(1)).min(1)])
+  .transform((c) => (typeof c === "string" ? [c] : c))
+  .optional();
+
+/** A project board that `ash serve` keeps up to date. See docs/project-boards.md. */
+const BoardSchema = z
+  .object({
+    /** The board's address, such as https://github.com/users/you/projects/3. */
+    url: z.string().refine((u) => boardAddress(u) !== undefined, BOARD_ADDRESS_RULE),
+    /** Tickets with any of these labels are left off. */
+    exclude: z.array(z.string().min(1)).default([]),
+    /**
+     * Which column shows each state. Unset states use the board's usual names;
+     * planning, building, waiting and review otherwise go with in_progress.
+     */
+    columns: z
+      .object({
+        not_started: ColumnSchema,
+        in_progress: ColumnSchema,
+        planning: ColumnSchema,
+        building: ColumnSchema,
+        waiting: ColumnSchema,
+        review: ColumnSchema,
+        done: ColumnSchema,
+      })
+      .strict()
+      .default({}),
+  })
+  .strict();
+export type BoardSettings = z.infer<typeof BoardSchema>;
+
 export const ROLES = ["plan", "build", "code_review", "correctness_review", "learn"] as const;
 export type Role = (typeof ROLES)[number];
 
@@ -200,6 +234,13 @@ export const ConfigSchema = z
       })
       .strict()
       .default({ secrets: true, dependencies: true, severity: "high" satisfies Severity }),
+    /** Keep a project board up to date with the project's tickets. Unset means none. */
+    board: BoardSchema.optional(),
+    /**
+     * Who to assign a ticket to when Ash starts it, if it is nobody's yet: "me"
+     * for whoever Ash signs in as, or a person's name in the tracker.
+     */
+    assign: z.string().min(1).optional(),
     /**
      * Where to tell people when a run ends, besides GitHub. Each target names
      * the environment variable that holds its URL, because webhook URLs are secrets.

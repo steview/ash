@@ -72,6 +72,7 @@ Run `ash help` to see everything Ash can do, and `ash help <command>` for a comm
 - [Planning a feature](docs/planning-a-feature.md): split a brief into tickets, across as many repositories as it needs
 - [Configuration](docs/configuration.md): the `.ash/` folder, sharing settings between projects, who commits are from, and notifications
 - [The control plane](docs/control-plane.md): `ash serve`, the usage guard and the status page
+- [Project boards](docs/project-boards.md): keep a GitHub Project up to date with your tickets
 - [Security gate](docs/security-gate.md), [sandbox and network](docs/sandbox-and-network.md), and [who Ash listens to](docs/who-ash-listens-to.md): how Ash stays safe
 - [Learning from reviews](docs/learning-from-reviews.md): turn your corrections into rules Ash follows
 

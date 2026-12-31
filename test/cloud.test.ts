@@ -190,6 +190,8 @@ describe("one ash serve with several cloud repositories", () => {
     clouds: string[],
     env: NodeJS.ProcessEnv,
     files: Record<string, string> = {},
+    /** What the session sends back about its container, instead of the API refusing to start it. */
+    failed?: string,
   ) {
     const root = await mkdtemp(join(tmpdir(), "ash-routines-"));
     const projects: Awaited<ReturnType<typeof project>>[] = [];
@@ -198,23 +200,42 @@ describe("one ash serve with several cloud repositories", () => {
     const fired: string[] = [];
     /** With one project, what its session would get: each of the step's inputs, by name. */
     const inputs = new Map<string, string>();
-    vi.stubGlobal("fetch", async (url: string, init: { headers: Record<string, string> }) => {
-      // With several, one run may be deleting its branches while another's session fires.
-      const only = projects.length === 1 ? projects[0]?.origin : undefined;
-      if (only) {
-        const git = ["-C", only];
-        const refs = await run(exec, "git", [...git, "for-each-ref", "--format=%(refname)"]);
-        const results = refs.split("\n").find((r) => r.includes("ash-results")) ?? "";
-        const listed = await run(exec, "git", [...git, "ls-tree", "-r", "--name-only", results]);
-        for (const file of listed.split("\n").filter((f) => f.includes("/in/")))
-          inputs.set(
-            file.split("/in/")[1] ?? "",
-            await run(exec, "git", [...git, "show", `${results}:${file}`]),
-          );
-      }
-      fired.push(`${/trig_\w+/.exec(url)?.[0] ?? url} ${init.headers.authorization ?? ""}`);
-      return reply(403, { error: { message: "not today" } });
-    });
+    vi.stubGlobal(
+      "fetch",
+      async (url: string, init: { headers: Record<string, string>; body: string }) => {
+        // With several, one run may be deleting its branches while another's session fires.
+        const only = projects.length === 1 ? projects[0]?.origin : undefined;
+        if (only) {
+          const git = ["-C", only];
+          const refs = await run(exec, "git", [...git, "for-each-ref", "--format=%(refname)"]);
+          const results = refs.split("\n").find((r) => r.includes("ash-results")) ?? "";
+          const listed = await run(exec, "git", [...git, "ls-tree", "-r", "--name-only", results]);
+          for (const file of listed.split("\n").filter((f) => f.includes("/in/")))
+            inputs.set(
+              file.split("/in/")[1] ?? "",
+              await run(exec, "git", [...git, "show", `${results}:${file}`]),
+            );
+        }
+        fired.push(`${/trig_\w+/.exec(url)?.[0] ?? url} ${init.headers.authorization ?? ""}`);
+        if (only && failed !== undefined) {
+          const session = join(root, "session");
+          const step = /step (\S+) on/.exec((JSON.parse(init.body) as { text: string }).text)?.[1];
+          const branch = "claude/ash-results/";
+          const refs = await run(exec, "git", ["-C", only, "for-each-ref", "--format=%(refname)"]);
+          const results = refs.split("\n").find((r) => r.includes(branch)) ?? "";
+          const name = results.replace("refs/heads/", "");
+          await run(exec, "git", ["clone", "--quiet", "--branch", name, only, session]);
+          await writeFile(join(session, step ?? "", "failed.txt"), failed);
+          await writeFile(join(session, step ?? "", "done.json"), '{"head":""}');
+          const git = ["-C", session, "-c", "user.name=s", "-c", "user.email=s@s"];
+          await run(exec, "git", [...git, "add", "--all"]);
+          await run(exec, "git", [...git, "commit", "--quiet", "--message", "Failed"]);
+          await run(exec, "git", [...git, "push", "--quiet", "origin", "HEAD"]);
+          return reply(200, { claude_code_session_id: "s", claude_code_session_url: "https://s" });
+        }
+        return reply(403, { error: { message: "not today" } });
+      },
+    );
     const store = new Store(":memory:");
     const lines: string[] = [];
     try {
@@ -287,6 +308,21 @@ describe("one ash serve with several cloud repositories", () => {
     expect(script).toContain("'postgres:16'");
     expect(script).toContain(Buffer.from("FROM node:22").toString("base64").slice(0, 12));
     expect(r.inputs.get("prompt.md")).toContain("`/ash/run .ash/check`");
+  });
+
+  it("fails the run with the reason when a session's container doesn't start", async () => {
+    const r = await serve(
+      ["{ routine: trig_api, container: true }"],
+      token,
+      { ".ash/Containerfile": "FROM node:22\n" },
+      "The project's image didn't build\n\nCould not resolve 'deb.debian.org'",
+    );
+    expect(r.fired).toHaveLength(1);
+    expect(r.errors[0]).toContain("the project's container didn't start in the cloud session");
+    expect(r.errors[0]).toContain("deb.debian.org");
+    // Its branches are cleared up: nothing waits for that session any more.
+    const refs = await run(exec, "git", ["-C", r.projects[0]?.origin ?? "", "for-each-ref"]);
+    expect(refs).not.toContain("claude/ash-results");
   });
 
   it("stops before it fires or pushes when there is no Containerfile", async () => {

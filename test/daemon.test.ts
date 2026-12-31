@@ -1,11 +1,12 @@
 import { GitHubHost } from "../src/github/host.js";
 import { describe, expect, it } from "vitest";
-import { Daemon, parseTicketKey, ticketKey } from "../src/daemon/daemon.js";
+import { Daemon, parseTicketKey, ticketKey, type Attempt } from "../src/daemon/daemon.js";
 import { renderLedger } from "../src/daemon/ledger.js";
 import { Store } from "../src/daemon/store.js";
 import type { GitHub } from "../src/github/client.js";
 import type { AgentUsage } from "../src/agents/usage.js";
 import type { RunRecord } from "../src/run/run.js";
+import { HostError } from "../src/util/retry.js";
 import { KeyedMutex } from "../src/util/mutex.js";
 
 const t0 = new Date("2026-12-19T10:00:00Z");
@@ -240,6 +241,7 @@ function setup(maxRuns = 1, watchWaiting = false) {
   const hosts = { tracker: host, forge: host };
   const store = new Store(":memory:");
   const started: number[] = [];
+  const attempts: Attempt[] = [];
   const finishers = new Map<number, (r: Partial<RunRecord>) => void>();
   const failers = new Map<number, (e: Error) => void>();
   const lines: string[] = [];
@@ -254,7 +256,8 @@ function setup(maxRuns = 1, watchWaiting = false) {
     pauseAt: 0.9,
     now: () => clock.now,
     log: (l) => lines.push(l),
-    runTicket: (t, _hosts, onUsage) => {
+    runTicket: (t, _hosts, onUsage, attempt) => {
+      attempts.push(attempt);
       usage.set(t.number, onUsage);
       started.push(t.number);
       // A real run takes ash:go off as it starts.
@@ -277,7 +280,20 @@ function setup(maxRuns = 1, watchWaiting = false) {
     },
   });
   const settle = () => new Promise((r) => setTimeout(r, 0));
-  return { gh, hosts, store, daemon, started, finishers, failers, lines, settle, usage, clock };
+  return {
+    gh,
+    hosts,
+    store,
+    daemon,
+    started,
+    attempts,
+    finishers,
+    failers,
+    lines,
+    settle,
+    usage,
+    clock,
+  };
 }
 
 describe("control plane", () => {
@@ -417,6 +433,79 @@ describe("control plane", () => {
     await daemon.idle();
     expect(store.ledger()[0]).toMatchObject({ outcome: "failed", error: "docker is not running" });
     expect(gh.labels(5)).not.toContain("ash:go");
+  });
+
+  /** Ends a ticket's run as if the code host had gone away. */
+  const cut = async (t: ReturnType<typeof setup>, n: number): Promise<void> => {
+    t.failers.get(n)?.(new HostError(503, "Unavailable"));
+    await t.settle();
+    await t.daemon.idle();
+  };
+  const minutes = (n: number): number => n * 60_000;
+
+  it("carries on by itself with a ticket the code host interrupted, waiting longer each time", async () => {
+    const t = setup(1);
+    t.gh.add(5, ["ash:go"]);
+    await t.daemon.poll();
+    for (const [i, wait] of [5, 15, 30, 60, 120].entries()) {
+      await cut(t, 5);
+      expect(t.store.ledger().at(-1)?.outcome).toBe("interrupted");
+      t.clock.now = new Date(t.clock.now.getTime() + minutes(wait - 1));
+      await t.daemon.poll();
+      expect(t.started).toHaveLength(i + 1);
+      expect(t.gh.labels(5)).toContain("ash:working");
+      expect(t.daemon.status().held[0]?.why).toContain("carries on by itself");
+      t.clock.now = new Date(t.clock.now.getTime() + minutes(2));
+      await t.daemon.poll();
+      expect(t.started).toHaveLength(i + 2);
+      expect(t.daemon.status().held).toEqual([]);
+    }
+    expect(t.attempts.map((a) => a.carryOn)).toEqual([false, true, true, true, true, true]);
+    expect(t.attempts.map((a) => a.comesBack)).toEqual([true, true, true, true, true, false]);
+    await cut(t, 5);
+    expect(t.store.ledger().at(-1)?.outcome).toBe("failed");
+    expect(t.gh.labels(5)).toEqual([]);
+    t.clock.now = new Date(t.clock.now.getTime() + minutes(600));
+    await t.daemon.poll();
+    expect(t.started).toHaveLength(6);
+  });
+
+  it("doesn't take the ash:go an interrupted run left for a new one, but does take a new one", async () => {
+    const t = setup(1);
+    t.gh.add(5, ["ash:go"]);
+    await t.daemon.poll();
+    // As if the run was interrupted before it could take ash:go off, or since then by a person.
+    await cut(t, 5);
+    t.gh.setLabels(5, ["ash:go"]);
+    await t.daemon.poll();
+    expect(t.started).toHaveLength(1);
+    const row = t.store.interrupted()[0];
+    t.store.finish(row?.id ?? 0, new Date("2026-12-19T09:00:00Z"), { outcome: "interrupted" });
+    t.clock.now = new Date("2026-12-19T09:01:00Z");
+    await t.daemon.poll();
+    expect(t.started).toHaveLength(2);
+    expect(t.attempts[1]).toEqual({ carryOn: true, comesBack: true });
+  });
+
+  it("still carries on after Ash itself restarts", async () => {
+    const t = setup(1);
+    t.gh.add(5, ["ash:go"]);
+    await t.daemon.poll();
+    await cut(t, 5);
+    const started: Attempt[] = [];
+    const next = new Daemon({
+      store: t.store,
+      projects: [t.hosts],
+      maxRuns: 1,
+      now: () => new Date(t.clock.now.getTime() + minutes(6)),
+      runTicket: (_t, _h, _u, attempt) => {
+        started.push(attempt);
+        return new Promise(() => undefined);
+      },
+    });
+    next.recover();
+    await next.poll();
+    expect(started).toEqual([{ carryOn: true, comesBack: true }]);
   });
 
   it("tidies labels that don't match what is running", async () => {
