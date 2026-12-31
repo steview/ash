@@ -18,6 +18,7 @@
 import type { Exec } from "../util/exec.js";
 import { run } from "../util/exec.js";
 import { writeInside } from "../util/files.js";
+import { isTemporary } from "../util/retry.js";
 
 /** Holds the routine's token, unless the project's config names another variable. */
 export const ROUTINE_TOKEN_ENV = "ASH_ROUTINE_TOKEN";
@@ -194,15 +195,27 @@ export function startCommand(results: string, step: string): string {
   return `git fetch --quiet origin "+refs/heads/${results}:refs/remotes/origin/${results}" && git show "origin/${results}:ash-start.sh" > /tmp/ash-start.sh && bash /tmp/ash-start.sh "${results}" "${step}"`;
 }
 
+/** For the scripts: runs a command that talks to the forge, up to four times. */
+const AGAIN = `again() {
+  local wait
+  for wait in \${ASH_WAITS:-5 20 60}; do
+    if "$@"; then return 0; fi
+    echo "Ash: that failed; trying again in \${wait}s"
+    sleep "$wait"
+  done
+  "$@"
+}`;
+
 /** The step's set-up, run first in the session from the repository's clone. */
 export const START_SCRIPT = `#!/usr/bin/env bash
 # Ash's cloud step set-up. Arguments: the results branch and the step.
 set -euo pipefail
+${AGAIN}
 results="$1"
 step="$2"
 repo="$(git rev-parse --show-toplevel)"
 cd "$repo"
-git fetch --quiet origin "+refs/heads/$results:refs/remotes/origin/$results"
+again git fetch --quiet origin "+refs/heads/$results:refs/remotes/origin/$results"
 ash="\${ASH_DIR:-/ash}"
 rm -rf "$ash"
 mkdir -p "$ash/in" "$ash/out"
@@ -214,7 +227,7 @@ git show "origin/$results:ash-finish.sh" > "$ash/finish.sh"
 printf '%s\\n%s\\n%s\\n' "$repo" "$results" "$step" > "$ash/step"
 ln -sfn "$repo" "\${ASH_WORKSPACE:-/workspace}"
 work="$(cat "$ash/in/branch")"
-git fetch --quiet origin "+refs/heads/$work:refs/remotes/origin/$work"
+again git fetch --quiet origin "+refs/heads/$work:refs/remotes/origin/$work"
 git checkout --quiet -B "$work" "origin/$work"
 if [ -f "$ash/in/commit_name" ]; then git config user.name "$(cat "$ash/in/commit_name")"; fi
 if [ -f "$ash/in/commit_email" ]; then git config user.email "$(cat "$ash/in/commit_email")"; fi
@@ -235,6 +248,7 @@ echo "Ash: set up. Now follow /ash/in/prompt.md, working in /workspace. Then run
 export const FINISH_SCRIPT = `#!/usr/bin/env bash
 # Ash's cloud step end. With --check-only <label>, runs one check and records it.
 set -uo pipefail
+${AGAIN}
 ash="\${ASH_DIR:-/ash}"
 { read -r repo; read -r results; read -r step; } < "$ash/step"
 cd "$repo"
@@ -267,7 +281,7 @@ if [ -f "$ash/in/builder" ]; then
         --msg-filter "$(cat "$ash/in/commit_filter")" -- "\${range[@]}" >/dev/null || exit 1
     fi
   fi
-  git push --quiet --force origin "HEAD:refs/heads/$work"
+  again git push --quiet --force origin "HEAD:refs/heads/$work"
 fi
 if [ -f "$ash/in/run_checks" ] && [ ! -f "$ash/out/stop.md" ]; then
   record check "$(cat "$ash/in/check")" "$(cat "$ash/in/check_minutes")"
@@ -279,7 +293,7 @@ if [ -f "$ash/in/run_checks" ] && [ ! -f "$ash/out/stop.md" ]; then
 fi
 head="$(git rev-parse HEAD)"
 tree="$(mktemp -d)"
-git fetch --quiet origin "+refs/heads/$results:refs/remotes/origin/$results"
+again git fetch --quiet origin "+refs/heads/$results:refs/remotes/origin/$results"
 git worktree add --quiet --detach "$tree" "origin/$results"
 mkdir -p "$tree/$step/out" "$tree/$step/checks"
 cp -R "$ash/out/." "$tree/$step/out/" 2>/dev/null || true
@@ -287,7 +301,7 @@ cp -R "$ash/checks/." "$tree/$step/checks/" 2>/dev/null || true
 printf '{"head":"%s"}\\n' "$head" > "$tree/$step/done.json"
 git -C "$tree" add --all
 git -C "$tree" commit --quiet --message "Ash step $step"
-git -C "$tree" push --quiet origin "HEAD:refs/heads/$results"
+again git -C "$tree" push --quiet origin "HEAD:refs/heads/$results"
 git worktree remove --force "$tree"
 echo "Ash: step $step sent back. You are done."
 `;
@@ -326,13 +340,29 @@ export class ResultsBranch {
 
   /** Starts the branch with Ash's two scripts, on no history of the project's. */
   async create(remoteUrl: string): Promise<void> {
+    await this.init(remoteUrl);
+    await this.write("ash-start.sh", START_SCRIPT);
+    await this.write("ash-finish.sh", FINISH_SCRIPT);
+    await this.commitAndPush("Ash results branch");
+  }
+
+  /** Opens the branch an earlier run made, for a session that is still to send its results. */
+  async open(remoteUrl: string): Promise<void> {
+    await this.init(remoteUrl);
+    await this.fetch();
+    await this.git("reset", "--quiet", "--hard", `origin/${this.branch}`);
+  }
+
+  private async init(remoteUrl: string): Promise<void> {
     await run(this.execFn, "git", ["init", "--quiet", "--initial-branch", this.branch, this.dir]);
     await this.git("remote", "add", "origin", remoteUrl);
     await this.git("config", "user.name", "Ash");
     await this.git("config", "user.email", "ash@localhost");
-    await this.write("ash-start.sh", START_SCRIPT);
-    await this.write("ash-finish.sh", FINISH_SCRIPT);
-    await this.commitAndPush("Ash results branch");
+  }
+
+  private async fetch(): Promise<void> {
+    const ref = `+refs/heads/${this.branch}:refs/remotes/origin/${this.branch}`;
+    await this.git("fetch", "--quiet", "origin", ref);
   }
 
   /** Adds a step's inputs and pushes them, ready for the session to read. */
@@ -343,12 +373,7 @@ export class ResultsBranch {
 
   /** The step's results, once its session has pushed them, or undefined. */
   async poll(step: string): Promise<StepResult | undefined> {
-    await this.git(
-      "fetch",
-      "--quiet",
-      "origin",
-      `+refs/heads/${this.branch}:refs/remotes/origin/${this.branch}`,
-    );
+    await this.fetch();
     const ref = `origin/${this.branch}`;
     const done = await this.execFn("git", ["-C", this.dir, "show", `${ref}:${step}/done.json`]);
     if (done.code !== 0) return undefined;
@@ -391,7 +416,11 @@ export class ResultsBranch {
   }
 }
 
-/** Waits for a step's results, polling every `everyMs`, up to `timeoutMs`. */
+/**
+ * Waits for a step's results, polling every `everyMs`, up to `timeoutMs`. The
+ * session works on whether or not Ash can reach the forge, so Ash keeps looking
+ * until then, and only fails if it still can't.
+ */
 export async function waitForStep(
   results: ResultsBranch,
   step: string,
@@ -400,15 +429,21 @@ export async function waitForStep(
     timeoutMs: number;
     sleep?: (ms: number) => Promise<void>;
     now?: () => number;
+    log?: (line: string) => void;
   },
 ): Promise<StepResult | undefined> {
   const now = opts.now ?? (() => Date.now());
   const sleep = opts.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
   const until = now() + opts.timeoutMs;
   for (;;) {
-    const r = await results.poll(step);
-    if (r) return r;
-    if (now() >= until) return undefined;
+    try {
+      const r = await results.poll(step);
+      if (r) return r;
+      if (now() >= until) return undefined;
+    } catch (err) {
+      if (!isTemporary(err) || now() >= until) throw err;
+      opts.log?.("Couldn't look for the session's results: Ash keeps trying");
+    }
     await sleep(opts.everyMs ?? 20_000);
   }
 }

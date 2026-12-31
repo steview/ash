@@ -1,24 +1,26 @@
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
+import { HostError } from "../util/retry.js";
 
-export class GitHubError extends Error {
+export class GitHubError extends HostError {
   override name = "GitHubError";
   constructor(
-    readonly status: number,
+    status: number,
     readonly method: string,
     readonly path: string,
     detail: string,
   ) {
-    super(`GitHub ${method} ${path} failed with ${String(status)}: ${detail}`);
+    super(status, `GitHub ${method} ${path} failed with ${String(status)}: ${detail}`);
   }
 }
 
-/** A small GitHub REST client. Only the calls Ash needs, with no hidden retries. */
+/** A small GitHub REST client. Only the calls Ash needs. The fetch it is given decides about retries. */
 export class GitHub {
   constructor(
     /** A token, or a function that returns the current one, such as a GitHub App's. */
     private readonly token: string | (() => Promise<string>),
     private readonly baseUrl = "https://api.github.com",
+    private readonly fetchFn: typeof fetch = (...args) => fetch(...args),
   ) {}
 
   async request<T>(method: string, path: string, body?: unknown): Promise<T> {
@@ -34,7 +36,7 @@ export class GitHub {
 
   private async send(method: string, path: string, body?: unknown): Promise<Response> {
     const token = typeof this.token === "string" ? this.token : await this.token();
-    const res = await fetch(`${this.baseUrl}${path}`, {
+    const res = await this.fetchFn(`${this.baseUrl}${path}`, {
       method,
       headers: {
         accept: "application/vnd.github+json",

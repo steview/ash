@@ -166,6 +166,7 @@ const OUTCOMES: Record<string, string> = {
   tried: "Tried, without publishing",
   "rules-proposed": "Proposed rules",
   "nothing-learnt": "Nothing to learn",
+  interrupted: "Interrupted: a code host or tracker didn't answer",
   failed: "Failed",
   abandoned: "Cut short when Ash stopped",
   cancelled: "Dropped from the queue",

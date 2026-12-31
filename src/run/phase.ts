@@ -19,6 +19,9 @@ export const MARKERS = {
 
 const ASH_MARKER = /^\s*<!-- ash:[a-z-]+ -->/;
 
+/** A note says only what happened, such as that a run failed: Ash hasn't dealt with anything. */
+const isNote = (c: Comment): boolean => (c.body ?? "").trimStart().startsWith(MARKERS.note);
+
 export const isAshComment = (c: Comment): boolean => ASH_MARKER.test(c.body ?? "");
 
 export type Phase =
@@ -137,13 +140,13 @@ export function renderPullFeedback(
     .join("\n\n");
 }
 
-/** What people wrote since Ash's last comment, oldest first. */
+/** What people wrote since Ash's last comment that wasn't just a note, oldest first. */
 export function feedbackSince(comments: readonly Comment[]): Comment[] {
   let last = -1;
   comments.forEach((c, i) => {
-    if (isAshComment(c)) last = i;
+    if (isAshComment(c) && !isNote(c)) last = i;
   });
-  return comments.slice(last + 1).filter((c) => (c.body ?? "").trim());
+  return comments.slice(last + 1).filter((c) => (c.body ?? "").trim() && !isNote(c));
 }
 
 /**
@@ -153,7 +156,7 @@ export function feedbackSince(comments: readonly Comment[]): Comment[] {
 export function ticketAnswers(comments: readonly Comment[]): string {
   const answers = feedbackSince(comments);
   if (!answers.length) return "";
-  const asked = [...comments].reverse().find(isAshComment);
+  const asked = [...comments].reverse().find((c) => isAshComment(c) && !isNote(c));
   if (!asked || !(asked.body ?? "").trimStart().startsWith(MARKERS.stop)) return "";
   const question = (asked.body ?? "").trimStart().slice(MARKERS.stop.length).trim();
   return `## What Ash asked (${asked.created_at})\n\n${question}\n\n## What people answered\n\n${renderFeedback(answers)}`;

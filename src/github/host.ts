@@ -14,6 +14,7 @@ import type {
 import { LABELS } from "../hosts/labels.js";
 import type { TicketId } from "../hosts/links.js";
 import { onlyWriters, WriteAccess, type Act, type TicketHistory } from "../hosts/trust.js";
+import { createOnce } from "../util/retry.js";
 import { GitHubError, repoPath, type GitHub, type RepoRef } from "./client.js";
 import {
   addComment,
@@ -331,7 +332,10 @@ export class GitHubHost implements Tracker, Forge {
   }
 
   createPull(pull: NewPull): Promise<PullRequest> {
-    return this.gh.request<PullRequest>("POST", `${repoPath(this.repo)}/pulls`, pull);
+    return createOnce(
+      () => this.gh.request<PullRequest>("POST", `${repoPath(this.repo)}/pulls`, pull),
+      async () => (await this.openPulls()).find((p) => p.head.ref === pull.head),
+    );
   }
 
   async setPullBody(n: number, body: string): Promise<void> {

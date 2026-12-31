@@ -15,3 +15,11 @@
 9. **After the pull request closes.** Ash works out what your review teaches it: see [Learning from reviews](learning-from-reviews.md).
 
 Any agent can stop instead of guessing by writing `/ash/out/stop.md` starting with `Decision:`, `Information:` or `Access:`. Ash posts the question on the ticket and labels it `ash:needs-human`; a person answers and adds `ash:go`. If the builder stops during a fix round, Ash also opens a draft pull request with the work so far, and carries on from it once someone answers. Each role can use its own agent and model through `roles` in `.ash/config.yml`, and the output shows what each agent is doing.
+
+## When a code host or tracker can't be reached
+
+Ash tries again by itself when GitHub, GitLab or Linear times out, breaks off, fails with a server error or asks it to slow down: up to four more times, waiting 2, 5, 15 and then 30 seconds. A clear no, such as a refused sign-in or a missing repository, fails at once. Something Ash creates, such as a pull request or a comment, isn't created twice: if the answer to the request gets lost, Ash looks for it on GitHub or GitLab first.
+
+If that isn't enough, the finished work is kept. Ash notes each step as it finishes (the plan, the build, each check and review, the push), so the next run of the ticket takes those results and carries on from the step that failed. With `ash serve`, that happens [by itself](control-plane.md#interruptions). With `ash run`, or after a refused sign-in that you have since fixed, add `ash:go` if Ash asked for it on the ticket, and run it again.
+
+Ash starts again from the beginning if the ticket, what people said on it or its pull request, or the project's `.ash/config.yml` has changed since. So to throw the kept work away, comment on the ticket before you add `ash:go`. Once some of the work is public, such as a pushed branch, Ash finishes it first and your comment waits for the next run. A run that failed for any other reason, or that you stopped, also starts again.

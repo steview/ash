@@ -90,6 +90,18 @@ export const exec: Exec = (cmd, args, opts = {}) =>
     child.stdin.end(opts.input ?? "");
   });
 
+/** A command that ended with an error. */
+export class CommandError extends Error {
+  constructor(
+    readonly cmd: string,
+    readonly args: readonly string[],
+    readonly result: ExecResult,
+  ) {
+    const detail = (result.stderr || result.stdout).trim().split("\n").slice(-20).join("\n");
+    super(`${cmd} ${args.join(" ")} failed (exit ${String(result.code)}):\n${detail}`);
+  }
+}
+
 /** Runs a command and throws with its output if it fails. Returns trimmed stdout. */
 export async function run(
   execFn: Exec,
@@ -98,9 +110,6 @@ export async function run(
   opts?: ExecOptions,
 ): Promise<string> {
   const r = await execFn(cmd, args, opts);
-  if (r.code !== 0) {
-    const detail = (r.stderr || r.stdout).trim().split("\n").slice(-20).join("\n");
-    throw new Error(`${cmd} ${args.join(" ")} failed (exit ${String(r.code)}):\n${detail}`);
-  }
+  if (r.code !== 0) throw new CommandError(cmd, args, r);
   return r.stdout.trim();
 }
