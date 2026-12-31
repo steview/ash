@@ -137,7 +137,12 @@ describe("firing a routine", () => {
 
 describe("one ash serve with several cloud repositories", () => {
   /** A project with one released ticket. Its config's `cloud` is as given. */
-  async function project(root: string, name: string, cloud: string) {
+  async function project(
+    root: string,
+    name: string,
+    cloud: string,
+    files: Record<string, string> = {},
+  ) {
     const origin = join(root, `${name}.git`);
     const work = join(root, name);
     await run(exec, "git", ["init", "--quiet", "--bare", "--initial-branch=main", origin]);
@@ -147,6 +152,7 @@ describe("one ash serve with several cloud repositories", () => {
       join(work, ".ash", "config.yml"),
       `sandbox: claude-cloud\ncloud: ${cloud}\ncommits: { name: A, email: a@x.y }\n`,
     );
+    for (const [file, text] of Object.entries(files)) await writeFile(join(work, file), text);
     const git = ["-C", work, "-c", "user.name=A", "-c", "user.email=a@x.y"];
     await run(exec, "git", [...git, "add", "--all"]);
     await run(exec, "git", [...git, "commit", "--quiet", "--message", "Start"]);
@@ -180,15 +186,30 @@ describe("one ash serve with several cloud repositories", () => {
   }
 
   /** Runs every project's ticket until its first session is fired, which the API then refuses. */
-  async function serve(clouds: string[], env: NodeJS.ProcessEnv) {
+  async function serve(
+    clouds: string[],
+    env: NodeJS.ProcessEnv,
+    files: Record<string, string> = {},
+  ) {
     const root = await mkdtemp(join(tmpdir(), "ash-routines-"));
-    const projects = [];
+    const projects: Awaited<ReturnType<typeof project>>[] = [];
     for (const [i, cloud] of clouds.entries())
-      projects.push(await project(root, `repo${String(i)}`, cloud));
+      projects.push(await project(root, `repo${String(i)}`, cloud, files));
     const fired: string[] = [];
-    vi.stubGlobal("fetch", (url: string, init: { headers: Record<string, string> }) => {
+    /** What the first session would get: each of the step's inputs, by name. */
+    const inputs = new Map<string, string>();
+    vi.stubGlobal("fetch", async (url: string, init: { headers: Record<string, string> }) => {
+      const git = ["-C", projects[0]?.origin ?? ""];
+      const refs = await run(exec, "git", [...git, "for-each-ref", "--format=%(refname)"]);
+      const results = refs.split("\n").find((r) => r.includes("ash-results")) ?? "";
+      const listed = await run(exec, "git", [...git, "ls-tree", "-r", "--name-only", results]);
+      for (const file of listed.split("\n").filter((f) => f.includes("/in/")))
+        inputs.set(
+          file.split("/in/")[1] ?? "",
+          await run(exec, "git", [...git, "show", `${results}:${file}`]),
+        );
       fired.push(`${/trig_\w+/.exec(url)?.[0] ?? url} ${init.headers.authorization ?? ""}`);
-      return Promise.resolve(reply(403, { error: { message: "not today" } }));
+      return reply(403, { error: { message: "not today" } });
     });
     const store = new Store(":memory:");
     const lines: string[] = [];
@@ -214,7 +235,7 @@ describe("one ash serve with several cloud repositories", () => {
     }
     const errors = store.ledger().map((r) => r.error ?? "");
     const heard = JSON.stringify([lines, errors, projects.map((p) => p.said)]);
-    return { fired: fired.sort(), errors, heard, projects };
+    return { fired: fired.sort(), errors, heard, projects, inputs };
   }
 
   it("fires each repository's own routine with its own token", async () => {
@@ -238,6 +259,36 @@ describe("one ash serve with several cloud repositories", () => {
   it("uses ASH_ROUTINE_TOKEN where the config names no variable", async () => {
     const r = await serve(["{ routine: trig_api }"], { ASH_ROUTINE_TOKEN: "shared-secret" });
     expect(r.fired).toEqual(["trig_api Bearer shared-secret"]);
+  });
+
+  const token = { ASH_ROUTINE_TOKEN: "t" };
+
+  it("sends no container unless the project asks for one", async () => {
+    const r = await serve(["{ routine: trig_api }"], token, {
+      ".ash/Containerfile": "FROM node:22\n",
+    });
+    expect(r.inputs.has("prompt.md")).toBe(true);
+    expect(r.inputs.has("container.sh")).toBe(false);
+    expect(r.inputs.get("prompt.md")).not.toContain("/ash/run");
+  });
+
+  it("sends the project's container, services and settings, and tells the agent to use them", async () => {
+    const r = await serve(["{ routine: trig_api, container: true }"], token, {
+      ".ash/Containerfile": "FROM node:22\n",
+      ".ash/services.yml":
+        "db: { image: 'postgres:16', worker_env: { DATABASE_URL: 'postgres://db' } }\n",
+    });
+    const script = r.inputs.get("container.sh") ?? "";
+    expect(script).toContain("--env 'DATABASE_URL=postgres://db'");
+    expect(script).toContain("'postgres:16'");
+    expect(script).toContain(Buffer.from("FROM node:22").toString("base64").slice(0, 12));
+    expect(r.inputs.get("prompt.md")).toContain("`/ash/run .ash/check`");
+  });
+
+  it("stops before it fires or pushes when there is no Containerfile", async () => {
+    const r = await serve(["{ routine: trig_api, container: true }"], token);
+    expect(r.fired).toEqual([]);
+    expect(r.errors[0]).toContain("No stack image");
   });
 
   it("fires and pushes nothing when the named variable is empty, whatever else is set", async () => {

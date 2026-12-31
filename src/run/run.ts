@@ -14,6 +14,13 @@ import {
   waitForStep,
   type CheckReport,
 } from "../cloud/cloud.js";
+import {
+  buildableInCloud,
+  CONTAINER_INPUT,
+  containerNote,
+  containerScript,
+  type ImageSource,
+} from "../cloud/container.js";
 import type { AgentProvider } from "../agents/types.js";
 import { describeLimits, type AgentUsage } from "../agents/usage.js";
 import { EXTRA_CA_FILE, hash, workerContainerfile } from "../docker/images.js";
@@ -68,7 +75,12 @@ import {
   creditsAgent,
   type Identity,
 } from "../project/identity.js";
-import { loadServices, workerEnvFromServices, type Service } from "../project/services.js";
+import {
+  loadServices,
+  parseServices,
+  workerEnvFromServices,
+  type Service,
+} from "../project/services.js";
 import { isShared, locate, readShared } from "../project/shared.js";
 import { run, type Exec, type ExecResult } from "../util/exec.js";
 import { insidePath, readInside, readRegular, writeInside } from "../util/files.js";
@@ -616,6 +628,8 @@ class TicketRun {
   private steps = 0;
   /** Where the branch was before the builder's latest turn, when its credit lines must go. */
   private turnStart: string | undefined;
+  /** For cloud runs with `cloud.container`: the script that starts the project's container. */
+  private cloudContainer: string | undefined;
   /** For cloud runs: run the baseline check at the start of the next session. */
   private cloudBaseline = false;
   /** For cloud runs: what sessions reported for each check, by label and commit. */
@@ -753,6 +767,7 @@ class TicketRun {
   private async setUpCloud(): Promise<void> {
     // Before anything is pushed, so a missing token leaves nothing behind.
     readyRoutine(this.config.cloud, this.env);
+    if (this.config.cloud.container) this.cloudContainer = await this.containerForCloud();
     const stamp = new Date().toISOString().replace(/\D/g, "").slice(0, 14);
     const id = `${runId(this.ticket)}-${stamp}`;
     this.workBranch = `claude/ash-work/${id}`;
@@ -761,6 +776,29 @@ class TicketRun {
     this.results = new ResultsBranch(this.execFn, dir, `claude/ash-results/${id}`);
     await this.results.create(this.forge.cloneUrl);
     this.log(`Cloud sessions: results come back on ${this.results.branch}`);
+  }
+
+  /**
+   * The script that starts the project's container in a session. As for
+   * containers here, its files come from the base, never from the branch.
+   */
+  private async containerForCloud(): Promise<string> {
+    const { image, services } = this.config;
+    const source: ImageSource = isShared(image)
+      ? { containerfile: await readShared(image, this.env) }
+      : { containerfile: await this.fileAt(this.record.base, image), context: ".ash" };
+    if (!source.containerfile.trim()) throw new Error(noStackImage(this.config));
+    buildableInCloud(source, image);
+    // Learning only reads, so it needs no database or other service.
+    if (this.record.phase !== "learn")
+      this.services = parseServices(await this.fileAt(this.record.base, services));
+    return containerScript({
+      source,
+      base: this.record.base,
+      services: this.services,
+      config: this.config,
+      ticket: this.record.ticket,
+    });
   }
 
   private async setUpContainers(): Promise<void> {
@@ -1057,8 +1095,8 @@ class TicketRun {
 
   /** Which of the files that say what workers run in the branch changes. */
   private async environmentChanges(): Promise<string[]> {
-    // A cloud session has an environment of its own.
-    if (this.cloud) return [];
+    // A cloud session has an environment of its own, unless it runs the project's container.
+    if (this.cloud && !this.cloudContainer) return [];
     const range = `${this.record.base}...${await this.workspace.bring()}`;
     // A shared image isn't in the repository, so no branch can change it.
     const files = [this.config.image, this.config.services].filter((f) => !isShared(f));
@@ -1883,7 +1921,14 @@ class TicketRun {
     const step = `${String(this.steps)}-${label.replace(/_/g, "-")}`;
     await this.git("push", "--quiet", "--force", "origin", `HEAD:refs/heads/${this.workBranch}`);
     const inputs: Record<string, string> = {
-      "prompt.md": kind === "check" ? prompt : cloudPrompt(prompt),
+      "prompt.md":
+        kind === "check"
+          ? prompt
+          : cloudPrompt(
+              prompt,
+              ...(this.cloudContainer ? [containerNote(this.config.check, this.config.image)] : []),
+            ),
+      ...(this.cloudContainer ? { [CONTAINER_INPUT]: this.cloudContainer } : {}),
       branch: this.workBranch,
       base: this.record.base,
       check: this.config.check,
@@ -1911,9 +1956,8 @@ class TicketRun {
     }
     await results.addStep(step, inputs);
     const startedAt = Date.now();
-    const fired = await fireRoutine(routine.id, routine.token, payloadText(results.branch, step), {
-      log: this.log,
-    });
+    const payload = payloadText(results.branch, step, this.cloudContainer !== undefined);
+    const fired = await fireRoutine(routine.id, routine.token, payload, { log: this.log });
     this.log(`${roleName(label)}: running as a cloud session ${fired.sessionUrl}`);
     const t = this.config.timeouts;
     const result = await waitForStep(results, step, {
@@ -1930,6 +1974,12 @@ class TicketRun {
     if (!result) {
       throw new Error(
         `${roleName(label)}: the cloud session sent nothing back in time. See ${fired.sessionUrl}`,
+      );
+    }
+    if (result.failed !== undefined) {
+      await writeFile(join(this.dirs.logs, "container.log"), result.failed);
+      throw new Error(
+        `${roleName(label)}: the project's container didn't start in the cloud session. See ${fired.sessionUrl}\n${tail(result.failed, 12)}`,
       );
     }
     for (const [name, text] of result.out) {
@@ -2038,11 +2088,12 @@ class TicketRun {
       screens_note: takesScreenshots
         ? `This project shows its user interface in the pull request: after you finish, Ash runs \`${screenshots}\` on the base and on your branch, and shows the images that differ. If your change alters what people see, make sure the script takes a picture of each screen or state you changed, and commit any change to it. To see your work, run it with \`ASH_SCREENSHOTS\` set to a new folder under \`/tmp\`, then look at the images.`
         : "",
-      environment_note: this.cloud
-        ? ""
-        : isShared(this.config.image)
-          ? `This container is built from \`${this.config.image}\`, which several projects share. It isn't in this repository and you can't change it: if the ticket needs a tool it lacks, say so in your summary. The services come from \`${this.config.services}\` on \`${this.config.base}\`. You may change that file if the ticket needs it, but nothing here or in Ash's checks sees the change until people merge it: if your work depends on that, say so in your summary.`
-          : `This container and its services come from \`${this.config.image}\` and \`${this.config.services}\` on \`${this.config.base}\`. You may change those files if the ticket needs it, but nothing here or in Ash's checks sees the change until people merge it: if your work depends on that, say so in your summary.`,
+      environment_note:
+        this.cloud && !this.cloudContainer
+          ? ""
+          : isShared(this.config.image)
+            ? `This container is built from \`${this.config.image}\`, which several projects share. It isn't in this repository and you can't change it: if the ticket needs a tool it lacks, say so in your summary. The services come from \`${this.config.services}\` on \`${this.config.base}\`. You may change that file if the ticket needs it, but nothing here or in Ash's checks sees the change until people merge it: if your work depends on that, say so in your summary.`
+            : `This container and its services come from \`${this.config.image}\` and \`${this.config.services}\` on \`${this.config.base}\`. You may change those files if the ticket needs it, but nothing here or in Ash's checks sees the change until people merge it: if your work depends on that, say so in your summary.`,
       template_note: this.hasTemplate
         ? 'This project has its own pull request template, in `/ash/in/pull-request-template.md`. Write `/ash/out/summary.md` by filling that in, in place of any other shape described here. Keep its headings and their order, and leave out its instructions and comments. Tick a box only if it is true and you made sure of it; leave the others unticked. Write "Not applicable" where a part doesn\'t apply. Ash adds the link to the ticket and the results of its checks itself.'
         : "",
@@ -2292,6 +2343,9 @@ async function prepareWorkspace(
   await git("config", "user.email", identity.email);
 }
 
+const noStackImage = (config: Config): string =>
+  `No stack image: ${config.image} is missing on ${config.base}. Run \`ash init\` in the project's checkout and get what it writes onto ${config.base}, or set "image" in .ash/config.yml.`;
+
 async function buildImages(
   docker: Docker,
   t: TicketRef,
@@ -2308,9 +2362,7 @@ async function buildImages(
   const stackText = shared ? await readShared(config.image) : await readInside(dir, config.image);
   const containerfile = shared ?? (await insidePath(dir, config.image));
   if (stackText === undefined || containerfile === undefined) {
-    throw new Error(
-      `No stack image: ${config.image} is missing on ${config.base}. Run \`ash init\` in the project's checkout and get what it writes onto ${config.base}, or set "image" in .ash/config.yml.`,
-    );
+    throw new Error(noStackImage(config));
   }
   const context = shared ? dirname(shared) : ((await insidePath(dir, ".ash")) ?? join(dir, ".ash"));
   const stackTag = names.stackImage(t.repo, hash(stackText));

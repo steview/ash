@@ -287,6 +287,12 @@ function checkCloud(config: Config, env: NodeJS.ProcessEnv, add: (f: Finding) =>
           fix: `generate the routine's API token in claude.ai/code/routines and export it as ${tokenEnv} in this terminal`,
         },
   );
+  add({
+    status: "ok",
+    what: config.cloud.container
+      ? `Cloud sessions run the project's commands in ${config.image}`
+      : `Cloud sessions use what their environment has installed, not ${config.image}`,
+  });
 }
 
 async function checkGitHub(

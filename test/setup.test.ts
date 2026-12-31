@@ -166,7 +166,7 @@ describe("ash init without questions", () => {
       routine: "trig_01Ab",
       routineTokenEnv: "ASH_ROUTINE_TOKEN_API",
     });
-    expect(parseConfig(await r.read("config.yml")).cloud).toEqual({
+    expect(parseConfig(await r.read("config.yml")).cloud).toMatchObject({
       routine: "trig_01Ab",
       token_env: "ASH_ROUTINE_TOKEN_API",
     });

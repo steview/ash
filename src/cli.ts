@@ -4,6 +4,7 @@ import { appBotLogin } from "./github/app.js";
 import { GitHub, parseRepo, resolveToken } from "./github/client.js";
 import { DeliveryFilter, startWebhooks } from "./daemon/webhooks.js";
 import { ROUTINE_PROMPT } from "./cloud/cloud.js";
+import { setupScriptFor } from "./cloud/setup-script.js";
 import { connect, connectOne } from "./hosts/connect.js";
 import type { Hosts } from "./hosts/types.js";
 import { loadEpicTree, refreshEpicTree } from "./hosts/epic.js";
@@ -787,6 +788,16 @@ program
   )
   .action(() => {
     console.log(ROUTINE_PROMPT);
+  });
+
+program
+  .command("cloud-setup-script")
+  .description(
+    "Print a setup script for the cloud environment that builds the project's image ahead of time (cloud.container: true)",
+  )
+  .option("--dir <path>", "the project's checkout", ".")
+  .action(async (opts: { dir: string }) => {
+    console.log(await setupScriptFor(opts.dir));
   });
 
 const sandbox = program.command("sandbox").description("Work with a rehearsal sandbox");

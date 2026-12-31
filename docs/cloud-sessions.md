@@ -7,39 +7,56 @@ The API can start a session but can't say how it is going, so Ash and the sessio
 - `claude/ash-results/<run>` carries each step's inputs (what containers see in `/ash/in`) and, when the session finishes, its outputs and check results. Ash looks for them every 20 seconds.
 - `claude/ash-work/<run>` carries the code. Ash pushes the work before each step, and a builder session pushes its commits back. Ash then moves the work to the ticket's branch itself.
 
-Each session first runs `.ash/cloud-start`, if the project has one: put what the check needs at the start of every session there, such as starting its database. The builder's session runs `.ash/check` (and `.ash/mutate`, if the check passes) after it finishes, and the base's check before it starts. Ash records what the session reports, and the reviewers run the check again in their own sessions.
+Each session first runs `.ash/cloud-start`, if the project has one and doesn't use [its container](#what-a-session-runs-in) there: put what the check needs at the start of every session there, such as starting its database. The builder's session runs `.ash/check` (and `.ash/mutate`, if the check passes) after it finishes, and the base's check before it starts. Ash records what the session reports, and the reviewers run the check again in their own sessions.
 
 Claude Code's auto mode can block a command in a cloud session, and has blocked ones that also read environment or database settings. Ash tells agents there to leave those settings to the project's own commands, and not to work around a block. If the work needs the blocked command, the agent stops and Ash asks on the ticket.
 
 To set it up once:
 
 1. Connect GitHub to Claude and install the Claude GitHub App on the repository.
-2. Create a cloud environment for the project. Set the network to Limited with your registries, and add a setup script that installs the stack and any services the check needs, such as Postgres. Sessions [don't use the Containerfile](#what-a-session-runs-in), so give both the same versions.
+2. Create a cloud environment for the project. Set the network to Limited with your registries, and add a setup script that installs the stack and any services the check needs, such as Postgres. Or have sessions [use the project's container](#what-a-session-runs-in), and paste what `ash cloud-setup-script` prints instead.
 3. Create a routine on that environment and repository. Its prompt is the text `ash cloud-prompt` prints. Its model is the one every role uses.
 4. Add an API trigger to the routine and generate its token. Put the trigger id in `.ash/config.yml` as `cloud: { routine: trig_… }` (or export it as `ASH_ROUTINE_ID`), and export the token as `ASH_ROUTINE_TOKEN`.
 5. Add a repository ruleset that protects `main` and lets sessions push only `claude/*` branches.
 
 ## What a session runs in
 
-**Cloud sessions don't use the project's Containerfile.** On your own machine, Ash creates each container, so it builds the image from `.ash/Containerfile`. Claude creates the machine for a cloud session, and [doesn't yet let anyone replace its image](https://code.claude.com/docs/en/cloud-environments). So the agent and the project's check both run directly on Claude's machine, with what the cloud environment's setup script added to it.
+**Cloud sessions don't use the project's Containerfile unless you ask them to.** On your own machine, Ash creates each container, so it builds the image from `.ash/Containerfile`. Claude creates the machine for a cloud session, and [doesn't yet let anyone replace its image](https://code.claude.com/docs/en/cloud-environments). So by default the agent and the project's check both run directly on Claude's machine, with what the cloud environment's setup script added to it.
 
-If a project uses containers and cloud sessions, its tools are therefore listed in two places, and nothing in Ash compares them. Code can pass its check in one and fail in the other, or be written against a different version of a tool. What differs:
+If a project uses containers and cloud sessions, its tools are then listed in two places, and nothing in Ash compares them. Code can pass its check in one and fail in the other, or be written against a different version of a tool. To avoid that, have each session run the project's own container:
 
-|                                      | In a container Ash creates    | In a Claude cloud session                    |
-| ------------------------------------ | ----------------------------- | -------------------------------------------- |
-| System and tools                     | `.ash/Containerfile`          | Claude's Ubuntu image, plus the setup script |
-| Services, and settings to reach them | `.ash/services.yml`           | the setup script and `.ash/cloud-start`      |
-| Variables                            | `env` in `.ash/config.yml`    | the cloud environment's own variables        |
-| Network                              | `egress` in `.ash/config.yml` | the cloud environment's network access       |
-| Processor                            | your machine's, often ARM     | x86-64                                       |
+```yaml
+sandbox: claude-cloud
+cloud:
+  routine: trig_01…
+  container: true
+```
 
-To keep the two close:
+**This is new, and hasn't yet built a real ticket.** Each session then builds the Containerfile on Claude's machine and starts the services in `services.yml` beside it. The check, mutation testing and every project command the agent runs go through that container. The agent itself stays outside, and edits the same files. If the image doesn't build or a service doesn't start, the run stops and says why: it never carries on with Claude's own tools instead.
 
-- **Pin the same versions in both**, and change the setup script whenever the Containerfile or `services.yml` changes. The setup script lives in the cloud environment, not in the repository, so a pull request can't change it.
+|                                      | In a container Ash creates    | In a cloud session                           | In a cloud session with `container: true` |
+| ------------------------------------ | ----------------------------- | -------------------------------------------- | ----------------------------------------- |
+| System and tools                     | `.ash/Containerfile`          | Claude's Ubuntu image, plus the setup script | `.ash/Containerfile`                      |
+| Services, and settings to reach them | `.ash/services.yml`           | the setup script and `.ash/cloud-start`      | `.ash/services.yml`                       |
+| Variables                            | `env` in `.ash/config.yml`    | the cloud environment's own variables        | `env` in `.ash/config.yml`                |
+| Network                              | `egress` in `.ash/config.yml` | the cloud environment's network access       | the cloud environment's network access    |
+| Processor                            | your machine's, often ARM     | x86-64                                       | x86-64                                    |
+
+### Using the container
+
+- **Allow the hosts the build needs** in the cloud environment's network access: the image's registry, and wherever its packages come from. Claude's list of common hosts has Docker Hub and Ubuntu's packages but not Debian's, so an image based on Debian that installs packages with `apt-get` needs `deb.debian.org`. Ash itself installs git that way if the image has none.
+- **Build the image ahead of time.** `ash cloud-setup-script` prints a setup script for the cloud environment, in place of one that installs tools. Claude keeps what it builds for about two days, so sessions start without building. Print and paste it again when the Containerfile or `services.yml` changes: until you do, each session builds the new image itself. Claude doesn't keep the result of a setup that takes longer than about five minutes.
+- **Images can still differ slightly** if the Containerfile names a moving tag or installs the newest version of something. Pin the versions, and the base image by its digest, if that matters to you.
+- **`.ash/cloud-start` doesn't run**, because the services come from `services.yml`.
+- **A Containerfile [shared between projects](configuration.md#sharing-settings-between-projects) works if it has no `COPY` or `ADD` from its own folder.** Ash sends its text to the session on a branch of the project's repository, so people who can read the repository could read it while the ticket runs. The same goes for `env`.
+
+### Without the container
+
+- **Pin the same versions in both places**, and change the setup script whenever the Containerfile or `services.yml` changes. The setup script lives in the cloud environment, not in the repository, so a pull request can't change it.
 - **Let the project pin its own tools where its stack can**, with a version file or a lockfile in the repository. Both places then read the same one.
 - **Run the project's own CI on every pull request**, in the image you treat as the reference.
 
-The same question applies to any other cloud provider Ash supports in future: where the provider lets Ash supply the image, the Containerfile can be used, and where it creates the machine from its own image, it can't.
+The same question applies to any other cloud provider Ash supports in future. Where a provider lets Ash supply the image, it can use the Containerfile directly. Where it insists on its own machine, the container has to be built inside, as here.
 
 ## Several repositories
 
