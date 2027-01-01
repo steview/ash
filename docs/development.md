@@ -12,6 +12,13 @@ It only runs on a repository with the `ash-sandbox` topic, and only with `--yes`
 
 ## Releasing
 
-Set `version` in `package.json`, merge, then push a matching tag such as `v0.1.0`. The release workflow checks, builds and publishes `@steview/ash` to npm with npm trusted publishing, so no npm token is stored anywhere. Set it up once on npmjs.com, under the package's settings: a trusted publisher for GitHub Actions, repository `steview/ash`, workflow `release.yml`. npm only offers that for a package that exists, so the very first version is published by hand with `npm publish --access public`.
+Set `version` in `package.json`, merge, then push a matching tag such as `v0.1.0`. The release workflow checks, builds and stages `@steview/ash` on npm. Nobody can install a staged version until an owner approves it with two-factor sign-in, in one of two ways:
 
-The workflow then builds `Containerfile` and pushes `ghcr.io/steview/ash:<version>` and `:latest` with its own token. The image runs the control plane against the host's Docker. Workers are the host's containers, so Ash's folder must have the same path inside and out: `docker run -v /var/run/docker.sock:/var/run/docker.sock -v /srv/ash:/srv/ash -e ASH_HOME=/srv/ash ghcr.io/steview/ash serve --repo owner/name`.
+- On npmjs.com, in your account settings, open Staged Packages and approve the version.
+- In a terminal signed in to npm, with npm 11.15.0 or later, run `npm stage list @steview/ash` to find the stage id, then `npm stage approve <stage-id>`.
+
+`npm stage download <stage-id>` fetches the package first, if you want to look inside. To turn a version down, run `npm stage reject <stage-id>` and cancel the workflow run.
+
+The workflow signs in with npm trusted publishing, so no npm token is stored anywhere. Set it up once on npmjs.com, under the package's settings: a trusted publisher for GitHub Actions, repository `steview/ash`, workflow `release.yml`. Under its allowed actions, leave `npm publish` off, so that npm itself refuses a release that skips approval.
+
+The workflow waits up to five hours for the approval, then builds `Containerfile` and pushes `ghcr.io/steview/ash:<version>` and `:latest` with its own token. If you approve later than that, re-run the failed `image` job. The image runs the control plane against the host's Docker. Workers are the host's containers, so Ash's folder must have the same path inside and out: `docker run -v /var/run/docker.sock:/var/run/docker.sock -v /srv/ash:/srv/ash -e ASH_HOME=/srv/ash ghcr.io/steview/ash serve --repo owner/name`.
