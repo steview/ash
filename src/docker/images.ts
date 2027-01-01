@@ -28,7 +28,9 @@ export function extraCaLayer(): string {
   const target = `/usr/local/share/ca-certificates/${EXTRA_CA_FILE}`;
   return [
     `COPY ${EXTRA_CA_FILE} ${target}`,
-    "RUN if command -v update-ca-certificates >/dev/null; then update-ca-certificates; fi",
+    // The copy keeps the file's mode, and the worker's own user has to read it.
+    `RUN chmod 0644 ${target} \\`,
+    "  && if command -v update-ca-certificates >/dev/null; then update-ca-certificates; fi",
     `ENV NODE_EXTRA_CA_CERTS=${target} \\`,
     "    SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt \\",
     "    CARGO_HTTP_CAINFO=/etc/ssl/certs/ca-certificates.crt \\",

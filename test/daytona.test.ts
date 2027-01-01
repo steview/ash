@@ -616,6 +616,8 @@ esac
     await writeFile(join(dir, "Containerfile"), trustingContainerfile(worker ?? ""));
     await real.write("/srv/ash/trust/Containerfile", await readFile(join(dir, "Containerfile")));
     await real.write(`/srv/ash/trust/${EXTRA_CA_FILE}`, Buffer.from(ca));
+    // As the file arrives from a machine whose files are private by default.
+    await run(real.exec, "chmod", ["600", `/srv/ash/trust/${EXTRA_CA_FILE}`]);
     const build = ["build", "--network", "none", "--tag", "ash-trusting", "/srv/ash/trust"];
     await run(real.exec, "docker", [...build, "--file", "/srv/ash/trust/Containerfile"]);
     const verify = `openssl verify -CApath /etc/ssl/certs /usr/local/share/ca-certificates/${EXTRA_CA_FILE} && id -u`;
