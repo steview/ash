@@ -272,6 +272,8 @@ describe("Jira", () => {
     expect(await tracker.addToEpic(1, { tracker: "jira:ASH", number: 2 })).toBe(true);
     expect((await tracker.parentIssue(2))?.number).toBe(1);
     expect(await tracker.parentIssue(1)).toBeUndefined();
+    jira.next = () => Response.json({ id: "1", key: "ASH-1" });
+    expect(await tracker.parentIssue(1)).toBeUndefined();
     jira.next = () =>
       Response.json({ errors: { parent: "Given parent is not appropriate" } }, { status: 400 });
     expect(await tracker.addToEpic(1, { tracker: "jira:OPS", number: 2 })).toBe(false);
