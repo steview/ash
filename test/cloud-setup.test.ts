@@ -10,6 +10,7 @@ import { Cancelled, type Prompter } from "../src/project/prompter.js";
 import { savedNames, saveSecret } from "../src/project/secrets.js";
 import { copy } from "../src/util/clipboard.js";
 import { exec, run, type Exec } from "../src/util/exec.js";
+import { fakeDocker } from "./fake-docker.js";
 
 const FIRE = "https://api.anthropic.com/v1/claude_code/routines/";
 const temp = async (): Promise<string> => realpath(await mkdtemp(join(tmpdir(), "ash-cs-")));
@@ -88,7 +89,7 @@ async function setup(
     },
     test: async (project, t) => {
       await Promise.resolve();
-      tested.push(`${project.path} ${t.routine.id} ${t.routine.token} ${t.check}`);
+      tested.push(`${project.path} ${t.routine.id} ${t.routine.token} ${t.config.check}`);
       if (opts.trial instanceof Error) throw opts.trial;
       const reply = {
         sessionUrl: "https://claude.ai/code/s1",
@@ -126,6 +127,7 @@ describe("ash cloud-setup", () => {
       cloud: { routine: "trig_api", token_env: "ASH_ROUTINE_TOKEN_API" },
     });
     expect(parseConfig(await r.config(web)).cloud).toEqual({
+      container: false,
       routine: "trig_web",
       token_env: "ASH_ROUTINE_TOKEN_WEB_APP",
     });
@@ -158,7 +160,7 @@ describe("ash cloud-setup", () => {
     expect(first.ok).toBe(false);
     expect(first.tested).toEqual([]);
     expect(first.out).toContain("What was saved stays");
-    expect(parseConfig(await first.config(web)).cloud).toEqual({});
+    expect(parseConfig(await first.config(web)).cloud).toEqual({ container: false });
 
     const again = await setup(
       root,
@@ -248,7 +250,7 @@ describe("ash cloud-setup", () => {
       { env: { ASH_ROUTINE_TOKEN: "sk-ant-oat01-old" } },
     );
     expect(r.tested).toEqual(["acme/api trig_2 sk-ant-oat01-new .ash/check"]);
-    expect(parseConfig(await r.config(api)).cloud).toEqual({ routine: "trig_2" });
+    expect(parseConfig(await r.config(api)).cloud).toEqual({ container: false, routine: "trig_2" });
   });
 
   it("prints the prompt where there is no clipboard", async () => {
@@ -275,6 +277,12 @@ describe("ash cloud-setup", () => {
     ],
     ["silence", { answered: false }, false, "nothing came back in time"],
     ["a session that stopped", { stopped: "Access: blocked" }, false, "Access: blocked"],
+    [
+      "a container that didn't start",
+      { check: undefined, failed: "no such package" },
+      false,
+      "no such package",
+    ],
     ["a refused token", new Error("failed with 401: no match"), false, "401: no match"],
   ])("reports %s", async (_, trial, ok, says) => {
     const root = await temp();
@@ -377,8 +385,13 @@ describe("testing a routine", () => {
   });
 
   /** A forge with the given files, and an API whose sessions do what their payload says. */
-  async function world(files: Record<string, string>, session: "works" | "silent" | "refused") {
+  async function world(
+    files: Record<string, string>,
+    session: "works" | "silent" | "refused",
+    config = "timeouts: { check_minutes: 1 }",
+  ) {
     const root = await temp();
+    const { fake, env: fakeEnv } = await fakeDocker(root);
     const forge = join(root, "forge.git");
     const seed = join(root, "seed");
     await run(exec, "git", ["init", "--quiet", "--bare", "--initial-branch=main", forge]);
@@ -400,10 +413,11 @@ describe("testing a routine", () => {
         await run(exec, "git", ["clone", "--quiet", forge, clone]);
         const env = {
           ...process.env,
+          ...fakeEnv,
           ASH_DIR: join(root, "ash"),
           ASH_WORKSPACE: join(root, "workspace"),
         };
-        await run(exec, "bash", ["-c", first], { cwd: clone, env });
+        await run(exec, "bash", ["-c", first.replaceAll("/tmp/", `${root}/`)], { cwd: clone, env });
         await run(exec, "bash", [join(root, "ash", "finish.sh")], { cwd: clone, env });
       }
       return new Response(
@@ -415,9 +429,8 @@ describe("testing a routine", () => {
       tryRoutine(exec, {
         routine: { id: "trig_1", token: "t" },
         cloneUrl: forge,
-        base: "main",
-        check: ".ash/check",
-        checkMinutes: 1,
+        config: parseConfig(config),
+        env: {},
         say: (l) => lines.push(l),
         everyMs: 5,
         patienceMs: 10,
@@ -425,13 +438,41 @@ describe("testing a routine", () => {
       });
     const branches = (): Promise<string> =>
       run(exec, "git", ["-C", forge, "for-each-ref", "--format=%(refname:short)"]);
-    return { go, lines, branches };
+    return { go, lines, branches, fake };
   }
 
   it("runs the project's check in the session and leaves no branch behind", async () => {
     const w = await world({ ".ash/check": "#!/bin/sh\necho hello\nexit 3\n" }, "works");
     const trial = await w.go();
     expect(trial).toMatchObject({ answered: true, check: { code: 3, output: "hello\n" } });
+    expect(await w.branches()).toBe("main");
+  });
+
+  const CONTAINER = "timeouts: { check_minutes: 1 }\ncloud: { container: true }";
+  const PROJECT = {
+    ".ash/check": '#!/bin/sh\necho "in container: $IN_CONTAINER"\n',
+    ".ash/Containerfile": "FROM node:22\n",
+  };
+
+  it("runs the check in the project's container, if tickets do", async () => {
+    const w = await world(PROJECT, "works", `${CONTAINER}\nenv: { MODE: a }`);
+    const trial = await w.go();
+    expect(trial.check).toMatchObject({ code: 0, output: "in container: yes\n" });
+    expect(await readFile(join(w.fake, "calls"), "utf8")).toContain("--env MODE=a");
+  });
+
+  it("says why when the container doesn't start", async () => {
+    const w = await world(PROJECT, "works", CONTAINER);
+    await writeFile(join(w.fake, "no-build"), "");
+    const trial = await w.go();
+    expect(trial.failed).toContain("error: no such package");
+    expect(trial.check).toBeUndefined();
+    expect(await w.branches()).toBe("main");
+  });
+
+  it("starts no session when the base has no Containerfile", async () => {
+    const w = await world({ ".ash/check": "#!/bin/sh\n" }, "works", CONTAINER);
+    await expect(w.go()).rejects.toThrow("No stack image: .ash/Containerfile is missing on main");
     expect(await w.branches()).toBe("main");
   });
 

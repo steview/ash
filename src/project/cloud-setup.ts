@@ -235,9 +235,8 @@ export async function setUpCloud(dirs: readonly string[], deps: CloudSetupDeps):
         try {
           const trial = await tryOne(project, {
             routine,
-            base: config.base,
-            check: config.check,
-            checkMinutes: config.timeouts.check_minutes,
+            config,
+            env,
             say: tell,
           });
           return report(trial, config, tell);
@@ -254,6 +253,8 @@ export async function setUpCloud(dirs: readonly string[], deps: CloudSetupDeps):
   return ok;
 }
 
+const lastLines = (text: string): string => text.trim().split("\n").slice(-10).join("\n    ");
+
 /** Says what a test showed. True if the project is ready for a ticket. */
 function report(trial: Trial, config: Config, say: (line: string) => void): boolean {
   const { check, sessionUrl } = trial;
@@ -267,6 +268,12 @@ function report(trial: Trial, config: Config, say: (line: string) => void): bool
     say(`the session stopped: ${trial.stopped}`);
     return false;
   }
+  if (trial.failed !== undefined) {
+    say(
+      `connected, but the project's container didn't start there:\n    ${lastLines(trial.failed)}`,
+    );
+    return false;
+  }
   if (!check) {
     say(
       `works. ${config.check} isn't on ${config.base} yet, so the session couldn't run it: test again once it is`,
@@ -277,9 +284,8 @@ function report(trial: Trial, config: Config, say: (line: string) => void): bool
     say("works, and the project's check passes there");
     return true;
   }
-  const tail = check.output.trim().split("\n").slice(-10).join("\n    ");
   say(
-    `connected, but the project's check ${check.timedOut ? "ran out of time" : "fails"} there. The environment may be missing something it needs:\n    ${tail}`,
+    `connected, but the project's check ${check.timedOut ? "ran out of time" : "fails"} there. The environment may be missing something it needs:\n    ${lastLines(check.output)}`,
   );
   return false;
 }

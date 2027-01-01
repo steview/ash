@@ -9,9 +9,11 @@
  *   claude/ash-results/<run>      the results branch, one per run
  *     ash-start.sh                sets up /ash and /workspace, checks out the work
  *     ash-finish.sh               runs the checks, pushes the work and the outputs
+ *     ash-run.sh                  runs a command in the project's container, as /ash/run
  *     <step>/in/…                 the step's inputs, as /ash/in in containers
  *     <step>/out/…                what the session wrote to /ash/out
  *     <step>/checks/<label>.json  each check the session ran: exit code and output
+ *     <step>/failed.txt           why the project's container didn't start, if it didn't
  *     <step>/done.json            written last: the step is over
  */
 
@@ -19,6 +21,7 @@ import type { Exec } from "../util/exec.js";
 import { run } from "../util/exec.js";
 import { writeInside } from "../util/files.js";
 import { isTemporary } from "../util/retry.js";
+import { CONTAINER_INPUT, RUN_SCRIPT } from "./container.js";
 
 /** Holds the routine's token, unless the project's config names another variable. */
 export const ROUTINE_TOKEN_ENV = "ASH_ROUTINE_TOKEN";
@@ -170,12 +173,12 @@ What the project's check needs, such as a database, is already set up, and the p
 - If a command is blocked, don't try to get the same thing another way. If the work doesn't need it, carry on and mention it in your summary. If it does, stop and write \`/ash/out/stop.md\`, starting with \`Access:\`.`;
 
 /** An agent's prompt as a cloud session gets it. */
-export function cloudPrompt(prompt: string): string {
-  return `${prompt.trimEnd()}\n\n${CLOUD_NOTE}\n`;
+export function cloudPrompt(prompt: string, ...notes: string[]): string {
+  return `${[prompt.trimEnd(), CLOUD_NOTE, ...notes].join("\n\n")}\n`;
 }
 
 /** What the payload asks of one session. */
-export function payloadText(results: string, step: string): string {
+export function payloadText(results: string, step: string, container = false): string {
   return [
     `Ash task: step ${step} on the results branch ${results}.`,
     "",
@@ -183,6 +186,12 @@ export function payloadText(results: string, step: string): string {
     "```",
     startCommand(results, step),
     "```",
+    ...(container
+      ? [
+          "",
+          "It can take several minutes: give it the longest time limit you can, and wait until it ends before you do anything else.",
+        ]
+      : []),
     "",
     "Last command:",
     "```",
@@ -233,8 +242,19 @@ if [ -f "$ash/in/commit_name" ]; then git config user.name "$(cat "$ash/in/commi
 if [ -f "$ash/in/commit_email" ]; then git config user.email "$(cat "$ash/in/commit_email")"; fi
 git config user.name >/dev/null || git config user.name "Ash"
 git config user.email >/dev/null || git config user.email "ash@localhost"
+if [ -f "$ash/in/${CONTAINER_INPUT}" ]; then
+  git show "origin/$results:ash-run.sh" > "$ash/run"
+  chmod +x "$ash/run"
+  # The container's user owns the checkout, and git distrusts another user's.
+  git config --global --add safe.directory "$repo"
+  if ! bash "$ash/in/${CONTAINER_INPUT}"; then
+    { cat "$ash/container-error"; echo; tail -n 30 "$ash/container.log"; } > "$ash/failed"
+    bash "$ash/finish.sh"
+    echo "Ash: the project's container didn't start, and Ash knows. There is nothing to do: stop here."
+    exit 0
+  fi
 # The project's own start-up for cloud sessions, such as starting its database.
-if [ -f .ash/cloud-start ]; then bash .ash/cloud-start; fi
+elif [ -f .ash/cloud-start ]; then bash .ash/cloud-start; fi
 if [ -f "$ash/in/baseline" ]; then
   base="$(cat "$ash/in/base")"
   git checkout --quiet --detach "$base"
@@ -252,13 +272,20 @@ ${AGAIN}
 ash="\${ASH_DIR:-/ash}"
 { read -r repo; read -r results; read -r step; } < "$ash/step"
 cd "$repo"
+if [ -f "$ash/failed" ] && [ -f "$ash/sent" ]; then echo "Ash: this step was already sent back. You are done."; exit 0; fi
+runner=()
+if [ -f "$ash/in/${CONTAINER_INPUT}" ]; then runner=("$ash/run"); fi
 record() {
   local label="$1" command="$2" minutes="$3"
   local out code timed=false
   out="$(mktemp)"
-  ASH_BASE="$(cat "$ash/in/base")" timeout --kill-after=10 "$((minutes * 60))" sh -c "$command" >"$out" 2>&1
+  ASH_ROLE="$label" ASH_BASE="$(cat "$ash/in/base")" timeout --kill-after=10 "$((minutes * 60))" \${runner[@]+"\${runner[@]}"} sh -c "$command" >"$out" 2>&1 </dev/null
   code=$?
-  if [ "$code" = 124 ] || [ "$code" = 137 ]; then timed=true; fi
+  if [ "$code" = 124 ] || [ "$code" = 137 ]; then
+    timed=true
+    # Stopping the command outside leaves what it started in the container running.
+    if [ "\${#runner[@]}" != 0 ]; then docker restart --time 0 ash-project >/dev/null; fi
+  fi
   mkdir -p "$ash/checks"
   tail -c 20000 "$out" | python3 -c 'import json,sys; print(json.dumps({"label":sys.argv[1],"code":int(sys.argv[2]),"timedOut":sys.argv[3]=="true","sha":sys.argv[4],"output":sys.stdin.read()}))' \\
     "$label" "$code" "$timed" "$(git rev-parse HEAD)" > "$ash/checks/$label.json"
@@ -268,7 +295,7 @@ if [ "\${1:-}" = "--check-only" ]; then
   exit 0
 fi
 work="$(cat "$ash/in/branch")"
-if [ -f "$ash/in/builder" ]; then
+if [ -f "$ash/in/builder" ] && [ ! -f "$ash/failed" ]; then
   git checkout --quiet "$work" 2>/dev/null || true
   if [ -n "$(git status --porcelain)" ]; then
     git add --all && git commit --quiet --message "Add changes the agent left uncommitted"
@@ -283,7 +310,7 @@ if [ -f "$ash/in/builder" ]; then
   fi
   again git push --quiet --force origin "HEAD:refs/heads/$work"
 fi
-if [ -f "$ash/in/run_checks" ] && [ ! -f "$ash/out/stop.md" ]; then
+if [ -f "$ash/in/run_checks" ] && [ ! -f "$ash/out/stop.md" ] && [ ! -f "$ash/failed" ]; then
   record check "$(cat "$ash/in/check")" "$(cat "$ash/in/check_minutes")"
   mutate="$(cat "$ash/in/mutation" 2>/dev/null || true)"
   passed="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["code"])' "$ash/checks/check.json")"
@@ -298,10 +325,12 @@ git worktree add --quiet --detach "$tree" "origin/$results"
 mkdir -p "$tree/$step/out" "$tree/$step/checks"
 cp -R "$ash/out/." "$tree/$step/out/" 2>/dev/null || true
 cp -R "$ash/checks/." "$tree/$step/checks/" 2>/dev/null || true
+if [ -f "$ash/failed" ]; then cp "$ash/failed" "$tree/$step/failed.txt"; fi
+if [ -f "$ash/container.log" ]; then tail -c 200000 "$ash/container.log" > "$tree/$step/container.log"; fi
 printf '{"head":"%s"}\\n' "$head" > "$tree/$step/done.json"
 git -C "$tree" add --all
 git -C "$tree" commit --quiet --message "Ash step $step"
-again git -C "$tree" push --quiet origin "HEAD:refs/heads/$results"
+again git -C "$tree" push --quiet origin "HEAD:refs/heads/$results" && touch "$ash/sent"
 git worktree remove --force "$tree"
 echo "Ash: step $step sent back. You are done."
 `;
@@ -320,6 +349,10 @@ export interface StepResult {
   /** Files the session wrote to /ash/out, by name. */
   out: Map<string, string>;
   checks: CheckReport[];
+  /** Why the project's container didn't start, so that nothing else ran. */
+  failed?: string;
+  /** What starting the project's container wrote, if the session used it. */
+  containerLog?: string;
 }
 
 /**
@@ -338,11 +371,12 @@ export class ResultsBranch {
     return run(this.execFn, "git", ["-C", this.dir, ...args]);
   }
 
-  /** Starts the branch with Ash's two scripts, on no history of the project's. */
+  /** Starts the branch with Ash's scripts, on no history of the project's. */
   async create(remoteUrl: string): Promise<void> {
     await this.init(remoteUrl);
     await this.write("ash-start.sh", START_SCRIPT);
     await this.write("ash-finish.sh", FINISH_SCRIPT);
+    await this.write("ash-run.sh", RUN_SCRIPT);
     await this.commitAndPush("Ash results branch");
   }
 
@@ -389,7 +423,19 @@ export class ResultsBranch {
       if (file.startsWith(`${step}/out/`)) out.set(file.slice(`${step}/out/`.length), text);
       if (file.startsWith(`${step}/checks/`)) checks.push(JSON.parse(text) as CheckReport);
     }
-    return { head, out, checks };
+    const read = async (name: string): Promise<string | undefined> =>
+      files.includes(`${step}/${name}`)
+        ? await this.git("show", `${ref}:${step}/${name}`)
+        : undefined;
+    const failed = await read("failed.txt");
+    const containerLog = await read("container.log");
+    return {
+      head,
+      out,
+      checks,
+      ...(failed === undefined ? {} : { failed }),
+      ...(containerLog === undefined ? {} : { containerLog }),
+    };
   }
 
   /** Deletes the branch on the forge. */

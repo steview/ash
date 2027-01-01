@@ -266,6 +266,8 @@ export const ConfigSchema = z
     /**
      * For `sandbox: claude-cloud`: the routine's API trigger id, and the environment variable that
      * holds its token, if not ASH_ROUTINE_TOKEN. A token works only for its own routine.
+     * `container: true` builds `image` in each session and runs the project's commands in it,
+     * with `services` beside it, instead of using what the cloud environment has installed.
      */
     cloud: z
       .object({
@@ -274,9 +276,10 @@ export const ConfigSchema = z
           .regex(/^trig_[A-Za-z0-9]+$/)
           .optional(),
         token_env: z.string().regex(ROUTINE_TOKEN_NAME, ROUTINE_TOKEN_NAME_RULE).optional(),
+        container: z.boolean().default(false),
       })
       .strict()
-      .default({}),
+      .default({ container: false }),
     /** The command that says whether the project is healthy, run from the repo root. */
     check: z.string().min(1).default(".ash/check"),
     /**
