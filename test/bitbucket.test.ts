@@ -380,4 +380,18 @@ describe("creating a Bitbucket repository", () => {
     expect(await maker.whyNot()).toMatch(/no workspace called acme/);
     await expect(maker.create(NEW)).rejects.toThrow(/admin:repository:bitbucket/);
   });
+
+  it("explains that a repository needs a project", async () => {
+    const refuse = (() =>
+      Promise.resolve(
+        new Response(
+          JSON.stringify({
+            error: { message: "project: You can't create repositories under this project." },
+          }),
+          { status: 400 },
+        ),
+      )) as unknown as typeof fetch;
+    const maker = new BitbucketRepoMaker(new Bitbucket("secret", refuse), "acme/shop");
+    await expect(maker.create(NEW)).rejects.toThrow(/has no project yet/);
+  });
 });

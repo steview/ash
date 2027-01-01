@@ -47,6 +47,12 @@ export class BitbucketRepoMaker implements RepoMaker {
         description: repo.description.slice(0, 350),
       });
     } catch (err) {
+      // Bitbucket puts a new repository in the workspace's oldest project, and blames that project.
+      if (answered(err, 400) && /under this project/i.test((err as BitbucketError).message))
+        throw new Error(
+          `Bitbucket wouldn't let your account create ${this.path} in the workspace's oldest project, or the workspace has no project yet. Add a project on ${BITBUCKET_URL}/${this.workspace}, or ask for permission to create repositories in that one. Or create the repository there yourself.`,
+          { cause: err },
+        );
       if (!answered(err, 401, 403)) throw err;
       throw new Error(
         `this token can't create repositories in ${this.workspace}. It needs the admin:repository:bitbucket scope, and your account has to be allowed to create them there.`,
