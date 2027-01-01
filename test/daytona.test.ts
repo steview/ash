@@ -619,6 +619,6 @@ esac
     await run(real.exec, "docker", [...build, "--file", "/srv/ash/trust/Containerfile"]);
     const verify = `openssl verify -CApath /etc/ssl/certs /usr/local/share/ca-certificates/${EXTRA_CA_FILE} && id -u`;
     const r = await real.exec("docker", ["run", "--rm", "ash-trusting", "sh", "-c", verify]);
-    expect(r.stdout).toMatch(/OK\n1000\n$/);
+    expect(r.stdout).toMatch(new RegExp(`OK\\n${String(owner.uid)}\\n$`));
   });
 });
