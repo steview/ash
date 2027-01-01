@@ -25,4 +25,12 @@ jobs:
         run: pnpm vitest run test/isolation.test.ts -t "real containers"
         env:
           ASH_TEST_REAL_DOCKER: "1"
+      - name: Try a run on another machine's Docker
+        run: |
+          docker run --detach --privileged --name ash-machine docker.io/library/docker:29-dind
+          timeout 60 sh -c 'until docker exec ash-machine docker version; do sleep 1; done'
+          pnpm vitest run test/daytona.test.ts -t "real Docker"
+        env:
+          ASH_TEST_MACHINE: ash-machine
+          ASH_TEST_REAL_SCANNERS: "1"
       - run: pnpm build

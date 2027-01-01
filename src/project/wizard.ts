@@ -37,7 +37,7 @@ import {
   writtenPath,
 } from "./shared.js";
 
-const SANDBOXES = ["docker", "podman", "claude-cloud"] as const;
+const SANDBOXES = ["docker", "podman", "daytona", "claude-cloud"] as const;
 const AGENTS = ["claude-code", "opencode"] as const;
 
 /** Ready-made ways to name branches and pull requests. */
@@ -495,6 +495,11 @@ export async function planSetup(
           hint: hint(docker),
         },
         { value: "podman", label: "Podman", hint: hint(podman) },
+        {
+          value: "daytona",
+          label: "A sandbox in Daytona, for each run",
+          hint: "needs an account there, which pays for use",
+        },
         {
           value: "claude-cloud",
           label: "Claude Code cloud sessions",

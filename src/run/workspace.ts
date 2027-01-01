@@ -90,7 +90,7 @@ export class Workspace {
         env,
         mounts: [
           { source: dir, target: "/workspace" },
-          { source: transfer, target: TRANSFER },
+          ...(args[0] === "bundle" ? [{ source: transfer, target: TRANSFER }] : []),
         ],
         workdir: "/workspace",
         // The project's hooks are for its people and agents: they mustn't stop Ash's own commits.

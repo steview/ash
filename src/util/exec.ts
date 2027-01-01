@@ -35,6 +35,17 @@ export type Exec = (
   opts?: ExecOptions,
 ) => Promise<ExecResult>;
 
+/** Hands on each complete line of text that arrives in pieces. `final` ends the last one. */
+export function byLine(onLine: (line: string) => void): (text: string, final?: boolean) => void {
+  let partial = "";
+  return (text, final = false) => {
+    partial += text;
+    const lines = partial.split("\n");
+    partial = final ? "" : (lines.pop() ?? "");
+    for (const line of lines) if (line || !final) onLine(line);
+  };
+}
+
 export const exec: Exec = (cmd, args, opts = {}) =>
   new Promise((resolve, reject) => {
     const child = spawn(cmd, args, {
@@ -47,14 +58,7 @@ export const exec: Exec = (cmd, args, opts = {}) =>
     let stdout = "";
     let stderr = "";
     let timedOut = false;
-    let partial = "";
-    const emitLines = (text: string, final: boolean): void => {
-      if (!opts.onLine) return;
-      partial += text;
-      const lines = partial.split("\n");
-      partial = final ? "" : (lines.pop() ?? "");
-      for (const line of lines) if (line || !final) opts.onLine(line);
-    };
+    const emitLines = byLine((line) => opts.onLine?.(line));
     const timer =
       opts.timeoutMs === undefined
         ? undefined
@@ -65,7 +69,7 @@ export const exec: Exec = (cmd, args, opts = {}) =>
 
     child.stdout.on("data", (chunk: Buffer) => {
       stdout += chunk.toString();
-      emitLines(chunk.toString(), false);
+      emitLines(chunk.toString());
       log?.write(chunk);
       if (opts.echo) process.stdout.write(chunk);
     });

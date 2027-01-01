@@ -27,7 +27,7 @@ export async function fakeScanner(args: readonly string[]): Promise<ExecResult |
     const ignored = await setting("--ignore-file");
     const findings: object[] = [];
     for (const sha of (await setting("--commit-list-file")).split("\n").filter(Boolean)) {
-      const git = ["-C", join(dir, "repo.git"), "show", "--unified=0"];
+      const git = ["-c", "safe.directory=*", "-C", join(dir, "repo.git"), "show", "--unified=0"];
       const text = await run(exec, "git", [...git, "--format=%B", sha]);
       let path: string | undefined;
       for (const line of text.split("\n")) {

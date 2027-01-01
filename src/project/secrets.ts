@@ -3,6 +3,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { openCodeModelProblem } from "../agents/opencode.js";
 import { routineOf } from "../cloud/cloud.js";
+import { DAYTONA_KEY_ENV, PERMISSIONS } from "../daytona/client.js";
 import type { ProjectSpec } from "../hosts/resolve.js";
 import { agentSettings, ROLES, type Config } from "./config.js";
 
@@ -40,6 +41,11 @@ export function missingSecrets(
     if (agents.some((a) => a.provider === "opencode" && !a.endpoint && paid(a.model)))
       need("OPENCODE_API_KEY", "create a key in OpenCode's Console, at opencode.ai");
   }
+  if (config.sandbox === "daytona")
+    need(
+      DAYTONA_KEY_ENV,
+      `create an API key at app.daytona.com with the permissions ${PERMISSIONS.join(", ")}`,
+    );
   if (project?.forge === "gitlab")
     need("GITLAB_TOKEN", "create an access token with the api scope, in GitLab's settings");
   if (project?.forge === "bitbucket")

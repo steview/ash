@@ -195,7 +195,7 @@ describe("ash init without questions", () => {
   });
 
   it.each<[InitFlags, string]>([
-    [{ sandbox: "vm" }, "--sandbox must be docker, podman, claude-cloud"],
+    [{ sandbox: "vm" }, "--sandbox must be docker, podman, daytona, claude-cloud"],
     [{ agent: "opencode" }, "OpenCode needs a model"],
     [{ agent: "opencode", sandbox: "claude-cloud", model: "opencode/x" }, "Claude Code only"],
     [{ endpoint: "http://localhost:1/v1", agent: "claude-code" }, "only for --agent opencode"],

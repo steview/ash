@@ -23,7 +23,12 @@ import {
 } from "../cloud/container.js";
 import type { AgentProvider } from "../agents/types.js";
 import { describeLimits, type AgentUsage } from "../agents/usage.js";
-import { EXTRA_CA_FILE, hash, workerContainerfile } from "../docker/images.js";
+import {
+  EXTRA_CA_FILE,
+  hash,
+  trustingContainerfile,
+  workerContainerfile,
+} from "../docker/images.js";
 import { Docker, runtimeFor, type ContainerSpec, type Mount } from "../docker/docker.js";
 import { epicText } from "../hosts/epic.js";
 import { LABELS } from "../hosts/labels.js";
@@ -110,6 +115,10 @@ import {
 } from "./progress.js";
 import { commitId, Workspace } from "./workspace.js";
 import { startEgress } from "../egress/start.js";
+import { PROXY_IMAGE } from "../egress/egress.js";
+import { Daytona, DAYTONA_KEY_ENV } from "../daytona/client.js";
+import { DaytonaMachine, type HostedSecret } from "../daytona/machine.js";
+import { whyNotHosted } from "../daytona/fit.js";
 import { fill } from "../util/fill.js";
 import { isHostFailure, isTemporary } from "../util/retry.js";
 import { configAt, updateMirror, workerUser } from "./machine.js";
@@ -744,6 +753,10 @@ class TicketRun {
   private readonly started: string[] = [];
   /** Agents run as Claude Code cloud sessions, not containers here. */
   private readonly cloud: boolean;
+  /** The machine elsewhere that the containers run on, if not on this one. */
+  private readonly hosted: DaytonaMachine | undefined;
+  /** For hosted runs: the agent sessions that machine has. It starts without any. */
+  private readonly sessionsThere = new Set<string>();
   /** For cloud runs: the results branch, the work branch and the steps fired so far. */
   private results: ResultsBranch | undefined;
   private workBranch = "";
@@ -792,7 +805,6 @@ class TicketRun {
     /** The open pull request, when acting on it rather than opening one. */
     private readonly pull?: PullRequest,
   ) {
-    this.docker = new Docker(execFn, runtimeFor(config.sandbox === "podman" ? "podman" : "docker"));
     this.cloud = config.sandbox === "claude-cloud";
     this.log = opts.log ?? (() => undefined);
     this.env = opts.env ?? process.env;
@@ -805,6 +817,25 @@ class TicketRun {
       transfer: join(folder, "transfer"),
       base: join(folder, "base"),
     };
+    if (config.sandbox === "daytona") {
+      const { uid, gid } = workerUser();
+      this.hosted = new DaytonaMachine(
+        new Daytona(this.env[DAYTONA_KEY_ENV] ?? "", { log: this.log }),
+        {
+          run: runId(ticket),
+          cores: config.daytona.cores,
+          memoryGb: config.daytona.memory_gb,
+          log: this.log,
+          owner: { uid: Number(uid), gid: Number(gid) },
+          once: [this.dirs.workspace],
+          apart: [this.dirs.home],
+          retry: { log: this.log },
+        },
+      );
+    }
+    this.docker = this.hosted
+      ? new Docker(execFn, runtimeFor("docker"), this.hosted)
+      : new Docker(execFn, runtimeFor(config.sandbox === "podman" ? "podman" : "docker"));
     this.tracker = hosts.tracker;
     this.forge = hosts.forge;
     this.network = names.network(ticket);
@@ -866,7 +897,7 @@ class TicketRun {
     this.log(`Branch ${this.record.branch} from ${this.config.base} at ${base.slice(0, 7)}`);
 
     const user = workerUser();
-    if (user.handOver && !this.cloud) {
+    if (user.handOver && !this.cloud && !this.hosted) {
       for (const d of [workspace, this.dirs.home, output, transfer]) {
         await run(this.execFn, "chown", ["-R", `${user.uid}:${user.gid}`, d]);
       }
@@ -947,14 +978,19 @@ class TicketRun {
     // allowlist, so what they fetch has to be something people have merged.
     await this.workspace.checkOut(this.record.base, this.dirs.base);
     const user = workerUser();
-    this.extraCa = this.env.ASH_EXTRA_CA_CERT
-      ? await readFile(this.env.ASH_EXTRA_CA_CERT, "utf8")
-      : undefined;
+    // That one is for the network this machine is on.
+    this.extraCa =
+      this.env.ASH_EXTRA_CA_CERT && !this.hosted
+        ? await readFile(this.env.ASH_EXTRA_CA_CERT, "utf8")
+        : undefined;
     // Learning only reads, so it needs no database or other service.
     this.services =
       this.record.phase === "learn" ? [] : await loadServices(this.dirs.base, this.config.services);
     const changesCode = this.record.phase === "build" || this.record.phase === "respond";
+    const secrets = this.hosted ? this.hostedSecrets() : [];
+    await this.hosted?.start();
     if (changesCode) await this.securityScanner().prepare();
+    if (this.hosted) await this.prepareHosted(this.hosted, secrets);
     const image = await this.imageFor(this.agent("build").agent);
     for (const path of this.config.caches) {
       await this.docker.prepareVolume(
@@ -1002,6 +1038,69 @@ class TicketRun {
     }
   }
 
+  /** What the agents sign in with, and where each may be used. Fails before anything has started. */
+  private hostedSecrets(): HostedSecret[] {
+    const why = whyNotHosted(this.config, this.env);
+    if (why) throw new Error(why);
+    const secrets = new Map<string, { value: string; hosts: Set<string> }>();
+    for (const role of ROLES) {
+      const { agent } = this.agent(role);
+      for (const [env, value] of Object.entries(agent.credentials(this.env))) {
+        const known = secrets.get(env) ?? { value, hosts: new Set<string>() };
+        for (const h of agent.hosts) known.hosts.add(h);
+        secrets.set(env, known);
+      }
+    }
+    return [...secrets].map(([env, s]) => ({ env, value: s.value, hosts: [...s.hosts] }));
+  }
+
+  /**
+   * Fetches and builds everything the hosted machine needs from the internet,
+   * and only then gives it the agents' secrets: from there on Daytona opens
+   * the HTTPS that leaves it, which the workers have to trust.
+   */
+  private async prepareHosted(
+    machine: DaytonaMachine,
+    secrets: readonly HostedSecret[],
+  ): Promise<void> {
+    for (const s of this.services) await this.docker.pull(s.image);
+    if (this.config.egress.mode !== "off") await this.docker.pull(PROXY_IMAGE);
+    for (const role of ROLES) await this.imageFor(this.agent(role).agent);
+    if (!secrets.length) return;
+    const ca = await machine.giveSecrets(secrets);
+    this.extraCa = ca;
+    // Made anew, so that it trusts the certificate too.
+    this.scanner = undefined;
+    for (const [layer, image] of this.images) {
+      await this.docker.buildText(
+        `${image}-ca`,
+        trustingContainerfile(image),
+        {},
+        { logFile: join(this.dirs.logs, "build.log") },
+        { [EXTRA_CA_FILE]: ca },
+      );
+      this.images.set(layer, `${image}-ca`);
+    }
+    this.log(
+      `Daytona: agents there sign in without seeing ${secrets.map((s) => s.env).join(" or ")}`,
+    );
+  }
+
+  /** Whether the workspace has a file, wherever the workspace is. */
+  private inWorkspace(path: string): Promise<boolean> {
+    return this.hosted
+      ? this.hosted.has(this.dirs.workspace, path)
+      : exists(join(this.dirs.workspace, path));
+  }
+
+  /** Where a person can look at work that wasn't published. */
+  private async whereWorkIs(branch: string): Promise<string> {
+    if (!this.hosted) return this.dirs.workspace;
+    // The hosted machine is about to go, so the branch stays in Ash's own repository.
+    await this.workspace.own("update-ref", `refs/heads/${branch}`, await this.workspace.bring());
+    return this.workspace.store;
+  }
+
   /**
    * Starts the run's egress proxy: on the default network, so it can reach
    * the internet, and on the run's private network as `ash-egress`, the only
@@ -1020,7 +1119,8 @@ class TicketRun {
       allow,
       mode: this.config.egress.mode,
       reachHost: agentHosts.some(onHost),
-      env: this.env,
+      // The proxy this machine may need has no meaning on another.
+      env: this.hosted ? {} : this.env,
       log: this.log,
     });
     this.log(
@@ -1061,6 +1161,10 @@ class TicketRun {
       );
     }
     if (e?.unlisted.length) this.log(`Egress let through unlisted hosts: ${e.unlisted.join(", ")}`);
+    if (this.hosted) {
+      await this.hosted.stop();
+      return;
+    }
     for (const name of this.started) await this.docker.remove(name);
     await this.docker.removeNetwork(this.network);
     if (this.docker.runtime.ownOutboundNetwork)
@@ -1209,12 +1313,14 @@ class TicketRun {
       );
       await rm(join(this.dirs.output, "stop.md"), { force: true });
       const reviewed = await this.workspace.head();
+      const turn = { id: session.id, resume: true };
       await this.runAgent(
         "build",
         await this.prompt("fix.md", { branch: this.record.branch }),
-        { id: session.id, resume: true },
+        turn,
         "fix",
       );
+      session.id = turn.id;
       stop = await this.agentStop();
       await this.commitLeftovers();
       this.record.commits = await this.countCommits();
@@ -1431,7 +1537,7 @@ class TicketRun {
       );
       return;
     }
-    if (await exists(join(this.dirs.workspace, ".git", "MERGE_HEAD"))) {
+    if (await this.inWorkspace(".git/MERGE_HEAD")) {
       await this.git("commit", "--no-edit");
     }
     await this.commitLeftovers();
@@ -1454,7 +1560,7 @@ class TicketRun {
       await this.screenshots();
       this.record.outcome = "tried";
       this.log(
-        `Left ${String(added)} new commits on ${this.record.branch} in ${this.dirs.workspace}`,
+        `Left ${String(added)} new commits on ${this.record.branch} in ${await this.whereWorkIs(this.record.branch)}`,
       );
       if (gate.stop) await this.stopFor(gate.stop, "build");
       return;
@@ -1555,7 +1661,8 @@ class TicketRun {
     const rules = finishRules(before, written, link);
     for (const rule of rulesChange(before, rules).added) this.log(`New rule: ${rule}`);
     for (const rule of change.removed) this.log(`Replaces: ${rule}`);
-    await writeInside(this.dirs.workspace, RULES_PATH, rules);
+    if (this.hosted) await this.hosted.put(this.dirs.workspace, RULES_PATH, rules);
+    else await writeInside(this.dirs.workspace, RULES_PATH, rules);
     await this.git("add", "--force", RULES_PATH);
     await this.git(
       "commit",
@@ -1565,7 +1672,7 @@ class TicketRun {
     this.record.commits = 1;
     if (!this.opts.publish) {
       this.record.outcome = "tried";
-      this.log(`Left the rules on ${RULES_BRANCH} in ${this.dirs.workspace}`);
+      this.log(`Left the rules on ${RULES_BRANCH} in ${await this.whereWorkIs(RULES_BRANCH)}`);
       return;
     }
 
@@ -1646,7 +1753,7 @@ class TicketRun {
       await this.screenshots();
       this.record.outcome = "tried";
       this.log(
-        `Left ${String(this.record.commits)} commits on ${this.record.branch} in ${this.dirs.workspace} ` +
+        `Left ${String(this.record.commits)} commits on ${this.record.branch} in ${await this.whereWorkIs(this.record.branch)} ` +
           `(${approved ? "gate met" : "gate not met"})`,
       );
       if (stop) await this.stopFor(stop, "build");
@@ -1812,8 +1919,7 @@ class TicketRun {
 
   /** Mutation testing on the diff, if the project has it. Reports; never fails the run. */
   private async mutation(checkPassed: boolean): Promise<string> {
-    const path = join(this.dirs.workspace, this.config.mutation);
-    if (!(await exists(path))) {
+    if (!(await this.inWorkspace(this.config.mutation))) {
       this.record.gate.mutation = "not-set-up";
       return "";
     }
@@ -1858,7 +1964,7 @@ class TicketRun {
    * informs people, so nothing that goes wrong here fails the run.
    */
   private async screenshots(): Promise<void> {
-    if (!(await exists(join(this.dirs.workspace, this.config.screenshots)))) return;
+    if (!(await this.inWorkspace(this.config.screenshots))) return;
     const head = await this.workspace.head();
     const take = async (): Promise<ScreenshotResult> => {
       try {
@@ -1922,7 +2028,7 @@ class TicketRun {
   private async screenshotsOnBase(): Promise<{ images: Images } | string> {
     await this.git("checkout", "--quiet", "--force", "--detach", this.record.base);
     await this.git("clean", "-fd");
-    if (!(await exists(join(this.dirs.workspace, this.config.screenshots)))) {
+    if (!(await this.inWorkspace(this.config.screenshots))) {
       return `\`${this.config.base}\` has no \`${this.config.screenshots}\` yet`;
     }
     this.log(`Taking the same screenshots on ${this.config.base}`);
@@ -2038,6 +2144,15 @@ class TicketRun {
     const { settings, agent } = this.agent(role);
     const image = await this.imageFor(agent);
     const promptFile = `prompt-${label}.md`;
+    if (session && this.hosted) {
+      if (session.resume && !this.sessionsThere.has(session.id)) {
+        // An earlier machine had it, and that is gone. The work is all there, but not the talk.
+        session.id = randomUUID();
+        session.resume = false;
+        prompt = `${NEW_SESSION}\n\n${prompt}`;
+      }
+      this.sessionsThere.add(session.id);
+    }
     await this.writeInput(promptFile, prompt);
     const credentials = agent.credentials(this.env);
     const name = `${names.worker(this.ticket)}-${label.replace(/_/g, "-")}`;
@@ -2283,7 +2398,8 @@ class TicketRun {
     const layer = agent.imageLayer();
     const known = this.images.get(layer);
     if (known) return known;
-    const image = await perRepo.run(this.forge.cloneUrl, () =>
+    // A hosted machine's images are its own, so its run has nobody to wait for.
+    const image = await perRepo.run(this.hosted ? this.network : this.forge.cloneUrl, () =>
       buildImages(
         this.docker,
         this.ticket,
@@ -2302,7 +2418,7 @@ class TicketRun {
   private async prompt(file: string, values: Record<string, string>): Promise<string> {
     const template = await readFile(new URL(file, PROMPTS), "utf8");
     const { screenshots } = this.config;
-    const takesScreenshots = !this.cloud && (await exists(join(this.dirs.workspace, screenshots)));
+    const takesScreenshots = !this.cloud && (await this.inWorkspace(screenshots));
     return fill(template, {
       screens_note: takesScreenshots
         ? `This project shows its user interface in the pull request: after you finish, Ash runs \`${screenshots}\` on the base and on your branch, and shows the images that differ. If your change alters what people see, make sure the script takes a picture of each screen or state you changed, and commit any change to it. To see your work, run it with \`ASH_SCREENSHOTS\` set to a new folder under \`/tmp\`, then look at the images.`
@@ -2442,7 +2558,7 @@ class TicketRun {
       }
       for (const [name, text] of Object.entries(step.out)) await writeInside(output, name, text);
       const user = workerUser();
-      if (user.handOver && !this.cloud) {
+      if (user.handOver && !this.cloud && !this.hosted) {
         await run(this.execFn, "chown", ["-R", `${user.uid}:${user.gid}`, output]);
       }
     }
@@ -2501,6 +2617,10 @@ class TicketRun {
     await this.tracker.setLabels(this.ticket.number, { add: [LABELS.needsHuman] });
   }
 }
+
+/** Tells an agent that it has to read up on work it would otherwise remember. */
+const NEW_SESSION =
+  "You are taking over work that an earlier session began: its commits are on this branch. First read the ticket in `/ash/in/ticket.md`, the plan in `/ash/in/plan.md` if there is one, and what the branch changes so far.";
 
 /** Whether a finished branch passes everything Ash asks of it. */
 const gateMet = (r: RunRecord, reviews: readonly Review[]): boolean =>

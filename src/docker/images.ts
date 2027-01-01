@@ -36,6 +36,10 @@ export function extraCaLayer(): string {
   ].join("\n");
 }
 
+/** A finished worker image that also trusts an extra certificate authority. Needs no network to build. */
+export const trustingContainerfile = (workerImage: string): string =>
+  [`FROM ${workerImage}`, "USER root", extraCaLayer(), "USER ash", ""].join("\n");
+
 /** The worker image's Containerfile: the project's stack, then the agent, then Ash. */
 export function workerContainerfile(
   stackImage: string,
