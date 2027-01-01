@@ -183,7 +183,7 @@ export class BoardSync {
     const issues = await tracker.allIssues(everything ? undefined : since);
     if (issues.length) {
       const pulls = await forge.openPulls();
-      this.underReview.set(project, ticketsUnderReview(pulls, tracker, elsewhere?.gitlabUrl));
+      this.underReview.set(project, ticketsUnderReview(pulls, tracker, elsewhere));
     }
     for (const issue of issues) {
       if (isEpic(issue)) continue;

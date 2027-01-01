@@ -64,7 +64,8 @@ export async function refreshEpicTree(
 ): Promise<Tree> {
   const tree = await loadEpicTree(tracker, epicNumber, elsewhere);
   const epic = await tracker.getIssue(epicNumber);
-  const body = withEpicSection(epic.body ?? "", renderEpicSection(tree));
+  // Jira shows a diagram only as its source, so it gets the tree as text.
+  const body = withEpicSection(epic.body ?? "", renderEpicSection(tree, tracker.kind !== "jira"));
   if (body !== epic.body) await tracker.setBody(epicNumber, body);
   return tree;
 }

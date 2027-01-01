@@ -42,14 +42,22 @@ export function missingSecrets(
   }
   if (project?.forge === "gitlab")
     need("GITLAB_TOKEN", "create an access token with the api scope, in GitLab's settings");
-  if (project?.linearTeam)
+  if (project?.tickets?.kind === "linear")
     need("LINEAR_API_KEY", "create a personal API key, in Linear's settings");
+  if (project?.tickets?.kind === "jira") {
+    need("JIRA_URL", "your Jira site's address, such as https://acme.atlassian.net");
+    need("JIRA_EMAIL", "the email address of the Atlassian account the token belongs to");
+    need(
+      "JIRA_API_TOKEN",
+      "create an API token without scopes, at id.atlassian.com/manage-profile/security/api-tokens",
+    );
+  }
   return missing;
 }
 
 /** The start of the tokens and keys Ash's services give out. */
 const TOKENS =
-  /sk-ant-|sk-proj-|gh[pousr]_[A-Za-z0-9]{8}|github_pat_|glpat-|lin_api_|-----BEGIN|xox[abpr]-/;
+  /sk-ant-|sk-proj-|gh[pousr]_[A-Za-z0-9]{8}|github_pat_|glpat-|lin_api_|ATATT3|-----BEGIN|xox[abpr]-/;
 
 /** Whether text holds something that must not go in a file people commit. */
 export const looksSecret = (text: string): boolean => TOKENS.test(text);

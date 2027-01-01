@@ -1,5 +1,6 @@
 import { LABEL_DEFINITIONS, LABELS } from "../hosts/labels.js";
 import { onlyWriters, type Act, type TicketHistory } from "../hosts/trust.js";
+import { isOurs, whyNotOurs, type Sharing } from "../hosts/sharing.js";
 import type { TicketId } from "../hosts/links.js";
 import type { Comment, Issue, LabelChange, NewIssue, Tracker } from "../hosts/types.js";
 import { HostError } from "../util/retry.js";
@@ -57,14 +58,6 @@ interface LnIssue {
   state: { type: string };
   labels: { nodes: { id: string; name: string }[] };
   assignee?: { displayName: string } | null;
-}
-
-/** Which of several projects that share a team a tracker is for. */
-export interface Sharing {
-  /** This project's code, such as `acme/shop-api`: also the label its tickets carry. */
-  project: string;
-  /** Every project that shares the team, this one included. */
-  all: readonly string[];
 }
 
 interface LnUser {
@@ -350,7 +343,7 @@ export class LinearTracker implements Tracker {
       labels: { name: { eq: label } },
       state: { type: state === "open" ? { nin: DONE } : { in: DONE } },
     });
-    return issues.filter((i) => this.isOurs(i));
+    return issues.filter((i) => isOurs(i, this.sharing));
   }
 
   openIssues(): Promise<Issue[]> {
@@ -359,7 +352,7 @@ export class LinearTracker implements Tracker {
 
   async allIssues(since?: Date): Promise<Issue[]> {
     const issues = await this.find(since ? { updatedAt: { gt: since.toISOString() } } : {});
-    return issues.filter((i) => this.isOurs(i));
+    return issues.filter((i) => isOurs(i, this.sharing));
   }
 
   async assign(n: number, who: string): Promise<string> {
@@ -489,22 +482,8 @@ export class LinearTracker implements Tracker {
     return Promise.resolve("Linear's own blocks relations and sub-issues, across teams too");
   }
 
-  /** The project a ticket's labels name, if they name exactly one. */
-  private projectOf(issue: Issue): string | undefined {
-    const names = new Set(issue.labels.map((l) => l.name.toLowerCase()));
-    const named = this.sharing?.all.filter((p) => names.has(p.toLowerCase())) ?? [];
-    return named.length === 1 ? named[0] : undefined;
-  }
-
-  /** With a shared team, a ticket that names no project is left to the first, which says so. */
-  private isOurs(issue: Issue): boolean {
-    if (!this.sharing) return true;
-    return (this.projectOf(issue) ?? this.sharing.all[0]) === this.sharing.project;
-  }
-
   whyNotOurs(issue: Issue): string | undefined {
-    if (!this.sharing || this.projectOf(issue)) return undefined;
-    return `${this.name} holds tickets for several repositories: label it with one of ${this.sharing.all.join(", ")}`;
+    return whyNotOurs(issue, this.sharing, this.name);
   }
 
   async setBody(n: number, body: string): Promise<void> {

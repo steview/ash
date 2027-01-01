@@ -187,6 +187,12 @@ describe("renderMermaid", () => {
 
 describe("withEpicSection", () => {
   const section = renderEpicSection(diamond);
+  it("can be text, for a tracker that doesn't draw diagrams", () => {
+    const text = renderEpicSection(diamond, false);
+    expect(text).toContain("Round 1\n");
+    expect(text).not.toContain("mermaid");
+    expect([text.startsWith(SECTION_START), text.endsWith(SECTION_END)]).toEqual([true, true]);
+  });
 
   it("appends the section when there is none", () => {
     const body = withEpicSection("Intro text\n", section);

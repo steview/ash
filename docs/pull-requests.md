@@ -2,7 +2,7 @@
 
 Everything Ash opens shows which ticket it is for. For ticket 12, "Add serving sizes":
 
-|             | GitHub or GitLab issues                            | Linear                         |
+|             | GitHub or GitLab issues                            | Linear or Jira                 |
 | ----------- | -------------------------------------------------- | ------------------------------ |
 | Branch      | `ash/12-add-serving-sizes`                         | `ash/ash-12-add-serving-sizes` |
 | Title       | `(#12) Add serving sizes`                          | `(ASH-12) Add serving sizes`   |

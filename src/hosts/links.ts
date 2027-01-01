@@ -16,18 +16,33 @@ import type { Issue, Tracker } from "./types.js";
 
 /** A ticket, wherever it is. */
 export interface TicketId {
-  /** Its tracker, as `Tracker.name` gives it: `owner/name`, `gitlab:group/name` or `linear:TEAM`. */
+  /** Its tracker, as `Tracker.name` gives it: `owner/name`, `gitlab:group/name`, `linear:TEAM` or `jira:PROJECT`. */
   tracker: string;
   number: number;
 }
 
+/** The addresses Ash signs in to, which tell its own trackers' tickets from others'. */
+export interface Sites {
+  /** The GitLab instance, such as https://gitlab.com. */
+  gitlabUrl?: string;
+  /** The Jira site, such as https://acme.atlassian.net, if Ash has one. */
+  jiraUrl?: string | undefined;
+}
+
 /** Reaches trackers other than the project's own. */
-export interface Elsewhere {
+export interface Elsewhere extends Sites {
   /** Signs in to a tracker by its name. Throws a reason a person can act on. */
   open(tracker: string): Promise<Tracker>;
-  /** The GitLab instance Ash signs in to, such as https://gitlab.com. */
-  gitlabUrl: string;
 }
+
+/** Trackers that name their tickets `KEY-12`. */
+const KEYED = /^(linear|jira):(.+)$/i;
+const isKeyed = (home: Tracker): boolean => home.kind === "linear" || home.kind === "jira";
+
+const within = (url: string, site: string): string | undefined => {
+  const base = `${site.replace(/\/+$/, "")}/`;
+  return url.toLowerCase().startsWith(base.toLowerCase()) ? url.slice(base.length) : undefined;
+};
 
 /** The same ticket always has the same key, however its project's name was typed. */
 export const keyOf = (t: TicketId): string => `${t.tracker}#${String(t.number)}`.toLowerCase();
@@ -43,8 +58,8 @@ export const idOf = (from: Tracker, issue: Issue): TicketId => ({
 /** How a ticket reads to someone looking at `from`: `#12`, `acme/shop-api#12` or `OPS-12`. */
 export function nameFrom(from: Tracker, t: TicketId): string {
   if (sameTracker(from.name, t.tracker)) return from.ticketName(t.number);
-  const team = /^linear:(.+)$/i.exec(t.tracker)?.[1];
-  if (team) return `${team.toUpperCase()}-${String(t.number)}`;
+  const key = KEYED.exec(t.tracker)?.[2];
+  if (key) return `${key.toUpperCase()}-${String(t.number)}`;
   const own = from.kind === "gitlab" ? t.tracker.replace(/^gitlab:/i, "") : t.tracker;
   return `${own}#${String(t.number)}`;
 }
@@ -53,7 +68,7 @@ const PATH = String.raw`[\w.-]+(?:\/[\w.-]+)+`;
 /** Each way to write a ticket, at the start of some text. */
 const SHAPES: readonly [
   RegExp,
-  (m: RegExpExecArray, home: Tracker, gitlabUrl: string) => string | undefined,
+  (m: RegExpExecArray, home: Tracker, sites: Sites) => string | undefined,
 ][] = [
   [/^https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/issues\/(\d+)[^\s)>\]]*/i, (m) => m[1]],
   [
@@ -62,16 +77,29 @@ const SHAPES: readonly [
   ],
   [
     /^(https?:\/\/[^\s)>\]]+?)\/-\/(?:issues|work_items)\/(\d+)[^\s)>\]]*/i,
-    (m, _home, gitlabUrl) => {
-      const base = `${gitlabUrl.replace(/\/+$/, "")}/`;
+    (m, _home, { gitlabUrl = "https://gitlab.com" }) => {
       const url = m[1] ?? "";
+      const path = within(url, gitlabUrl);
       // Another instance's name stays an address, which nothing can sign in to.
-      return url.toLowerCase().startsWith(base.toLowerCase())
-        ? `gitlab:${url.slice(base.length)}`
-        : url;
+      return path === undefined ? url : `gitlab:${path}`;
     },
   ],
-  [/^linear:([a-z][a-z0-9_]*)-(\d+)\b/i, (m) => `linear:${(m[1] ?? "").toUpperCase()}`],
+  [
+    /^(https?:\/\/[^\s)>\]]+?\/browse\/[a-z][a-z0-9_]*)-(\d+)[^\s)>\]]*/i,
+    (m, _home, { jiraUrl }) => {
+      const url = m[1] ?? "";
+      const path = jiraUrl && within(url, `${jiraUrl}/browse`);
+      return path ? `jira:${path.toUpperCase()}` : url;
+    },
+  ],
+  [
+    /^((?:linear|jira):[a-z][a-z0-9_]*)-(\d+)\b/i,
+    (m) =>
+      (m[1] ?? "").replace(
+        KEYED,
+        (_all, kind: string, key: string) => `${kind.toLowerCase()}:${key.toUpperCase()}`,
+      ),
+  ],
   [new RegExp(String.raw`^gitlab:(${PATH})#(\d+)\b`, "i"), (m) => `gitlab:${m[1] ?? ""}`],
   [new RegExp(String.raw`^github:(${PATH})#(\d+)\b`, "i"), (m) => m[1]],
   [
@@ -79,25 +107,25 @@ const SHAPES: readonly [
     // As the tracker itself reads it: GitLab links group/name#12 to GitLab.
     (m, home) => (home.kind === "gitlab" ? `gitlab:${m[1] ?? ""}` : m[1]),
   ],
-  [/^()#(\d+)\b/, (_m, home) => (home.kind === "linear" ? undefined : home.name)],
+  [/^()#(\d+)\b/, (_m, home) => (isKeyed(home) ? undefined : home.name)],
   [
     /^([a-z][a-z0-9_]*)-(\d+)\b/i,
-    (m, home) => (home.kind === "linear" ? `linear:${(m[1] ?? "").toUpperCase()}` : undefined),
+    (m, home) => (isKeyed(home) ? `${home.kind}:${(m[1] ?? "").toUpperCase()}` : undefined),
   ],
 ];
 
 /** How to write a ticket in another's description: short where the tracker links it, else its address. */
 export function refFrom(from: Tracker, t: TicketId, url: string): string {
-  const kind = /^(linear|gitlab):/i.exec(t.tracker)?.[1]?.toLowerCase() ?? "github";
+  const kind = /^(linear|jira|gitlab):/i.exec(t.tracker)?.[1]?.toLowerCase() ?? "github";
   return kind === from.kind ? nameFrom(from, t) : url;
 }
 
 /** The ticket some text names first, if it starts with one. */
-export const ticketIn = (text: string, home: Tracker, gitlabUrl?: string): TicketId | undefined =>
-  ticketsAtStart(text.trim(), home, gitlabUrl ?? "https://gitlab.com")[0];
+export const ticketIn = (text: string, home: Tracker, sites: Sites = {}): TicketId | undefined =>
+  ticketsAtStart(text.trim(), home, sites)[0];
 
 /** The tickets some text starts with: one, or several with commas or "and" between them. */
-function ticketsAtStart(text: string, home: Tracker, gitlabUrl: string): TicketId[] {
+function ticketsAtStart(text: string, home: Tracker, sites: Sites): TicketId[] {
   const found: TicketId[] = [];
   let rest = text;
   for (;;) {
@@ -107,7 +135,7 @@ function ticketsAtStart(text: string, home: Tracker, gitlabUrl: string): TicketI
     for (const [shape, trackerOf] of SHAPES) {
       const m = shape.exec(rest);
       if (!m) continue;
-      const tracker = trackerOf(m, home, gitlabUrl);
+      const tracker = trackerOf(m, home, sites);
       if (!tracker) continue;
       next = { tracker, number: Number(m[2]) };
       rest = rest.slice(m[0].length);
@@ -128,11 +156,7 @@ export interface WrittenLinks {
 }
 
 /** The links written in a ticket's description. Lines that don't start with a ticket are ignored. */
-export function readLinks(
-  body: string | null,
-  home: Tracker,
-  gitlabUrl = "https://gitlab.com",
-): WrittenLinks {
+export function readLinks(body: string | null, home: Tracker, sites: Sites = {}): WrittenLinks {
   const links: WrittenLinks = { blockedBy: [], tickets: [] };
   const text = (body ?? "").replace(/<!--[\s\S]*?-->/g, "").replace(/\r/g, "");
   let section: TicketId[] | undefined;
@@ -152,11 +176,11 @@ export function readLinks(
       continue;
     }
     const part = /^\s*part of:?\s+(.+)$/i.exec(line)?.[1];
-    const epic = part ? ticketsAtStart(part, home, gitlabUrl)[0] : undefined;
+    const epic = part ? ticketsAtStart(part, home, sites)[0] : undefined;
     if (epic) links.partOf ??= epic;
     if (!section) continue;
     const item = line.replace(/^\s*(?:[-*+]|\d+[.)])?\s*(?:\\?\[[ xX]?\\?\]\s+)?/, "");
-    section.push(...ticketsAtStart(item, home, gitlabUrl));
+    section.push(...ticketsAtStart(item, home, sites));
   }
   return links;
 }
@@ -222,7 +246,7 @@ export async function blockersOf(
       why: "give Ash's sign-in access to it, or remove the link",
     });
   }
-  for (const id of readLinks(issue.body, tracker, elsewhere?.gitlabUrl).blockedBy) {
+  for (const id of readLinks(issue.body, tracker, elsewhere).blockedBy) {
     if (seen.has(keyOf(id))) continue;
     seen.add(keyOf(id));
     const name = nameFrom(tracker, id);
@@ -273,7 +297,7 @@ export async function ticketsOf(
   for (const issue of await tracker.subIssues(epic.number)) {
     await add(idOf(tracker, issue), () => Promise.resolve(issue));
   }
-  for (const id of readLinks(epic.body, tracker, elsewhere?.gitlabUrl).tickets) {
+  for (const id of readLinks(epic.body, tracker, elsewhere).tickets) {
     await add(id, async () => (await readTicket(tracker, id, elsewhere)).issue);
   }
   return children;
@@ -293,6 +317,6 @@ export async function epicOf(
       issue: parent,
     };
   }
-  const id = readLinks(issue.body, tracker, elsewhere?.gitlabUrl).partOf;
+  const id = readLinks(issue.body, tracker, elsewhere).partOf;
   return id && readTicket(tracker, id, elsewhere);
 }

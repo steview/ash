@@ -310,23 +310,27 @@ export async function planSetup(
       validate: (v) => (v ? problemWith(() => parseProject(v)) : undefined),
     });
     project = name ? parseProject(name) : undefined;
-    if (project && !project.linearTeam) {
+    if (project && !project.tickets) {
       const own = project.forge === "github" ? "GitHub" : "GitLab";
       const where = await ask.select(
         "Where do its tickets live?",
         [
           { value: "own", label: `${own} issues` },
           { value: "linear", label: "Linear" },
+          { value: "jira", label: "Jira" },
         ],
         "own",
       );
-      if (where === "linear") {
+      if (where !== "own") {
         const code = projectName(project);
-        const team = await text("What is the Linear team's key?", {
-          placeholder: "the letters before a ticket's number, such as ABC",
-          validate: (v) => problemWith(() => parseProject(`${code}@linear:${v}`)),
-        });
-        project = parseProject(`${code}@linear:${team}`);
+        const team = await text(
+          where === "jira" ? "What is the Jira project's key?" : "What is the Linear team's key?",
+          {
+            placeholder: "the letters before a ticket's number, such as ABC",
+            validate: (v) => problemWith(() => parseProject(`${code}@${where}:${v}`)),
+          },
+        );
+        project = parseProject(`${code}@${where}:${team}`);
       }
     }
   }

@@ -61,7 +61,7 @@ describe("the catalog file", () => {
     expect(suite).toMatchObject({ name: "shop", owner: "acme", epics: "shop-web" });
     expect(suite.repos[0]).toMatchObject({
       name: "shop-web",
-      project: { forge: "github", path: "acme/shop-web", linearTeam: "SHOP" },
+      project: { forge: "github", path: "acme/shop-web", tickets: { kind: "linear", key: "SHOP" } },
       dependsOn: ["shop-api"],
     });
     expect(suite.repos[1]).toMatchObject({
@@ -222,7 +222,7 @@ describe("ash suite", () => {
     await makeSuite(options({ repos: ["acme/shop-web"] }), bench.deps(script));
     const text = await readFile(file, "utf8");
     expect(text).toContain("who to call");
-    expect(parseCatalog(text, {}).repos[0]?.project.linearTeam).toBe("SHOP");
+    expect(parseCatalog(text, {}).repos[0]?.project.tickets?.key).toBe("SHOP");
     expect(bench.created).toEqual([]);
   });
 

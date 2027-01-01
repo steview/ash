@@ -6,7 +6,7 @@ import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { z } from "zod";
 import { hash } from "../docker/images.js";
-import { parseProject, projectName, type ProjectSpec } from "../hosts/resolve.js";
+import { parseProject, projectName, type ProjectSpec, type TicketsIn } from "../hosts/resolve.js";
 import type { AgentSettings, Config } from "../project/config.js";
 import type { Prompter } from "../project/prompter.js";
 import type { Exec } from "../util/exec.js";
@@ -45,8 +45,8 @@ export interface SuiteOptions {
   repos: readonly string[];
   /** Where new repositories go, such as `acme` or `gitlab:acme/shop`. */
   owner?: string | undefined;
-  /** The Linear team for repositories that don't have one yet. */
-  linearTeam?: string;
+  /** Where tickets go for repositories that don't say yet, when that isn't with their code. */
+  tickets?: TicketsIn;
   /** Forget an earlier conversation that didn't finish. */
   fresh?: boolean;
 }
@@ -378,7 +378,6 @@ async function complete(
   },
 ): Promise<Suite> {
   const { opts, projects, existing, theirs } = from;
-  const team = opts.linearTeam;
   let home = opts.owner;
   if (!home && proposal.repositories.some((r) => !r.repository)) {
     const owners = [...new Set(projects.map(ownerOf))];
@@ -411,10 +410,10 @@ async function complete(
     const before =
       existing?.repos.find((x) => key(x.project) === key(project)) ??
       theirs.find((x) => key(x.project) === key(project));
-    const linearTeam = project.linearTeam ?? before?.project.linearTeam ?? team;
+    const tickets = project.tickets ?? before?.project.tickets ?? opts.tickets;
     return {
       name: r.name,
-      project: { ...project, ...(linearTeam ? { linearTeam: linearTeam.toUpperCase() } : {}) },
+      project: { ...project, ...(tickets ? { tickets } : {}) },
       description: oneLine(r.description),
       type: oneLine(r.type),
       lifecycle: oneLine(r.lifecycle),

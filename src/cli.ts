@@ -8,7 +8,13 @@ import { setupScriptFor } from "./cloud/setup-script.js";
 import { connect, connectOne } from "./hosts/connect.js";
 import type { Hosts } from "./hosts/types.js";
 import { loadEpicTree, refreshEpicTree } from "./hosts/epic.js";
-import { parseProject, parseTicket, projectName, splitPath } from "./hosts/resolve.js";
+import {
+  parseProject,
+  parseTicket,
+  parseTicketsIn,
+  projectName,
+  splitPath,
+} from "./hosts/resolve.js";
 import { parseConfig, resolveConfig, type BoardSettings } from "./project/config.js";
 import { diagnose } from "./project/diagnose.js";
 import { renderDoctor } from "./project/doctor.js";
@@ -69,9 +75,12 @@ program
   )
   .argument(
     "<epic>",
-    "an epic, as owner/name#number, gitlab:group/name#number or linear:TEAM-number with --repo, or a scenario file with --file",
+    "an epic, as owner/name#number, gitlab:group/name#number linear:TEAM-number or jira:PROJECT-number with --repo, or a scenario file with --file",
   )
-  .option("--repo <project>", "for a Linear epic: the project its code is in, such as owner/name")
+  .option(
+    "--repo <project>",
+    "for an epic in Linear or Jira: the project its code is in, such as owner/name",
+  )
   .option("-f, --file", "read the tree from a scenario file instead of GitHub")
   .option("-m, --mermaid", "print Mermaid instead of text")
   .option("-u, --update", "also rewrite the tree in the epic's description")
@@ -109,11 +118,11 @@ program
   )
   .argument(
     "<ticket>",
-    "the ticket, as owner/name#number, gitlab:group/name#number, or linear:TEAM-number with --repo",
+    "the ticket, as owner/name#number, gitlab:group/name#number, linear:TEAM-number or jira:PROJECT-number with --repo",
   )
   .option(
     "--repo <project>",
-    "for a Linear ticket: the project its code is in, such as owner/name or gitlab:group/name",
+    "for a ticket in Linear or Jira: the project its code is in, such as owner/name or gitlab:group/name",
   )
   .option(
     "--no-pr",
@@ -190,7 +199,7 @@ program
   )
   .argument(
     "<project>",
-    "the project, such as owner/name, gitlab:group/name or owner/name@linear:TEAM",
+    "the project, such as owner/name, gitlab:group/name, owner/name@linear:TEAM or owner/name@jira:PROJECT",
   )
   .argument("<pull>", "the number of the merged or closed pull request")
   .option("--no-pr", "don't propose anything: leave the rules on this machine")
@@ -343,7 +352,7 @@ program
   )
   .requiredOption(
     "--repo <project...>",
-    "projects to watch, such as owner/name, gitlab:group/name or owner/name@linear:TEAM (repeat or list several)",
+    "projects to watch, such as owner/name, gitlab:group/name, owner/name@linear:TEAM or owner/name@jira:PROJECT (repeat or list several)",
   )
   .option("--max-runs <n>", "most runs at once, across all repositories", "2")
   .option(
@@ -623,13 +632,14 @@ planningOptions(
     .option("--from <document...>", "Markdown or plain text to work from")
     .option(
       "--repo <project...>",
-      "repositories you have, such as owner/name, gitlab:group/name or owner/name@linear:TEAM",
+      "repositories you have, such as owner/name, gitlab:group/name, owner/name@linear:TEAM or owner/name@jira:PROJECT",
     )
     .option(
       "--owner <account>",
       "where new repositories would go, such as acme or gitlab:acme/shop",
     )
-    .option("--linear-team <key>", "the Linear team for repositories that don't name one"),
+    .option("--linear-team <key>", "the Linear team for repositories that don't name one")
+    .option("--jira-project <key>", "the same, for a project in Jira"),
 )
   .addHelpText(
     "after",
@@ -651,10 +661,18 @@ ${examples(
         repo?: string[];
         owner?: string;
         linearTeam?: string;
+        jiraProject?: string;
       },
     ) => {
-      await planning(() =>
-        makeSuite(
+      const asked = opts.linearTeam
+        ? `linear:${opts.linearTeam}`
+        : opts.jiraProject && `jira:${opts.jiraProject}`;
+      const tickets = asked ? parseTicketsIn(asked) : undefined;
+      await planning(() => {
+        if (opts.linearTeam && opts.jiraProject)
+          throw new Error("use --linear-team or --jira-project, not both");
+        if (asked && !tickets) throw new Error(`${asked} isn't a team or project's key`);
+        return makeSuite(
           {
             file: opts.file,
             from: opts.from ?? [],
@@ -662,11 +680,11 @@ ${examples(
             fresh: opts.fresh ?? false,
             ...(opts.idea ? { idea: opts.idea } : {}),
             ...(opts.owner ? { owner: opts.owner } : {}),
-            ...(opts.linearTeam ? { linearTeam: opts.linearTeam } : {}),
+            ...(tickets ? { tickets } : {}),
           },
           planningDeps(opts),
-        ),
-      );
+        );
+      });
     },
   );
 
@@ -799,7 +817,7 @@ program
   )
   .option(
     "--repo <project>",
-    "the project, such as owner/name, gitlab:group/name or owner/name@linear:TEAM (default: from the origin remote)",
+    "the project, such as owner/name, gitlab:group/name, owner/name@linear:TEAM or owner/name@jira:PROJECT (default: from the origin remote)",
   )
   .option(
     "--config <path>",
@@ -861,7 +879,7 @@ program
   .option("--dir <dir>", "the project's checkout", ".")
   .option(
     "--repo <project>",
-    "the project Ash will work on, such as owner/name, gitlab:group/name or owner/name@linear:TEAM",
+    "the project Ash will work on, such as owner/name, gitlab:group/name, owner/name@linear:TEAM or owner/name@jira:PROJECT",
   )
   .action(async (opts: { dir: string; repo?: string }) => {
     const project = opts.repo ? parseProject(opts.repo) : undefined;

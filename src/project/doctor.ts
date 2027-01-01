@@ -44,7 +44,7 @@ export interface DoctorInput {
    */
   app?: { bot: string; permissions?: Record<string, string> };
   /**
-   * A project on GitLab or with tickets in Linear, signed in, or the reason
+   * A project on GitLab or with tickets in Linear or Jira, signed in, or the reason
    * it couldn't be. GitHub projects are checked through `gh` and `repo`.
    */
   hosts?: Hosts | Error;
@@ -254,13 +254,13 @@ async function checkEndpoint(
   }
 }
 
-/** Reads from a GitLab or Linear project, as a run would, to show the sign-in works. */
+/** Reads from a GitLab, Linear or Jira project, as a run would, to show the sign-in works. */
 async function checkHosts(hosts: Hosts | Error, add: (f: Finding) => void): Promise<void> {
   if (hosts instanceof Error) {
     add({
       status: "fail",
       what: hosts.message,
-      fix: "set GITLAB_TOKEN for GitLab, LINEAR_API_KEY for Linear",
+      fix: "set GITLAB_TOKEN for GitLab, LINEAR_API_KEY for Linear, and JIRA_URL, JIRA_EMAIL and JIRA_API_TOKEN for Jira",
     });
     return;
   }
@@ -280,6 +280,14 @@ async function checkHosts(hosts: Hosts | Error, add: (f: Finding) => void): Prom
         fix: "check the name, and that the token or key can see it",
       });
       return;
+    }
+  }
+  if (tracker.checkAccess) {
+    try {
+      await tracker.checkAccess();
+      add({ status: "ok", what: `${tracker.name}: Ash's sign-in can do what a run needs` });
+    } catch (err) {
+      add({ status: "fail", what: message(err), fix: "change it in the tracker, then try again" });
     }
   }
   await tracker.linksNote().then(
@@ -395,7 +403,7 @@ async function checkGitHub(
         }
       : { status: "ok", what: `${name}: Ash's labels are there` },
   );
-  // With tickets in Linear, that tracker's own line says how they are linked.
+  // With tickets in Linear or Jira, that tracker's own line says how they are linked.
   if (!input.hosts) add({ status: "ok", what: `Links between tickets: ${LINKS_NOTE}` });
 }
 

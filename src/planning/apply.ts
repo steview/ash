@@ -21,7 +21,7 @@ import {
   type Elsewhere,
   type TicketId,
 } from "../hosts/links.js";
-import { parseProject, projectName, type ProjectSpec } from "../hosts/resolve.js";
+import { parseProject, projectName, ticketsName, type ProjectSpec } from "../hosts/resolve.js";
 import type { Issue, Tracker } from "../hosts/types.js";
 import type { Prompter } from "../project/prompter.js";
 import { rounds } from "../tree/graph.js";
@@ -162,7 +162,7 @@ export async function applyPlan(opts: ApplyOptions, deps: PlanningDeps): Promise
   const made = new Map<string, Made>();
   const known = (tracker: Tracker, url: string | undefined, what: string): Made | undefined => {
     if (!url) return undefined;
-    const id = ticketIn(url, tracker, elsewhere.gitlabUrl);
+    const id = ticketIn(url, tracker, elsewhere);
     if (!id || !sameTracker(id.tracker, tracker.name))
       throw new Error(`${what} says it is ${url}, which isn't a ticket in ${tracker.name}`);
     return { tracker, id, url };
@@ -302,11 +302,13 @@ async function allExist(
   return false;
 }
 
-/** With several repositories in one Linear team, a label says which one a ticket is for. */
+/** With several repositories in one Linear team or Jira project, a label says which one a ticket is for. */
 function labelsFor(projects: readonly ProjectSpec[]): (p: ProjectSpec) => string[] {
   return (p) => {
     const own = projects.find((q) => key(q) === key(p)) ?? p;
-    const shared = projects.filter((q) => own.linearTeam && q.linearTeam === own.linearTeam);
+    const shared = projects.filter(
+      (q) => own.tickets && q.tickets && ticketsName(q.tickets) === ticketsName(own.tickets),
+    );
     return shared.length > 1 ? [own.path] : [];
   };
 }

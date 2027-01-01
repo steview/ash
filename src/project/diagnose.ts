@@ -45,7 +45,7 @@ export async function diagnose(
     ? await connectOne(project, exec, env).catch((err: unknown) => asError(err))
     : undefined;
   const hosts =
-    project && (project.forge !== "github" || project.linearTeam)
+    project && (project.forge !== "github" || project.tickets)
       ? connected instanceof Error
         ? connected
         : connected?.hosts

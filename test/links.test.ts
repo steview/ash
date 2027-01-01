@@ -4,7 +4,16 @@ import { GitHubHost } from "../src/github/host.js";
 import { GitHubError, type GitHub } from "../src/github/client.js";
 import { connect } from "../src/hosts/connect.js";
 import { loadEpicTree } from "../src/hosts/epic.js";
-import { blockersOf, epicOf, idOf, nameFrom, readLinks, whyWaiting } from "../src/hosts/links.js";
+import {
+  blockersOf,
+  epicOf,
+  idOf,
+  nameFrom,
+  readLinks,
+  refFrom,
+  whyWaiting,
+  type Sites,
+} from "../src/hosts/links.js";
 import type { Tracker } from "../src/hosts/types.js";
 import { Places } from "./fake-trackers.js";
 import { Linear, LinearTracker } from "../src/linear/host.js";
@@ -12,12 +21,13 @@ import { rounds } from "../src/tree/graph.js";
 import { fail } from "node:assert";
 
 describe("links written in a description", () => {
-  const places = new Places("acme/web", "gitlab:acme/web", "linear:WEB");
+  const places = new Places("acme/web", "gitlab:acme/web", "linear:WEB", "jira:WEB");
+  const jira = places.at("jira:WEB");
   const github = places.at("acme/web");
   const gitlab = places.at("gitlab:acme/web");
   const linear = places.at("linear:WEB");
-  const names = (body: string, home: Tracker, url?: string): string[] =>
-    readLinks(body, home, url).blockedBy.map((t) => `${t.tracker}#${String(t.number)}`);
+  const names = (body: string, home: Tracker, sites?: Sites): string[] =>
+    readLinks(body, home, sites).blockedBy.map((t) => `${t.tracker}#${String(t.number)}`);
 
   it("reads a Blocked by section, whatever the list looks like", () => {
     const body = [
@@ -61,12 +71,37 @@ describe("links written in a description", () => {
       "linear:OPS#5",
     ]);
     expect(names(body, linear)).toEqual(["acme/api#12", "linear:OPS#4", "linear:OPS#5"]);
+    expect(names(body, jira)).toEqual(["acme/api#12", "jira:OPS#4", "linear:OPS#5"]);
+  });
+
+  it("reads Jira's names, and addresses on the site Ash signs in to", () => {
+    const body = [
+      "## Blocked by",
+      "- jira:ops-1",
+      "- https://acme.atlassian.net/browse/OPS-2?focusedCommentId=3, and #4",
+      "- [OPS-5](https://other.atlassian.net/browse/OPS-5)",
+    ].join("\n");
+    const other = "https://other.atlassian.net/browse/OPS#5";
+    expect(names(body, github, { jiraUrl: "https://acme.atlassian.net" })).toEqual([
+      "jira:OPS#1",
+      "jira:OPS#2",
+      "acme/web#4",
+      other,
+    ]);
+    expect(names(body, jira)).toEqual([
+      "jira:OPS#1",
+      "https://acme.atlassian.net/browse/OPS#2",
+      other,
+    ]);
+    expect(nameFrom(github, { tracker: "jira:OPS", number: 4 })).toBe("OPS-4");
+    expect(refFrom(jira, { tracker: "jira:OPS", number: 4 }, "u")).toBe("OPS-4");
+    expect(refFrom(linear, { tracker: "jira:OPS", number: 4 }, "u")).toBe("u");
   });
 
   it("keeps another GitLab instance's tickets apart", () => {
     const body =
       "## Blocked by\n- https://git.example/acme/api/-/issues/7\n- https://gitlab.com/a/b/-/work_items/8";
-    expect(names(body, gitlab, "https://git.example")).toEqual([
+    expect(names(body, gitlab, { gitlabUrl: "https://git.example" })).toEqual([
       "gitlab:acme/api#7",
       "https://gitlab.com/a/b#8",
     ]);
