@@ -1,7 +1,8 @@
 /**
  * Where Ash's work lives. A tracker holds tickets; a forge holds the code and
- * its pull requests. GitHub and GitLab are both; Linear and Jira are trackers
- * only, so a team or project in them pairs with a GitHub or GitLab repository.
+ * its pull requests. GitHub and GitLab are both. Linear and Jira are trackers
+ * only, and Bitbucket is a forge only, so a team or project in Linear or Jira
+ * pairs with a repository on GitHub, GitLab or Bitbucket.
  *
  * Every host maps its own records onto the shapes below, which follow
  * GitHub's, so the workflow reads one shape whatever the host.
@@ -188,11 +189,13 @@ export interface RepoMaker {
 
 /** Where the code lives: clone it, push to it and open pull requests on it. */
 export interface Forge {
-  readonly kind: "github" | "gitlab";
-  /** `owner/name`, or `group/subgroup/name` on GitLab. */
+  readonly kind: "github" | "gitlab" | "bitbucket";
+  /** `owner/name`, `group/subgroup/name` on GitLab, or `workspace/name` on Bitbucket. */
   readonly path: string;
   /** The HTTPS URL git clones and pushes. Credentials never go in it. */
   readonly cloneUrl: string;
+  /** For `ash doctor`: throws a reason if Ash's sign-in lacks something a run needs here. */
+  checkAccess?(): Promise<void>;
   /** Without those from forks, whose branch names anyone can choose. */
   openPulls(): Promise<PullRequest[]>;
   /**
@@ -207,6 +210,7 @@ export interface Forge {
   createPull(pull: NewPull): Promise<PullRequest>;
   setPullBody(n: number, body: string): Promise<void>;
   commentOnPull(n: number, body: string): Promise<Comment>;
+  /** Does nothing where pull requests have no labels. */
   labelPull(n: number, labels: readonly string[]): Promise<void>;
   /** A file on the default branch, or undefined if it isn't there. */
   readFile(path: string): Promise<string | undefined>;

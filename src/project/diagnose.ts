@@ -7,7 +7,7 @@ import {
 } from "../github/app.js";
 import { GitHub, parseRepo, resolveToken } from "../github/client.js";
 import { connectOne } from "../hosts/connect.js";
-import type { ProjectSpec } from "../hosts/resolve.js";
+import { whyNoTickets, type ProjectSpec } from "../hosts/resolve.js";
 import { matchColumns, STATES } from "../board/rules.js";
 import type { BoardSettings } from "./config.js";
 import type { Exec } from "../util/exec.js";
@@ -41,9 +41,12 @@ export async function diagnose(
       gh = asError(err);
     }
   }
-  const connected = project
-    ? await connectOne(project, exec, env).catch((err: unknown) => asError(err))
-    : undefined;
+  const nowhere = project && whyNoTickets(project);
+  const connected = nowhere
+    ? new Error(nowhere)
+    : project
+      ? await connectOne(project, exec, env).catch((err: unknown) => asError(err))
+      : undefined;
   const hosts =
     project && (project.forge !== "github" || project.tickets)
       ? connected instanceof Error

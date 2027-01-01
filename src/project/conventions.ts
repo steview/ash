@@ -149,7 +149,7 @@ export function fillBody(template: string, values: Readonly<Record<string, strin
   return put(present, values).trim();
 }
 
-/** Where GitHub and GitLab look for a project's own pull request template, in lower case. */
+/** Where GitHub, GitLab and Bitbucket look for a project's own pull request template, in lower case. */
 const TEMPLATE_PLACES = {
   github: [
     ".github/pull_request_template.md",
@@ -160,14 +160,20 @@ const TEMPLATE_PLACES = {
     "docs/pull_request_template.txt",
   ],
   gitlab: [".gitlab/merge_request_templates/default.md"],
+  bitbucket: [".bitbucket/pull_request_template.md"],
 } as const;
 
 /** The folders those places are in, for `git ls-tree`. */
-export const TEMPLATE_FOLDERS = [".github/", "docs/", ".gitlab/merge_request_templates/"] as const;
+export const TEMPLATE_FOLDERS = [
+  ".github/",
+  "docs/",
+  ".gitlab/merge_request_templates/",
+  ".bitbucket/",
+] as const;
 
 /** The project's own template among its files, as the forge would pick it. */
 export function findTemplate(
-  forge: "github" | "gitlab",
+  forge: keyof typeof TEMPLATE_PLACES,
   paths: readonly string[],
 ): string | undefined {
   for (const place of TEMPLATE_PLACES[forge]) {

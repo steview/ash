@@ -6,13 +6,15 @@
  *   owner/name@linear:ASH       code on GitHub, tickets in Linear team ASH
  *   gitlab:group/name@linear:ASH
  *   owner/name@jira:ASH         code on GitHub, tickets in Jira project ASH
+ *   bitbucket:space/name@jira:ASH
+ *                               code on Bitbucket, which has no tickets of its own
  *
  * A ticket adds `#<number>`: `owner/name#12`, `gitlab:group/name#12`. A
  * ticket in Linear or Jira can also be named as they name it, `linear:ASH-12`
  * or `jira:ASH-12`, with the code's project given separately.
  */
 
-export type ForgeKind = "github" | "gitlab";
+export type ForgeKind = "github" | "gitlab" | "bitbucket";
 
 /** A tracker that holds only tickets, and the team or project in it. */
 export interface TicketsIn {
@@ -45,14 +47,14 @@ export function parseProject(text: string): ProjectSpec {
   if (text.split("@").length > 2) throw new Error(`expected one @ at most in "${text}"`);
   let forge: ForgeKind = "github";
   let path = code;
-  const m = /^(github|gitlab):(.*)$/.exec(code);
+  const m = /^(github|gitlab|bitbucket):(.*)$/.exec(code);
   if (m?.[1] && m[2] !== undefined) {
     forge = m[1] as ForgeKind;
     path = m[2];
   }
-  if (!PATH.test(path) || (forge === "github" && path.split("/").length !== 2)) {
+  if (!PATH.test(path) || (forge !== "gitlab" && path.split("/").length !== 2)) {
     throw new Error(
-      `expected owner/name, gitlab:group/name, or either followed by @linear:TEAM or @jira:PROJECT, got "${text}"`,
+      `expected owner/name, gitlab:group/name or bitbucket:workspace/name, which @linear:TEAM or @jira:PROJECT can follow, got "${text}"`,
     );
   }
   const spec: ProjectSpec = { forge, path };
@@ -68,8 +70,14 @@ export function parseProject(text: string): ProjectSpec {
   return spec;
 }
 
+/** Why a project has nowhere for its tickets, or undefined if it has. */
+export const whyNoTickets = (spec: ProjectSpec): string | undefined =>
+  spec.forge === "bitbucket" && !spec.tickets
+    ? `Bitbucket has no tickets of its own: say where they are, as ${projectName(spec)}@jira:PROJECT or @linear:TEAM`
+    : undefined;
+
 export function projectName(spec: ProjectSpec): string {
-  const code = spec.forge === "github" ? spec.path : `gitlab:${spec.path}`;
+  const code = spec.forge === "github" ? spec.path : `${spec.forge}:${spec.path}`;
   return spec.tickets ? `${code}@${ticketsName(spec.tickets)}` : code;
 }
 
@@ -98,7 +106,10 @@ export function parseTicket(text: string, repo?: string): { project: ProjectSpec
     );
   }
   if (repo) throw new Error("--repo is only for a ticket in Linear or Jira, such as linear:ASH-12");
-  return { project: parseProject(m[1]), number: Number(m[2]) };
+  const project = parseProject(m[1]);
+  const why = whyNoTickets(project);
+  if (why) throw new Error(why);
+  return { project, number: Number(m[2]) };
 }
 
 /** The forge path split as Ash's run names expect: owner is everything before the last slash. */

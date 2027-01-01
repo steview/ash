@@ -18,7 +18,7 @@ Any agent can stop instead of guessing by writing `/ash/out/stop.md` starting wi
 
 ## When a code host or tracker can't be reached
 
-Ash tries again by itself when GitHub, GitLab, Linear or Jira times out, breaks off, fails with a server error or asks it to slow down: up to four more times, waiting 2, 5, 15 and then 30 seconds. A clear no, such as a refused sign-in or a missing repository, fails at once. Something Ash creates, such as a pull request or a comment, isn't created twice: if the answer to the request gets lost, Ash looks for it on GitHub or GitLab first.
+Ash tries again by itself when GitHub, GitLab, Bitbucket, Linear or Jira times out, breaks off, fails with a server error or asks it to slow down: up to four more times, waiting 2, 5, 15 and then 30 seconds. A clear no, such as a refused sign-in or a missing repository, fails at once. Something Ash creates, such as a pull request or a comment, isn't created twice: if the answer to the request gets lost, Ash looks for it there first.
 
 If that isn't enough, the finished work is kept. Ash notes each step as it finishes (the plan, the build, each check and review, the push), so the next run of the ticket takes those results and carries on from the step that failed. With `ash serve`, that happens [by itself](control-plane.md#interruptions). With `ash run`, or after a refused sign-in that you have since fixed, add `ash:go` if Ash asked for it on the ticket, and run it again.
 

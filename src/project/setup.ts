@@ -35,7 +35,9 @@ export async function setUp(dir: string, flags: InitFlags, deps: SetUpDeps): Pro
       : `Setting up Ash in ${facts.root}. No stack recognised.`,
   );
   if (!facts.git)
-    say("This isn't a git repository yet. Ash needs one, on GitHub or GitLab, before it can work.");
+    say(
+      "This isn't a git repository yet. Ash needs one, on GitHub, GitLab or Bitbucket, before it can work.",
+    );
 
   let plan: Plan;
   try {

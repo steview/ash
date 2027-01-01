@@ -1,15 +1,17 @@
 # Trackers and code hosts
 
-Tickets live in a tracker and code in a forge. GitHub and GitLab are both; Linear and Jira are trackers, paired with a GitHub or GitLab project for the code. Name a project on the command line as:
+Tickets live in a tracker and code in a forge. GitHub and GitLab are both. Linear and Jira are trackers, paired with a project on a code host. Bitbucket is a code host, paired with Linear or Jira for the tickets. Name a project on the command line as:
 
-| Project                        | Code                       | Tickets                  | Sign-in                                                                                        |
-| ------------------------------ | -------------------------- | ------------------------ | ---------------------------------------------------------------------------------------------- |
-| `owner/name`                   | GitHub                     | GitHub issues            | a GitHub token, found as below                                                                 |
-| `gitlab:group/name`            | GitLab (subgroups allowed) | GitLab issues            | `GITLAB_TOKEN`, an access token with the `api` scope; `GITLAB_URL` for a self-managed instance |
-| `owner/name@linear:ASH`        | GitHub                     | Linear team `ASH`        | `LINEAR_API_KEY`, a personal API key, as well as the forge's                                   |
-| `gitlab:group/name@linear:ASH` | GitLab                     | Linear team `ASH`        | both                                                                                           |
-| `owner/name@jira:ASH`          | GitHub                     | Jira Cloud project `ASH` | `JIRA_URL`, `JIRA_EMAIL` and `JIRA_API_TOKEN`, [as below](#jira), as well as the forge's       |
-| `gitlab:group/name@jira:ASH`   | GitLab                     | Jira Cloud project `ASH` | both                                                                                           |
+| Project                               | Code                       | Tickets                  | Sign-in                                                                                        |
+| ------------------------------------- | -------------------------- | ------------------------ | ---------------------------------------------------------------------------------------------- |
+| `owner/name`                          | GitHub                     | GitHub issues            | a GitHub token, found as below                                                                 |
+| `gitlab:group/name`                   | GitLab (subgroups allowed) | GitLab issues            | `GITLAB_TOKEN`, an access token with the `api` scope; `GITLAB_URL` for a self-managed instance |
+| `owner/name@linear:ASH`               | GitHub                     | Linear team `ASH`        | `LINEAR_API_KEY`, a personal API key, as well as the forge's                                   |
+| `gitlab:group/name@linear:ASH`        | GitLab                     | Linear team `ASH`        | both                                                                                           |
+| `owner/name@jira:ASH`                 | GitHub                     | Jira Cloud project `ASH` | `JIRA_URL`, `JIRA_EMAIL` and `JIRA_API_TOKEN`, [as below](#jira), as well as the forge's       |
+| `gitlab:group/name@jira:ASH`          | GitLab                     | Jira Cloud project `ASH` | both                                                                                           |
+| `bitbucket:workspace/name@jira:ASH`   | Bitbucket Cloud            | Jira Cloud project `ASH` | `BITBUCKET_TOKEN`, [as below](#bitbucket), as well as Jira's                                   |
+| `bitbucket:workspace/name@linear:ASH` | Bitbucket Cloud            | Linear team `ASH`        | `BITBUCKET_TOKEN` and `LINEAR_API_KEY`                                                         |
 
 Ash finds a GitHub token in `GITHUB_TOKEN`, then `GH_TOKEN`, then `gh auth token`.
 
@@ -17,7 +19,7 @@ A ticket adds its number: `owner/name#12`, `gitlab:group/name#12`. A ticket in L
 
 - **GitLab.** A draft is marked by its title (`Draft: …`). Comments on lines of the diff reach the builder; GitLab's approvals have no text, so there are no review summaries. Blocking links need GitLab Premium; on the free tier, and for an epic's tickets, Ash reads [links written in the description](dependency-trees.md#tickets-in-several-repositories).
 - **Linear.** Ash's hidden comment markers show as a small `[ash:plan]` line, because Linear's editor doesn't keep HTML. Blocking comes from Linear's "blocks" relations and epics from sub-issues, both across teams too. Several repositories can share a team under one `ash serve`: label each ticket with its repository, such as `acme/shop-api`, or it doesn't start. The pull request says `Closes ASH-12`, which Linear's GitHub and GitLab integrations use to link it and close the ticket on merge. Without an integration the ticket stays open after the merge, and the control plane takes its "PR open" label off.
-- **Jira.** See below.
+- **Jira and Bitbucket.** See below.
 
 ## Jira
 
@@ -40,6 +42,27 @@ What to expect:
 
 Several repositories can share a project under one `ash serve`: label each ticket with its repository, as with Linear.
 
+## Bitbucket
+
+Ash works with Bitbucket Cloud, not Bitbucket Data Center. Bitbucket's own issues ended in August 2026, so its projects always name a tracker: `bitbucket:workspace/name@jira:ASH`, or `@linear:ASH`.
+
+`BITBUCKET_TOKEN` is an [API token](https://id.atlassian.com/manage-profile/security/api-tokens) of the account Ash uses. Make it with **Create API token with scopes**, choose Bitbucket, and give it:
+
+- `read:repository:bitbucket` and `write:repository:bitbucket`
+- `read:pullrequest:bitbucket` and `write:pullrequest:bitbucket`
+- `read:workspace:bitbucket` and `admin:repository:bitbucket`, only if [planning](repository-list.md#repositories-that-dont-exist-yet) should offer to create repositories. Bitbucket puts them in the workspace's oldest project, so a new workspace needs a project first
+
+It is a different token from Jira's, which has no scopes. The account needs the **Admin** permission on the repository, because Bitbucket tells only administrators who else can push, and Ash [listens only to them](who-ash-listens-to.md). `ash doctor --repo bitbucket:workspace/name@jira:ASH` checks this.
+
+What to expect:
+
+- **Descriptions and comments.** Bitbucket shows HTML as plain text, so the parts that fold away elsewhere, such as what the reviewers wrote, are open under a heading. Ash's hidden lines look like `[ash:ticket ash-12]: #` when you edit a description. Leave them there: Ash finds its pull requests by them.
+- **No labels.** Bitbucket's pull requests have none. One that Ash couldn't verify says so in its description, and in its title if it was opened that way.
+- **Reviews.** Comments, and comments on lines and files, reach the builder. Approving or asking for changes has no text, so write what you want changed in a comment.
+- **Closing a ticket.** As with [Jira](#jira) and Linear on any code host, a merge closes the ticket only if the tracker is connected to Bitbucket and set to do that.
+- **Merged branches.** Ash's pull requests ask Bitbucket to delete their branch when they are merged.
+- **Request limits.** Bitbucket limits how many requests an account makes in an hour. If `ash serve` watches several Bitbucket projects and the log says it was asked to wait, poll less often with `--interval`.
+
 ## Git and webhooks
 
-Git signs in to GitLab with the token through an extra header in its environment, never in a remote URL. Webhooks are GitHub's only: watch other projects by polling.
+Git signs in to GitLab and Bitbucket with the token through an extra header in its environment, never in a remote URL. Webhooks are GitHub's only: watch other projects by polling.

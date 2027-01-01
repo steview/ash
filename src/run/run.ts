@@ -570,6 +570,7 @@ async function learnOne(
     await tracker.listComments(number),
     pull.created_at,
   );
+  await bringCommit(execFn, mirror, pull.head.sha);
   const pushed = await peoplesCommits(execFn, mirror, pull);
   if (!said && !pushed) return nothing("nobody commented on it or pushed to it");
 
@@ -614,6 +615,17 @@ async function learnOne(
     }
   }
   return record;
+}
+
+/**
+ * Gets a finished pull request's last commit, which the mirror lacks if its branch
+ * is deleted and the code host, as Bitbucket, keeps no ref of its own for it. The
+ * host may not serve it any more, and then Ash learns from the rest.
+ */
+async function bringCommit(execFn: Exec, mirror: string, sha: string): Promise<void> {
+  if (!/^[0-9a-f]{40,64}$/.test(sha)) return;
+  const have = await execFn("git", ["-C", mirror, "cat-file", "-e", `${sha}^{commit}`]);
+  if (have.code !== 0) await execFn("git", ["-C", mirror, "fetch", "origin", sha]);
 }
 
 /** The most of a diff an agent is given to learn from, in characters. */

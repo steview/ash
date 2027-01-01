@@ -122,7 +122,7 @@ program
   )
   .option(
     "--repo <project>",
-    "for a ticket in Linear or Jira: the project its code is in, such as owner/name or gitlab:group/name",
+    "for a ticket in Linear or Jira: the project its code is in, such as owner/name, gitlab:group/name or bitbucket:workspace/name",
   )
   .option(
     "--no-pr",
@@ -199,7 +199,7 @@ program
   )
   .argument(
     "<project>",
-    "the project, such as owner/name, gitlab:group/name, owner/name@linear:TEAM or owner/name@jira:PROJECT",
+    "the project, such as owner/name, gitlab:group/name, bitbucket:workspace/name@jira:PROJECT, owner/name@linear:TEAM or owner/name@jira:PROJECT",
   )
   .argument("<pull>", "the number of the merged or closed pull request")
   .option("--no-pr", "don't propose anything: leave the rules on this machine")
@@ -352,7 +352,7 @@ program
   )
   .requiredOption(
     "--repo <project...>",
-    "projects to watch, such as owner/name, gitlab:group/name, owner/name@linear:TEAM or owner/name@jira:PROJECT (repeat or list several)",
+    "projects to watch, such as owner/name, gitlab:group/name, bitbucket:workspace/name@jira:PROJECT, owner/name@linear:TEAM or owner/name@jira:PROJECT (repeat or list several)",
   )
   .option("--max-runs <n>", "most runs at once, across all repositories", "2")
   .option(
@@ -632,11 +632,11 @@ planningOptions(
     .option("--from <document...>", "Markdown or plain text to work from")
     .option(
       "--repo <project...>",
-      "repositories you have, such as owner/name, gitlab:group/name, owner/name@linear:TEAM or owner/name@jira:PROJECT",
+      "repositories you have, such as owner/name, gitlab:group/name, bitbucket:workspace/name@jira:PROJECT, owner/name@linear:TEAM or owner/name@jira:PROJECT",
     )
     .option(
       "--owner <account>",
-      "where new repositories would go, such as acme or gitlab:acme/shop",
+      "where new repositories would go, such as acme, gitlab:acme/shop or bitbucket:acme",
     )
     .option("--linear-team <key>", "the Linear team for repositories that don't name one")
     .option("--jira-project <key>", "the same, for a project in Jira"),
@@ -817,7 +817,7 @@ program
   )
   .option(
     "--repo <project>",
-    "the project, such as owner/name, gitlab:group/name, owner/name@linear:TEAM or owner/name@jira:PROJECT (default: from the origin remote)",
+    "the project, such as owner/name, gitlab:group/name, bitbucket:workspace/name@jira:PROJECT, owner/name@linear:TEAM or owner/name@jira:PROJECT (default: from the origin remote)",
   )
   .option(
     "--config <path>",
@@ -879,7 +879,7 @@ program
   .option("--dir <dir>", "the project's checkout", ".")
   .option(
     "--repo <project>",
-    "the project Ash will work on, such as owner/name, gitlab:group/name, owner/name@linear:TEAM or owner/name@jira:PROJECT",
+    "the project Ash will work on, such as owner/name, gitlab:group/name, bitbucket:workspace/name@jira:PROJECT, owner/name@linear:TEAM or owner/name@jira:PROJECT",
   )
   .action(async (opts: { dir: string; repo?: string }) => {
     const project = opts.repo ? parseProject(opts.repo) : undefined;

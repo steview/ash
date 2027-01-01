@@ -330,7 +330,8 @@ export class JiraTracker implements Tracker {
     if (issue.key.toUpperCase() !== name) {
       throw new JiraError(404, `${name} has moved: it is ${issue.key} now`);
     }
-    return issue;
+    // With none of the fields it was asked for, Jira leaves them all out.
+    return { ...issue, fields: (issue as Partial<JiraIssue>).fields ?? {} };
   }
 
   async getIssue(n: number): Promise<Issue> {

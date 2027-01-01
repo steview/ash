@@ -44,7 +44,7 @@ export interface DoctorInput {
    */
   app?: { bot: string; permissions?: Record<string, string> };
   /**
-   * A project on GitLab or with tickets in Linear or Jira, signed in, or the reason
+   * A project on GitLab or Bitbucket, or with tickets in Linear or Jira, signed in, or the reason
    * it couldn't be. GitHub projects are checked through `gh` and `repo`.
    */
   hosts?: Hosts | Error;
@@ -254,13 +254,13 @@ async function checkEndpoint(
   }
 }
 
-/** Reads from a GitLab, Linear or Jira project, as a run would, to show the sign-in works. */
+/** Reads from a GitLab, Bitbucket, Linear or Jira project, as a run would, to show the sign-in works. */
 async function checkHosts(hosts: Hosts | Error, add: (f: Finding) => void): Promise<void> {
   if (hosts instanceof Error) {
     add({
       status: "fail",
       what: hosts.message,
-      fix: "set GITLAB_TOKEN for GitLab, LINEAR_API_KEY for Linear, and JIRA_URL, JIRA_EMAIL and JIRA_API_TOKEN for Jira",
+      fix: "set GITLAB_TOKEN for GitLab, BITBUCKET_TOKEN for Bitbucket, LINEAR_API_KEY for Linear, and JIRA_URL, JIRA_EMAIL and JIRA_API_TOKEN for Jira",
     });
     return;
   }
@@ -282,12 +282,16 @@ async function checkHosts(hosts: Hosts | Error, add: (f: Finding) => void): Prom
       return;
     }
   }
-  if (tracker.checkAccess) {
+  for (const [name, host] of [
+    [forge.path, forge],
+    [tracker.name, tracker],
+  ] as const) {
+    if (!host.checkAccess) continue;
     try {
-      await tracker.checkAccess();
-      add({ status: "ok", what: `${tracker.name}: Ash's sign-in can do what a run needs` });
+      await host.checkAccess();
+      add({ status: "ok", what: `${name}: Ash's sign-in can do what a run needs` });
     } catch (err) {
-      add({ status: "fail", what: message(err), fix: "change it in the tracker, then try again" });
+      add({ status: "fail", what: message(err), fix: "change it there, then try again" });
     }
   }
   await tracker.linksNote().then(
