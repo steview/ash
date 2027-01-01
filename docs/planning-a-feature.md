@@ -96,4 +96,4 @@ ash plan --at acme/shop-web=v1.2.0 --at acme/shop-api=4f2c9e1 brief.md
 
 ## The agents
 
-The planner uses the `roles.plan` settings, and the second agent those of `roles.correctness_review`, from the first repository that has a [`.ash/config.yml`](configuration.md). `--agent`, `--model` and `--sandbox` override them. Both run on your machine with Docker or Podman: planning doesn't work in Claude cloud sessions yet.
+The planner uses the `roles.plan` settings, and the second agent those of `roles.correctness_review`, from the first repository that has a [`.ash/config.yml`](configuration.md). `--agent`, `--model` and `--sandbox` override them. Both run on your machine with Docker or Podman: planning doesn't work in Daytona or Claude cloud sessions yet.

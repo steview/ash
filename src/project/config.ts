@@ -259,10 +259,22 @@ export const ConfigSchema = z
       .default([]),
     /**
      * Where agents run: containers on this machine through Docker (also
-     * OrbStack, Docker Desktop, Colima) or Podman, or Claude Code cloud
-     * sessions fired through a routine (`claude-cloud`, with `cloud.routine`).
+     * OrbStack, Docker Desktop, Colima) or Podman, the same containers on a
+     * machine in Daytona that lasts as long as the run (`daytona`), or Claude Code
+     * cloud sessions fired through a routine (`claude-cloud`, with `cloud.routine`).
      */
-    sandbox: z.enum(["docker", "podman", "claude-cloud"]).default("docker"),
+    sandbox: z.enum(["docker", "podman", "daytona", "claude-cloud"]).default("docker"),
+    /**
+     * For `sandbox: daytona`: the most processor cores and memory a run's machine may use.
+     * Daytona charges for what it uses. One of its cores is two virtual processors.
+     */
+    daytona: z
+      .object({
+        cores: z.number().multipleOf(0.5).min(0.5).max(64).default(2),
+        memory_gb: z.number().int().min(2).max(256).default(8),
+      })
+      .strict()
+      .prefault({}),
     /**
      * For `sandbox: claude-cloud`: the routine's API trigger id, and the environment variable that
      * holds its token, if not ASH_ROUTINE_TOKEN. A token works only for its own routine.

@@ -65,6 +65,8 @@ Ash then assigns each ticket when it starts work on it, if nobody has it yet. It
 
 ## Cloud sessions
 
+With `sandbox: daytona`, `daytona` says how much [a run's machine](daytona.md) may use.
+
 With `sandbox: claude-cloud`, `cloud` says which routine runs the project's [cloud sessions](cloud-sessions.md):
 
 ```yaml

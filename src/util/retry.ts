@@ -15,6 +15,8 @@ export interface RetryOptions {
   log?: (line: string) => void;
   waits?: readonly number[];
   sleep?: (ms: number) => Promise<void>;
+  /** How long one request may take, in milliseconds. */
+  requestMs?: number;
 }
 
 const pause = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
@@ -93,6 +95,8 @@ function repeatable(url: string, init: RequestInit | undefined): boolean {
   const path = new URL(url).pathname;
   // Adding labels or people an issue already has changes nothing.
   if (/\/issues\/\d+\/(labels|assignees)$/.test(path)) return true;
+  // Writing the same file again leaves the same file.
+  if (path.endsWith("/files/upload")) return true;
   return (
     path.endsWith("/graphql") &&
     typeof init?.body === "string" &&
@@ -119,7 +123,7 @@ export function retryingFetch(
   opts: RetryOptions = {},
   fetchFn: typeof fetch = (...args) => fetch(...args),
 ): typeof fetch {
-  const { log, waits = WAITS, sleep = pause } = opts;
+  const { log, waits = WAITS, sleep = pause, requestMs = REQUEST_MS } = opts;
   return async (input, init) => {
     const url = input instanceof Request ? input.url : String(input);
     const again = repeatable(url, init);
@@ -127,19 +131,20 @@ export function retryingFetch(
       let wait = waits[n];
       let why: string;
       try {
-        const res = await fetchFn(input, { ...init, signal: AbortSignal.timeout(REQUEST_MS) });
+        const res = await fetchFn(input, { ...init, signal: AbortSignal.timeout(requestMs) });
         // Read here, so that an answer that breaks off counts as a failed try.
-        const text = await res.text();
+        const body = await res.arrayBuffer();
         const { status, headers } = res;
         const limited =
           status === 429 ||
-          (status === 403 && (headers.has("retry-after") || RATE_LIMIT.test(text)));
+          (status === 403 &&
+            (headers.has("retry-after") || RATE_LIMIT.test(Buffer.from(body).toString())));
         const asked = limited || status === 503 ? askedToWait(headers) : undefined;
         if (wait !== undefined && asked !== undefined) wait = Math.max(wait, asked);
         const worth = limited || (again && PASSING.includes(status));
         // Asked to wait for longer than this is worth: say so, for whoever can come back later.
         if (!worth || wait === undefined || wait > 2 * Math.max(...waits)) {
-          return new Response([204, 205, 304].includes(status) ? null : text, { status, headers });
+          return new Response([204, 205, 304].includes(status) ? null : body, { status, headers });
         }
         why = `${new URL(url).host} answered with ${String(status)}`;
       } catch (err) {

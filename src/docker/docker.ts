@@ -1,6 +1,6 @@
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, relative } from "node:path";
 import { run, type Exec, type ExecOptions, type ExecResult } from "../util/exec.js";
 
 export interface Mount {
@@ -95,17 +95,53 @@ export function runtimeFor(
 }
 
 /**
+ * A machine elsewhere whose Docker Ash uses instead of this one's. Containers
+ * there can't see this machine's folders, so Ash copies them over and back.
+ */
+export interface Remote {
+  /**
+   * Runs a command there. It gets nothing of this machine's environment, where
+   * secrets are: the machine has to have those of its own.
+   */
+  readonly exec: Exec;
+  /** Brings the copy of a folder up to date, and returns where it is there. */
+  send(folder: string): Promise<string>;
+  /** Brings back what containers changed in the copy of a folder. */
+  fetch(folder: string): Promise<void>;
+  /** Writes a file there, and returns where it is. */
+  write(data: string | Buffer): Promise<string>;
+}
+
+/** Gives a network no address on the machine itself, so its containers can't reach that either. */
+const ISOLATED = "com.docker.network.bridge.gateway_mode_ipv4=isolated";
+
+/** How much longer a command may take on another machine than Ash waits for it, as a safety net. */
+const REMOTE_GRACE_MS = 5 * 60_000;
+
+/**
  * The container sandbox, through the `docker` command line or one compatible
  * with it. Docker Desktop, OrbStack and Colima use Docker's; Podman uses its own.
  */
 export class Docker {
   private readonly bin: string;
+  private readonly execFn: Exec;
 
   constructor(
-    private readonly execFn: Exec,
+    execFn: Exec,
     readonly runtime: Runtime = runtimeFor("docker"),
+    readonly remote?: Remote,
   ) {
     this.bin = runtime.bin;
+    this.execFn = remote?.exec ?? execFn;
+  }
+
+  /** The container with its folders' places on the machine that runs it. */
+  private async placed(spec: ContainerSpec): Promise<ContainerSpec> {
+    if (!this.remote || !spec.mounts) return spec;
+    const mounts: Mount[] = [];
+    for (const m of spec.mounts)
+      mounts.push(m.volume ? m : { ...m, source: await this.remote.send(m.source) });
+    return { ...spec, mounts };
   }
 
   private docker(args: readonly string[], opts?: ExecOptions): Promise<string> {
@@ -134,6 +170,14 @@ export class Docker {
 
   /** Builds an image from a Containerfile on disk, with the given folder as context. */
   async buildFile(tag: string, file: string, context: string, opts?: ExecOptions): Promise<void> {
+    if (this.remote) {
+      const there = await this.remote.send(context);
+      const inside = relative(context, file);
+      file = inside.startsWith("..")
+        ? await this.remote.write(await readFile(file))
+        : `${there}/${inside}`;
+      context = there;
+    }
     await this.docker(["build", "--tag", tag, "--file", file, context], opts);
   }
 
@@ -151,8 +195,9 @@ export class Docker {
       for (const [name, content] of Object.entries(files))
         await writeFile(join(dir, name), content);
       const args = Object.entries(buildArgs).flatMap(([k, v]) => ["--build-arg", `${k}=${v}`]);
+      const there = this.remote ? await this.remote.send(dir) : dir;
       await this.docker(
-        ["build", "--tag", tag, ...args, "--file", join(dir, "Containerfile"), dir],
+        ["build", "--tag", tag, ...args, "--file", join(there, "Containerfile"), there],
         opts,
       );
     } finally {
@@ -190,6 +235,8 @@ export class Docker {
       "--label",
       "ash=run",
       ...(internal ? ["--internal"] : []),
+      // A hosted machine has services of its own that must stay out of the workers' reach.
+      ...(internal && this.remote ? ["--opt", ISOLATED] : []),
       name,
     ]);
   }
@@ -216,7 +263,8 @@ export class Docker {
   }
 
   /** Starts a container in the background. */
-  async start(spec: ContainerSpec): Promise<void> {
+  async start(given: ContainerSpec): Promise<void> {
+    const spec = await this.placed(given);
     await this.docker([
       "run",
       "--detach",
@@ -228,13 +276,13 @@ export class Docker {
     ]);
   }
 
-  /** Runs a container to completion and returns how it ended. */
   /**
    * Runs a container to completion and returns how it ended. A timeout
    * removes the container itself: stopping only the `docker run` client can
    * leave the container working on long after the limit.
    */
-  async run(spec: ContainerSpec, opts: ExecOptions = {}): Promise<ExecResult> {
+  async run(given: ContainerSpec, opts: ExecOptions = {}): Promise<ExecResult> {
+    const spec = await this.placed(given);
     const { timeoutMs, ...rest } = opts;
     const state = { timedOut: false };
     const timer =
@@ -256,8 +304,12 @@ export class Docker {
           ...(spec.reachHost ? this.runtime.hostArgs : []),
           ...containerArgs(spec),
         ],
-        rest,
+        this.remote && timeoutMs !== undefined
+          ? { ...rest, timeoutMs: timeoutMs + REMOTE_GRACE_MS }
+          : rest,
       );
+      for (const m of given.mounts ?? [])
+        if (!m.volume && !m.readOnly) await this.remote?.fetch(m.source);
       return { ...r, timedOut: state.timedOut || r.timedOut };
     } finally {
       if (timer) clearTimeout(timer);

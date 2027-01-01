@@ -830,7 +830,7 @@ program
   .option("--base <branch>", "the branch Ash works from (default: the remote's default branch)")
   .option("--check <command>", "the command that says whether the project is healthy")
   .option("--base-image <image>", "the container image a new Containerfile starts from")
-  .option("--sandbox <where>", "where agents run: docker, podman or claude-cloud")
+  .option("--sandbox <where>", "where agents run: docker, podman, daytona or claude-cloud")
   .option("--routine <id>", "for claude-cloud: the routine's API trigger id")
   .option(
     "--routine-token-env <name>",

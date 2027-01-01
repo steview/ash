@@ -20,6 +20,7 @@ The [README](../README.md) says what Ash is for and how to start. These pages ha
 - [Trackers and code hosts](trackers-and-code-hosts.md): GitHub, GitLab, Bitbucket, Linear and Jira, how to name a project, and signing in
 - [Coding agents](coding-agents.md): Claude Code, OpenCode and your own model server
 - [Sandbox and network](sandbox-and-network.md): Docker, Podman, and what workers can reach
+- [Daytona](daytona.md): run any agent on a rented machine instead of your own
 - [Claude cloud sessions](cloud-sessions.md): run agents in the cloud instead of on your machine
 
 **What Ash does to stay safe and useful**

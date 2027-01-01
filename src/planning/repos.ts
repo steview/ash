@@ -126,8 +126,9 @@ export async function planningConfig(
     if (!f.mirror || !(await fileIn(f, ".ash/config.yml", exec))) continue;
     const config = await configAt(exec, f.mirror, scratch, f.commit ?? "HEAD", ashHome);
     if (found.length > 1) log(`Using the agent settings of ${projectName(f.project)}`);
-    if (config.sandbox !== "claude-cloud") return config;
-    log("Planning can't run in Claude cloud sessions yet: using Docker on this machine");
+    if (config.sandbox !== "claude-cloud" && config.sandbox !== "daytona") return config;
+    const where = config.sandbox === "daytona" ? "Daytona" : "Claude cloud sessions";
+    log(`Planning can't run in ${where} yet: using Docker on this machine`);
     return { ...config, sandbox: "docker" };
   }
   return ConfigSchema.parse({});

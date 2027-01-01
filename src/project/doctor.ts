@@ -8,7 +8,11 @@ import type { Hosts } from "../hosts/types.js";
 import { runtimeFor } from "../docker/docker.js";
 import { ENDPOINT_KEY_ENV, mayKeepCode, openCodeModelProblem } from "../agents/opencode.js";
 import { ROUTINE_ID_ENV, routineOf } from "../cloud/cloud.js";
+import { Daytona, DAYTONA_KEY_ENV, PERMISSIONS } from "../daytona/client.js";
+import { whyNotHosted } from "../daytona/fit.js";
+import { PREFIX } from "../daytona/machine.js";
 import type { Exec } from "../util/exec.js";
+import { HostError } from "../util/retry.js";
 import { branchFor, pullTitle } from "./conventions.js";
 import {
   agentSettings,
@@ -57,6 +61,8 @@ export interface DoctorReport {
   /** Every setting in effect for the project, defaults included. */
   config?: Config;
 }
+
+const DAYTONA_DOCS = "https://github.com/steview/ash/blob/main/docs/daytona.md";
 
 const MIN_NODE = [22, 13] as const;
 
@@ -109,7 +115,9 @@ export async function doctor(input: DoctorInput): Promise<DoctorReport> {
   const cloud = config?.sandbox === "claude-cloud";
   if (git.code === 0) await checkIdentity(config, input, add);
   if (config && cloud) checkCloud(config, input.env, add);
-  if (!cloud) {
+  const daytona = config?.sandbox === "daytona";
+  if (config && daytona) await checkDaytona(config, input, add);
+  if (!cloud && !daytona) {
     const runtime = runtimeFor(config?.sandbox === "podman" ? "podman" : "docker");
     const label = runtime.name === "podman" ? "Podman" : "Docker";
     const engine = await input
@@ -146,6 +154,44 @@ export async function doctor(input: DoctorInput): Promise<DoctorReport> {
   }
   if (config && !cloud) await checkOpenCode(config, input.env, add);
   return config ? { findings, config } : { findings };
+}
+
+/** Whether Ash can run sandboxes in Daytona, and whether an earlier run left any. */
+async function checkDaytona(
+  config: Config,
+  input: DoctorInput,
+  add: (f: Finding) => void,
+): Promise<void> {
+  const why = whyNotHosted(config, input.env);
+  if (why) {
+    add({ status: "fail", what: why, fix: `see ${DAYTONA_DOCS}` });
+    return;
+  }
+  const daytona = new Daytona(input.env[DAYTONA_KEY_ENV] ?? "", { waits: [] });
+  try {
+    const has = await daytona.permissions();
+    const lacks = PERMISSIONS.filter((p) => !has.includes(p));
+    if (lacks.length) {
+      add({
+        status: "warn",
+        what: `${DAYTONA_KEY_ENV} doesn't seem to allow ${lacks.join(", ")}`,
+        fix: `create a key with these permissions: ${PERMISSIONS.join(", ")}`,
+      });
+    } else add({ status: "ok", what: `Daytona accepts ${DAYTONA_KEY_ENV}` });
+    // Runs that are under way have these too, so this only tells.
+    const sandboxes = await daytona.search({ ash: "run" });
+    const secrets = await daytona.secrets(PREFIX);
+    if (sandboxes.length || secrets.length)
+      add({
+        status: "warn",
+        what: `Daytona has ${String(sandboxes.length)} sandboxes and ${String(secrets.length)} secrets of Ash's`,
+        fix: `if no run is under way, delete them at https://app.daytona.com: ${[...sandboxes.map((s) => s.id), ...secrets.map((s) => s.name)].join(", ")}`,
+      });
+  } catch (err) {
+    const refused = err instanceof HostError && [401, 403].includes(err.status);
+    const fix = refused ? `check ${DAYTONA_KEY_ENV}` : `see ${DAYTONA_DOCS}`;
+    add({ status: "fail", what: message(err), fix });
+  }
 }
 
 /** Who Ash's commits will be from, so an address nobody meant to publish shows up first. */

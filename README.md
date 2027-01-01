@@ -28,7 +28,7 @@ An agent that isn't sure stops and asks on the ticket instead of guessing. Nothi
 
 ## Getting started
 
-You need [Node](https://nodejs.org) 22.13 or later, git, and Docker or Podman.
+You need [Node](https://nodejs.org) 22.13 or later, git, and Docker or Podman, unless agents run [somewhere else](docs/daytona.md).
 
 ```sh
 npm install --global @steview/ash
@@ -58,12 +58,12 @@ Run `ash help` to see everything Ash can do, and `ash help <command>` for a comm
 
 ## What it works with
 
-| Part         | Default       | Also                                                                                            |
-| ------------ | ------------- | ----------------------------------------------------------------------------------------------- |
-| Tickets      | GitHub Issues | [GitLab issues, Linear, Jira](docs/trackers-and-code-hosts.md)                                  |
-| Code         | GitHub        | [GitLab, Bitbucket](docs/trackers-and-code-hosts.md)                                            |
-| Coding agent | Claude Code   | [OpenCode, with hosted models or your own model server](docs/coding-agents.md)                  |
-| Sandbox      | Docker        | [Podman](docs/sandbox-and-network.md#runtimes), [Claude cloud sessions](docs/cloud-sessions.md) |
+| Part         | Default       | Also                                                                                                                        |
+| ------------ | ------------- | --------------------------------------------------------------------------------------------------------------------------- |
+| Tickets      | GitHub Issues | [GitLab issues, Linear, Jira](docs/trackers-and-code-hosts.md)                                                              |
+| Code         | GitHub        | [GitLab, Bitbucket](docs/trackers-and-code-hosts.md)                                                                        |
+| Coding agent | Claude Code   | [OpenCode, with hosted models or your own model server](docs/coding-agents.md)                                              |
+| Sandbox      | Docker        | [Podman](docs/sandbox-and-network.md#runtimes), [Daytona](docs/daytona.md), [Claude cloud sessions](docs/cloud-sessions.md) |
 
 ## Documentation
 

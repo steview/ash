@@ -161,7 +161,10 @@ export class SecurityScanner {
         ...NO_VULNERABILITIES,
       }));
     };
-    const [s, d] = await Promise.all([secrets(), dependencies()]);
+    const first = secrets();
+    // Each adds to the folder they share, which mustn't change while it is copied elsewhere.
+    if (this.docker.remote) await first;
+    const [s, d] = await Promise.all([first, dependencies()]);
     return { secrets: s, dependencies: d };
   }
 

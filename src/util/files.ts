@@ -55,7 +55,11 @@ export async function readInside(root: string, path: string): Promise<string | u
 }
 
 /** Writes a file under a folder, replacing what is there. Never writes through a link. */
-export async function writeInside(root: string, path: string, text: string): Promise<void> {
+export async function writeInside(
+  root: string,
+  path: string,
+  text: string | Buffer,
+): Promise<void> {
   const parts = path.split("/");
   const name = parts.pop() ?? "";
   if ([...parts, name].some((p) => ["", ".", "..", ".git"].includes(p))) {
