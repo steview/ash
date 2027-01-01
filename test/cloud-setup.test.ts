@@ -146,6 +146,7 @@ describe("ash cloud-setup", () => {
     const seen = [r.out, ...r.notes, ...r.asked, await r.config(api), await r.config(web)].join();
     expect(seen).not.toContain("sk-ant-oat01-");
     expect(r.notes.join()).toContain("acme/web-app, and no other");
+    expect(r.out).toContain("edit the task, and copy it from the API trigger");
   });
 
   it("carries on after stopping, without asking again for what is saved", async () => {
