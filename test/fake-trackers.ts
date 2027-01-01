@@ -6,6 +6,7 @@ import type { Issue, NewIssue, Tracker } from "../src/hosts/types.js";
 const address = (name: string, n: number): string => {
   const [, kind, path = name] = /^(\w+):(.+)$/.exec(name) ?? [];
   if (kind === "linear") return `https://linear.app/acme/issue/${path}-${String(n)}/a-title`;
+  if (kind === "jira") return `https://acme.atlassian.net/browse/${path}-${String(n)}`;
   if (kind === "gitlab") return `https://gitlab.com/${path}/-/issues/${String(n)}`;
   return `https://github.com/${path}/issues/${String(n)}`;
 };
@@ -13,6 +14,7 @@ const address = (name: string, n: number): string => {
 /** Several trackers in memory, by name. */
 export class Places implements Elsewhere {
   gitlabUrl = "https://gitlab.com";
+  jiraUrl = "https://acme.atlassian.net";
   private readonly trackers = new Map<string, Tracker>();
   readonly issues = new Map<string, Issue>();
   readonly blocked = new Map<string, string[]>();
@@ -71,10 +73,10 @@ export class Places implements Elsewhere {
   }
 
   private make(name: string): Tracker {
-    const team = /^linear:(.+)$/.exec(name)?.[1];
+    const [, keyed, team] = /^(linear|jira):(.+)$/.exec(name) ?? [];
     const key = (n: number): string => `${name}#${String(n)}`;
     return {
-      kind: team ? "linear" : name.startsWith("gitlab:") ? "gitlab" : "github",
+      kind: keyed ? (keyed as "linear" | "jira") : name.startsWith("gitlab:") ? "gitlab" : "github",
       name,
       ticketName: (n: number) => (team ? `${team}-${String(n)}` : `#${String(n)}`),
       getIssue: (n: number) => {

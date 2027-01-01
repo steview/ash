@@ -1,7 +1,7 @@
 /**
  * Where Ash's work lives. A tracker holds tickets; a forge holds the code and
- * its pull requests. GitHub and GitLab are both; Linear is a tracker only, so
- * a Linear team pairs with a GitHub or GitLab repository.
+ * its pull requests. GitHub and GitLab are both; Linear and Jira are trackers
+ * only, so a team or project in them pairs with a GitHub or GitLab repository.
  *
  * Every host maps its own records onto the shapes below, which follow
  * GitHub's, so the workflow reads one shape whatever the host.
@@ -105,12 +105,12 @@ export interface NewIssue {
 
 /** Where tickets live: read them, comment on them and label them. */
 export interface Tracker {
-  readonly kind: "github" | "gitlab" | "linear";
-  /** How a person names the tracker, such as `steview/ash-sandbox` or `linear:ASH`. */
+  readonly kind: "github" | "gitlab" | "linear" | "jira";
+  /** How a person names the tracker, such as `steview/ash-sandbox`, `linear:ASH` or `jira:ASH`. */
   readonly name: string;
   /** How a person names a ticket, such as `#12` or `ASH-12`. */
   ticketName(n: number): string;
-  /** How branch and run names name a ticket: `12`, or `ash-12` for Linear, which links such branches. */
+  /** How branch and run names name a ticket: `12`, or `ash-12` for Linear and Jira. */
   branchKey(n: number): string;
   /** A line for a pull request's description that links it to the ticket and closes it on merge. */
   closingLine(n: number): string;
@@ -134,6 +134,8 @@ export interface Tracker {
   subIssues(n: number): Promise<Issue[]>;
   /** Tickets that must be done before this one. */
   blockedBy(n: number): Promise<Issue[]>;
+  /** For `ash doctor`: throws a reason if Ash's sign-in lacks something a run needs here. */
+  checkAccess?(): Promise<void>;
   /** How this tracker links tickets, for `ash doctor`. */
   linksNote(): Promise<string>;
   /** Why a ticket can't be told to be this project's, when several projects share the tracker. */
@@ -212,7 +214,7 @@ export interface Forge {
   fileUrl(sha: string, path: string): string;
 }
 
-/** The tracker and forge for one project. They are the same host unless tickets live in Linear. */
+/** The tracker and forge for one project. They are the same host unless tickets live in Linear or Jira. */
 export interface Hosts {
   tracker: Tracker;
   forge: Forge;

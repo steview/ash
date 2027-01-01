@@ -33,11 +33,13 @@ describe("naming projects and tickets", () => {
     expect(parseProject("steview/ash@linear:ash")).toEqual({
       forge: "github",
       path: "steview/ash",
-      linearTeam: "ASH",
+      tickets: { kind: "linear", key: "ASH" },
     });
     expect(projectName(parseProject("gitlab:g/a@linear:ENG"))).toBe("gitlab:g/a@linear:ENG");
     expect(() => parseProject("a/b/c")).toThrow(/owner\/name/);
-    expect(() => parseProject("a/b@jira:X")).toThrow(/@linear:TEAM/);
+    expect(parseProject("a/b@jira:x").tickets).toEqual({ kind: "jira", key: "X" });
+    expect(projectName(parseProject("a/b@jira:x"))).toBe("a/b@jira:X");
+    expect(() => parseProject("a/b@trello:X")).toThrow(/@linear:TEAM or @jira:PROJECT/);
   });
 
   it("reads tickets, including Linear's own names", () => {
@@ -47,12 +49,14 @@ describe("naming projects and tickets", () => {
     });
     expect(parseTicket("gitlab:g/s/a#3").project.path).toBe("g/s/a");
     expect(parseTicket("linear:ASH-12", "gitlab:g/a")).toEqual({
-      project: { forge: "gitlab", path: "g/a", linearTeam: "ASH" },
+      project: { forge: "gitlab", path: "g/a", tickets: { kind: "linear", key: "ASH" } },
       number: 12,
     });
     expect(() => parseTicket("linear:ASH-12")).toThrow(/--repo/);
-    expect(() => parseTicket("linear:ASH-1", "o/r@linear:ENG")).toThrow(/team ENG/);
-    expect(() => parseTicket("o/r#1", "o/r")).toThrow(/only for a Linear ticket/);
+    expect(() => parseTicket("linear:ASH-1", "o/r@linear:ENG")).toThrow(/names linear:ENG/);
+    expect(parseTicket("jira:ASH-3", "o/r").project.tickets).toEqual({ kind: "jira", key: "ASH" });
+    expect(() => parseTicket("jira:ASH-1", "o/r@linear:ASH")).toThrow(/names linear:ASH/);
+    expect(() => parseTicket("o/r#1", "o/r")).toThrow(/only for a ticket in Linear or Jira/);
     expect(splitPath("g/s/a")).toEqual({ owner: "g/s", repo: "a" });
   });
 });

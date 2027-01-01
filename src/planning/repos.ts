@@ -16,7 +16,7 @@ export type Connect = (
   project: ProjectSpec,
 ) => Promise<{ forge: Pick<Forge, "kind" | "path" | "cloneUrl">; repo: RepoMaker; exec: Exec }>;
 
-/** Planning reads code, never tickets, so it needs no sign-in to a Linear team. */
+/** Planning reads code, never tickets, so it needs no sign-in to Linear or Jira. */
 export const connector =
   (exec: Exec, env: NodeJS.ProcessEnv): Connect =>
   async ({ forge, path }) => {

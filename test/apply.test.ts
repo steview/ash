@@ -7,7 +7,7 @@ import type { Issue } from "../src/hosts/types.js";
 import { applyPlan, lookalike, withSection } from "../src/planning/apply.js";
 import { readPlan, writePlan, type PlannedTicket } from "../src/planning/plan-folder.js";
 import { changePlan } from "../src/planning/plan.js";
-import { projectName } from "../src/hosts/resolve.js";
+import { projectName, ticketsName } from "../src/hosts/resolve.js";
 import type { PlanningDeps } from "../src/planning/suite.js";
 import { Places } from "./fake-trackers.js";
 import { Answers, Bench } from "./planning-fakes.js";
@@ -65,7 +65,7 @@ async function setup(places: Places, repos: string[], ask?: Answers) {
     trackers: (projects) =>
       Promise.resolve({
         trackers: projects.map((p) =>
-          places.at(p.linearTeam ? `linear:${p.linearTeam}` : projectName(p)),
+          places.at(p.tickets ? ticketsName(p.tickets) : projectName(p)),
         ),
         elsewhere: places,
       }),

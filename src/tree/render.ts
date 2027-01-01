@@ -96,13 +96,17 @@ export const SECTION_START = "<!-- ash:tree:start -->";
 export const SECTION_END = "<!-- ash:tree:end -->";
 
 /** The Markdown section Ash keeps up to date in an epic's description. */
-export function renderEpicSection(tree: Tree): string {
-  return [
+export function renderEpicSection(tree: Tree, drawsMermaid = true): string {
+  const intro = [
     SECTION_START,
     "## Dependency tree",
     "",
     "_Kept up to date by Ash. Edits between these markers are overwritten._",
     "",
+  ];
+  if (!drawsMermaid) return [...intro, "```", renderText(tree), "```", "", SECTION_END].join("\n");
+  return [
+    ...intro,
     summaryLine(tree),
     "",
     "```mermaid",

@@ -405,8 +405,21 @@ describe("the wizard's parts", () => {
     ]);
     expect(names("agent: { provider: opencode, model: opencode/x-free }")).toEqual([]);
     expect(
-      names("sandbox: claude-cloud", { forge: "gitlab", path: "a/b", linearTeam: "X" }),
+      names("sandbox: claude-cloud", {
+        forge: "gitlab",
+        path: "a/b",
+        tickets: { kind: "linear", key: "X" },
+      }),
     ).toEqual(["ASH_ROUTINE_TOKEN", "GITLAB_TOKEN", "LINEAR_API_KEY"]);
+    const jira: ProjectSpec = {
+      forge: "github",
+      path: "a/b",
+      tickets: { kind: "jira", key: "X" },
+    };
+    expect(names("", jira, { ANTHROPIC_API_KEY: "k", JIRA_EMAIL: "a@b.c" })).toEqual([
+      "JIRA_URL",
+      "JIRA_API_TOKEN",
+    ]);
     expect(looksSecret("npm test && npm run lint")).toBe(false);
   });
 });

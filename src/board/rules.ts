@@ -1,6 +1,6 @@
 /** What a board should show, worked out from tickets alone. Nothing here knows about any board tool. */
 import { LABELS } from "../hosts/labels.js";
-import { keyOf, ticketIn } from "../hosts/links.js";
+import { keyOf, ticketIn, type Sites } from "../hosts/links.js";
 import { ticketOfPull, type Issue, type PullRequest, type Tracker } from "../hosts/types.js";
 import { BoardError } from "./board.js";
 
@@ -68,7 +68,7 @@ export function epicState(
 export function ticketsUnderReview(
   pulls: readonly PullRequest[],
   tracker: Tracker,
-  gitlabUrl?: string,
+  sites?: Sites,
 ): Set<string> {
   const keys = new Set<string>();
   for (const pull of pulls) {
@@ -76,7 +76,7 @@ export function ticketsUnderReview(
     if (own !== undefined) keys.add(keyOf({ tracker: tracker.name, number: own }));
     const said = (pull.body ?? "").matchAll(/\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?):?\s+/gi);
     for (const m of said) {
-      const id = ticketIn((pull.body ?? "").slice(m.index + m[0].length), tracker, gitlabUrl);
+      const id = ticketIn((pull.body ?? "").slice(m.index + m[0].length), tracker, sites);
       if (id) keys.add(keyOf(id));
     }
   }

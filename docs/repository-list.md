@@ -48,7 +48,7 @@ spec:
 Planning uses the descriptions and `dependsOn` to decide where work belongs and in what order, so those are worth getting right. Two annotations are Ash's own:
 
 - `ash-epics`, on the System: the repository that epics go in. Without it, the first one.
-- `ash-tickets`, on a Component: the Linear team that holds the repository's tickets. Without it, they go in the repository's own issues.
+- `ash-tickets`, on a Component: the Linear team or Jira project that holds the repository's tickets, as `linear:SHOP` or `jira:SHOP`. Without it, they go in the repository's own issues.
 
 If a repository has a `catalog-info.yaml` of its own, Ash starts from that. It leaves comments and fields it doesn't use as they are.
 

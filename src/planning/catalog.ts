@@ -6,12 +6,12 @@
  */
 
 import { Document, isMap, isScalar, parseAllDocuments, YAMLMap } from "yaml";
-import { parseProject, projectName, type ProjectSpec } from "../hosts/resolve.js";
+import { parseProject, projectName, ticketsName, type ProjectSpec } from "../hosts/resolve.js";
 
 export interface SuiteRepo {
   /** The component's name, which other components' `dependsOn` use. */
   name: string;
-  /** Where its code is, and the Linear team that holds its tickets, if one does. */
+  /** Where its code is, and the Linear team or Jira project that holds its tickets, if one does. */
   project: ProjectSpec;
   description: string;
   type: string;
@@ -142,7 +142,9 @@ function readComponent(d: Entity, env: NodeJS.ProcessEnv): SuiteRepo {
     try {
       project = parseProject(`${projectName(found)}@${tickets}`);
     } catch {
-      throw new CatalogError(`${name}'s ${TICKETS} is "${tickets}": write linear:TEAM`);
+      throw new CatalogError(
+        `${name}'s ${TICKETS} is "${tickets}": write linear:TEAM or jira:PROJECT`,
+      );
     }
   }
   return {
@@ -261,7 +263,7 @@ export function renderCatalog(
     if (!placed || projectAt(placed, env)?.path !== r.project.path) {
       annotate(d, SOURCE, `url:${repoUrl(r.project, env)}`);
     }
-    if (r.project.linearTeam) annotate(d, TICKETS, `linear:${r.project.linearTeam}`);
+    if (r.project.tickets) annotate(d, TICKETS, ticketsName(r.project.tickets));
     set(d, ["spec", "type"], r.type);
     set(d, ["spec", "lifecycle"], r.lifecycle);
     set(d, ["spec", "owner"], r.owner);
