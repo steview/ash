@@ -166,6 +166,9 @@ export async function setUpCloud(dirs: readonly string[], deps: CloudSetupDeps):
           toLoad = true;
           say(`  saved ${name} in ${file}`);
         }
+        say(
+          "  Now the Fire URL. Close the token's dialog if it is open, edit the task, and copy it from the API trigger there.",
+        );
         const answer = await ask.text(`Paste the Fire URL for ${path}, from its API trigger`, {
           placeholder: "https://api.anthropic.com/v1/claude_code/routines/trig_…/fire",
           ...(id ? { initial: id } : {}),

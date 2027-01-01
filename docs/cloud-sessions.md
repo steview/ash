@@ -20,7 +20,7 @@ To set it up once:
 3. Add a repository ruleset that protects `main` and lets sessions push only `claude/*` branches.
 4. In the project's checkout, once it has a `.ash` folder, run `ash cloud-setup`.
 
-`ash cloud-setup` does what it can of the rest and guides you through what it can't. Each project needs a routine with an API trigger, and Claude only gives out a routine's token on [its web page](https://claude.ai/code/routines). So Ash copies the prompt to your clipboard, tells you what to choose there, and asks for the token and the Fire URL it shows you. Then it:
+`ash cloud-setup` does what it can of the rest and guides you through what it can't. Each project needs a routine with an API trigger, and Claude only gives out a routine's token on [its web page](https://claude.ai/code/routines). So Ash copies the prompt to your clipboard, tells you what to choose there, and asks for the token, which shows once after you click **Create**, and the Fire URL, which is under the task's API trigger when you edit it. Then it:
 
 - saves the token in `~/.ash/secrets.env`, readable only by you. The token never shows in the terminal or your shell's history
 - writes `sandbox: claude-cloud`, the routine's id and the token's variable to `.ash/config.yml`, for you to commit
