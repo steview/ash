@@ -4,7 +4,14 @@ import { connect } from "../src/hosts/connect.js";
 import { refreshEpicTree } from "../src/hosts/epic.js";
 import { idOf, nameFrom } from "../src/hosts/links.js";
 import { parseProject } from "../src/hosts/resolve.js";
-import { fromMarkdown, keepBlocks, splitDoc, toMarkdown, type Node } from "../src/jira/adf.js";
+import {
+  fromMarkdown,
+  keepBlocks,
+  sizeOf,
+  splitDoc,
+  toMarkdown,
+  type Node,
+} from "../src/jira/adf.js";
 import { Jira, jiraSite, JiraTracker } from "../src/jira/host.js";
 import { isAshComment, latest, MARKERS } from "../src/run/phase.js";
 import { planText } from "../src/run/run.js";
@@ -105,8 +112,10 @@ describe("Markdown in Jira", () => {
     const long = `## Start\n\n${words}\n\n\`\`\`\n${lines}\n\`\`\`\n\n- a\n- b`;
     const parts = splitDoc(fromMarkdown(long), 2000, "ash:more");
     expect(parts.length).toBeGreaterThan(3);
-    for (const p of parts) expect(JSON.stringify(p).length).toBeLessThanOrEqual(2000);
+    for (const p of parts) expect(sizeOf(p.content)).toBeLessThanOrEqual(2000);
     for (const p of parts.slice(1)) expect(toMarkdown(p)).toMatch(/^<!-- ash:more -->\n/);
+    const short = fromMarkdown(Array<string>(900).fill("**a** `b`").join("\n\n"));
+    expect(splitDoc(short, 2000, "ash:more").length).toBeGreaterThan(1);
     const all = parts.map((p) => toMarkdown(p)).join("\n");
     expect(all.match(/word\d+/g)).toHaveLength(900);
     expect(all.match(/line \d+/g)).toHaveLength(300);

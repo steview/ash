@@ -158,10 +158,10 @@ interface IssueType {
 const FIELDS = "summary,description,status,resolution,labels,assignee";
 
 /**
- * The most a comment can hold. Jira counts its whole document, so this is
- * measured in JSON. The rest goes in comments that start with this marker.
+ * The most a comment holds, under the 32,767 Atlassian names. The rest goes in
+ * comments that start with this marker.
  */
-const COMMENT_LIMIT = 32_000;
+const COMMENT_LIMIT = 31_000;
 const MORE = "ash:more";
 const MORE_MARKER = `<!-- ${MORE} -->`;
 

@@ -486,9 +486,18 @@ export function keepBlocks(before: Node | null | undefined, next: Doc): Doc {
   return docOf(next.content.map((b) => old.get(blockToMarkdown(b))?.shift() ?? b));
 }
 
-const sizeOf = (nodes: readonly Node[]): number => JSON.stringify(docOf([...nodes])).length;
+const lettersIn = (nodes: readonly Node[]): number =>
+  nodes.reduce((sum, n) => sum + (n.text?.length ?? 0) + lettersIn(n.content ?? []), 0);
 
-/** Splits a list of nodes into runs of at most `max` characters of JSON. */
+/**
+ * How big Jira finds a document. It counts mostly the letters, but turns down
+ * a huge one with few of them too: one with 250,000 characters of JSON and few
+ * letters still went through.
+ */
+export const sizeOf = (nodes: readonly Node[]): number =>
+  Math.max(lettersIn(nodes), JSON.stringify(nodes).length / 8);
+
+/** Splits a list of nodes into runs of at most `max` in size. */
 function pack(nodes: readonly Node[], max: number, wrap: (run: Node[]) => Node[]): Node[][] {
   const runs: Node[][] = [];
   let run: Node[] = [];
@@ -531,7 +540,7 @@ function cut(node: Node, max: number, wrap: (run: Node[]) => Node[]): Node[][] {
   );
 }
 
-/** Several documents that together say what one does, each at most `max` characters as JSON. */
+/** Several documents that together say what one does, each at most `max` in size. */
 export function splitDoc(doc: Doc, max: number, marker: string): Doc[] {
   const more = shownMarker(marker);
   const runs = pack(doc.content, max, (run) => [more, ...run]);
