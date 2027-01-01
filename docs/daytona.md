@@ -46,6 +46,6 @@ What isn't held to the allowlist, there as here, is building the image and pulli
 - The machine usually has an x86-64 processor, whatever yours has. An image that exists only for Arm doesn't run there.
 - Every image has to be public, because Ash doesn't send your registries' sign-ins there.
 - A model server on your own machine can't be reached from there.
-- With `--no-publish`, the work is in the run folder's `commits.git`, on the ticket's branch, because the workspace is gone.
+- With `ash run --no-pr`, the work is in the run folder's `commits.git`, on the ticket's branch, because the workspace is gone.
 - If a run [carries on](running-a-ticket.md#when-a-code-host-or-tracker-cant-be-reached) from an earlier one, its finished work is kept, but the agent starts a new conversation.
 - `ash plan` runs in Docker on your own machine for now.
