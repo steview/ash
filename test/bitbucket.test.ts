@@ -119,7 +119,7 @@ describe("Markdown for Bitbucket", () => {
 describe("lists on Bitbucket", () => {
   it("nests them under four spaces, and starts them after an empty line", () => {
     const sent = toBitbucket(
-      "Did:\n- one\n  - two\n    1. three\n\n    more\n\n- four\n\n      code\n\nEnd",
+      "Did:\n- one\n  - two\n    1. three\n\n    more\n- four\n\n      code\n\nEnd",
     );
     expect(sent).toBe(
       "Did:\n\n- one\n    - two\n        1. three\n\n        more\n\n- four\n\n        code\n\nEnd",

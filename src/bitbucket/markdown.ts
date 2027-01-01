@@ -54,12 +54,15 @@ function listWriter(): (text: string) => string {
   const open: number[] = [];
   return (text) => {
     let previous = "";
+    /** The lines since the last empty one began as a list. */
+    let listed = false;
     const write = (line: string): string => {
       const follows = previous.trim() !== "";
       previous = line;
       if (!line.trim()) return line;
       const item = ITEM.exec(line);
       const outside = !open.length;
+      if (!follows) listed = item !== null;
       // A line straight after another belongs to it, and so does a number that isn't a list's first.
       if (!item && follows) return line;
       if (item && outside && follows && !item[1] && item[2] !== "1") return line;
@@ -75,7 +78,9 @@ function listWriter(): (text: string) => string {
         return depth + (code ? line.slice(open.at(-1) ?? 0) : line.trimStart());
       }
       open.push(item[0].length);
-      return (outside && follows ? "\n" : "") + depth + line.trimStart();
+      const late = !listed;
+      listed = true;
+      return (late ? "\n" : "") + depth + line.trimStart();
     };
     return text.split("\n").map(write).join("\n");
   };
