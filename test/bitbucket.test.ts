@@ -1,6 +1,6 @@
 import { fail } from "node:assert";
 import { describe, expect, it } from "vitest";
-import { Bitbucket, BitbucketHost } from "../src/bitbucket/host.js";
+import { Bitbucket, BitbucketError, BitbucketHost } from "../src/bitbucket/host.js";
 import { fromBitbucket, toBitbucket } from "../src/bitbucket/markdown.js";
 import { BitbucketRepoMaker } from "../src/bitbucket/repos.js";
 import { connect, connectOne } from "../src/hosts/connect.js";
@@ -396,6 +396,28 @@ describe("creating a Bitbucket repository", () => {
     expect(await maker.create(NEW)).toBe("https://bitbucket.org/acme/shop");
     expect(calls.at(-2)?.body).toEqual({ scm: "git", is_private: true, description: "Mugs" });
     expect(new URLSearchParams(calls.at(-1)?.body as string).get("branch")).toBe("main");
+  });
+
+  it("waits for Bitbucket to find the new repository before the first commit", async () => {
+    const slow = (misses: number) => {
+      const { bb, calls } = bitbucket({ [`POST ${REPO}`]: {}, [`POST ${REPO}/src`]: "" });
+      const text = bb.text.bind(bb);
+      bb.text = (method, path, body) =>
+        path.endsWith("/src") && misses-- > 0
+          ? Promise.reject(new BitbucketError(404, method, path, "no such repository"))
+          : text(method, path, body);
+      const waits: number[] = [];
+      const maker = new BitbucketRepoMaker(bb, "acme/shop", (ms) => {
+        waits.push(ms);
+        return Promise.resolve();
+      });
+      return { maker, calls, waits };
+    };
+    const soon = slow(2);
+    expect(await soon.maker.create(NEW)).toBe("https://bitbucket.org/acme/shop");
+    expect(soon.waits).toEqual([1000, 2000]);
+    expect(soon.calls.map((c) => c.path)).toEqual([REPO, `${REPO}/src`]);
+    await expect(slow(99).maker.create(NEW)).rejects.toThrow(/wouldn't take a first commit/);
   });
 
   it("says why it can't", async () => {
