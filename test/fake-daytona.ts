@@ -119,7 +119,7 @@ export class FakeDaytona {
       if (body.name) return answer(400, { message: "a named image would stay" });
       return answer(200, { id: "img_1", status: method === "POST" ? "building" : "ready" });
     }
-    if (kind === "secrets") return this.secret(method, id, body);
+    if (kind === "secrets") return this.secret(method, id, body, url);
     if (method === "POST" && !id) {
       const box: Box = {
         id: `box-${String((this.n += 1))}`,
@@ -156,10 +156,16 @@ export class FakeDaytona {
     return { id: b.id, status: b.status, labels: b.labels, toolbox_proxy_url: TOOLBOX };
   }
 
-  private secret(method: string, name: string, body: Record<string, unknown>): Response {
-    if (!name) {
-      const all = [...this.secrets].map(([n, s]) => ({ name: n, updated_at: s.updated_at }));
-      return answer(200, { secrets: all });
+  private secret(method: string, name: string, body: Record<string, unknown>, url: URL): Response {
+    if (!name) return answer(410, { message: "use GET /secrets/search" });
+    if (name === "search") {
+      // One at a time, as if there were many pages.
+      const all = [...this.secrets]
+        .map(([n, s]) => ({ name: n, updated_at: s.updated_at }))
+        .filter((s) => s.name.startsWith(url.searchParams.get("name_prefix") ?? ""));
+      const at = Number(url.searchParams.get("cursor") ?? 0);
+      const next_cursor = at + 1 < all.length ? String(at + 1) : null;
+      return answer(200, { secrets: all.slice(at, at + 1), next_cursor });
     }
     if (method === "PUT") {
       const domains = body.allowed_domains as string[];

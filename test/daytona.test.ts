@@ -235,6 +235,7 @@ describe("a machine in Daytona", () => {
   it("clears up after a run that was cut off, and only after that", async () => {
     const old = { value: "x", domains: [], updated_at: "2026-01-01T00:00:00Z" };
     fake.secrets.set("ash-o-r-4-a", old).set("mine", old);
+    fake.secrets.set("ash-o-r-3-a", old);
     fake.secrets.set("ash-o-r-6-a", { ...old, updated_at: new Date().toISOString() });
     fake.boxes.push({
       id: "other",
@@ -283,7 +284,7 @@ describe("whether a project can use Daytona", () => {
     expect(await look()).toContain("ok Daytona accepts DAYTONA_API_KEY");
     expect(await look()).not.toContain("Docker");
     expect(await look({})).toContain("fail sandbox: daytona needs DAYTONA_API_KEY");
-    expect(await look({ DAYTONA_API_KEY: "wrong" })).toMatch(/fail Daytona answered .* 401/);
+    expect(await look({ DAYTONA_API_KEY: "wrong" })).toMatch(/fail .* 401.*check DAYTONA_API_KEY/);
     fake.permissions.pop();
     fake.secrets.set("ash-o-r-5-a", {
       value: "x",

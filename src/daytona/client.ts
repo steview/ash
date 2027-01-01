@@ -188,9 +188,20 @@ export class Daytona {
     return createOnce(ask, () => Promise.resolve(undefined), this.retry);
   }
 
-  async secrets(): Promise<StoredSecret[]> {
-    return (await this.api.json<{ secrets: StoredSecret[] }>("GET", "/secrets?limit=200")).body
-      .secrets;
+  /** The secrets whose names start with this. */
+  async secrets(name_prefix: string): Promise<StoredSecret[]> {
+    const all: StoredSecret[] = [];
+    let cursor: string | null | undefined;
+    do {
+      const q = query({ name_prefix, limit: 200, ...(cursor ? { cursor } : {}) });
+      const { body } = await this.api.json<{
+        secrets: StoredSecret[];
+        next_cursor?: string | null;
+      }>("GET", `/secrets/search?${q}`);
+      all.push(...body.secrets);
+      cursor = body.next_cursor;
+    } while (cursor);
+    return all;
   }
 
   async setSecret(name: string, value: string, allowed_domains: readonly string[]): Promise<void> {

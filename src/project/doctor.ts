@@ -12,6 +12,7 @@ import { Daytona, DAYTONA_KEY_ENV, PERMISSIONS } from "../daytona/client.js";
 import { whyNotHosted } from "../daytona/fit.js";
 import { PREFIX } from "../daytona/machine.js";
 import type { Exec } from "../util/exec.js";
+import { HostError } from "../util/retry.js";
 import { branchFor, pullTitle } from "./conventions.js";
 import {
   agentSettings,
@@ -179,7 +180,7 @@ async function checkDaytona(
     } else add({ status: "ok", what: `Daytona accepts ${DAYTONA_KEY_ENV}` });
     // Runs that are under way have these too, so this only tells.
     const sandboxes = await daytona.search({ ash: "run" });
-    const secrets = (await daytona.secrets()).filter((s) => s.name.startsWith(PREFIX));
+    const secrets = await daytona.secrets(PREFIX);
     if (sandboxes.length || secrets.length)
       add({
         status: "warn",
@@ -187,7 +188,9 @@ async function checkDaytona(
         fix: `if no run is under way, delete them at https://app.daytona.com: ${[...sandboxes.map((s) => s.id), ...secrets.map((s) => s.name)].join(", ")}`,
       });
   } catch (err) {
-    add({ status: "fail", what: message(err), fix: `check ${DAYTONA_KEY_ENV}` });
+    const refused = err instanceof HostError && [401, 403].includes(err.status);
+    const fix = refused ? `check ${DAYTONA_KEY_ENV}` : `see ${DAYTONA_DOCS}`;
+    add({ status: "fail", what: message(err), fix });
   }
 }
 

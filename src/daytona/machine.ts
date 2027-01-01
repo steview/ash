@@ -139,8 +139,8 @@ export class DaytonaMachine implements Remote {
         this.opts.log(`Daytona: deleting sandbox ${s.id}, left by an earlier run of this ticket`);
         await this.daytona.delete(s.id);
       }
-      for (const s of await this.daytona.secrets()) {
-        if (s.name.startsWith(PREFIX) && Date.parse(s.updated_at) < Date.now() - STALE_MS)
+      for (const s of await this.daytona.secrets(PREFIX)) {
+        if (Date.parse(s.updated_at) < Date.now() - STALE_MS)
           await this.daytona.deleteSecret(s.name);
       }
     } catch (err) {
