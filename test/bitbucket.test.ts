@@ -116,6 +116,29 @@ describe("Markdown for Bitbucket", () => {
   });
 });
 
+describe("lists on Bitbucket", () => {
+  it("nests them under four spaces, and starts them after an empty line", () => {
+    const sent = toBitbucket(
+      "Did:\n- one\n  - two\n    1. three\n\n    more\n\n- four\n\n      code\n\nEnd",
+    );
+    expect(sent).toBe(
+      "Did:\n\n- one\n    - two\n        1. three\n\n        more\n\n- four\n\n        code\n\nEnd",
+    );
+    expect(toBitbucket(sent)).toBe(sent);
+  });
+
+  it("leaves what isn't a list as it is", () => {
+    for (const text of [
+      "In the year\n2027. Then",
+      "    - code",
+      "a\n  b",
+      "```\n- a\n  - b\n```",
+      "---\n\n*so*",
+    ])
+      expect(toBitbucket(`x\n\n${text}`)).toBe(`x\n\n${text}`);
+  });
+});
+
 describe("Bitbucket pull requests", () => {
   it("reads open ones with whole commit ids, without those from forks", async () => {
     const { host, calls } = bitbucket({
