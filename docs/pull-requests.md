@@ -53,6 +53,7 @@ If the project has its own pull request template, the builder fills it in as its
 
 - **GitHub:** `pull_request_template.md` (or `.txt`) in `.github/`, the root or `docs/`.
 - **GitLab:** `.gitlab/merge_request_templates/Default.md`.
+- **Bitbucket:** `.bitbucket/pull_request_template.md`.
 
 Name another file with `template`, or turn this off with `template: false`. Ash reads the template from the base branch, so a change can't rewrite the form it is described by.
 

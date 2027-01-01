@@ -6,6 +6,8 @@ import {
   withGitToken,
   type AppCredentials,
 } from "../github/app.js";
+import { Bitbucket, BITBUCKET_URL, BitbucketHost, GIT_USER } from "../bitbucket/host.js";
+import { BitbucketRepoMaker } from "../bitbucket/repos.js";
 import { GitHub, resolveToken } from "../github/client.js";
 import { GitHubHost } from "../github/host.js";
 import { GitHubRepoMaker } from "../github/repos.js";
@@ -24,12 +26,13 @@ import {
   parseTicketsIn,
   splitPath,
   ticketsName,
+  whyNoTickets,
   type ProjectSpec,
   type TicketsIn,
 } from "./resolve.js";
 import type { Sharing } from "./sharing.js";
 import { once } from "./trust.js";
-import type { Hosts, RepoMaker, Tracker } from "./types.js";
+import type { Forge, Hosts, RepoMaker, Tracker } from "./types.js";
 
 export interface Connected {
   projects: Hosts[];
@@ -49,6 +52,7 @@ export interface Connected {
  * - GitHub: a GitHub App (ASH_GITHUB_APP_ID and ASH_GITHUB_APP_PRIVATE_KEY_FILE),
  *   else GITHUB_TOKEN, GH_TOKEN or the GitHub CLI's login.
  * - GitLab: GITLAB_TOKEN, on gitlab.com or the instance at GITLAB_URL.
+ * - Bitbucket Cloud: BITBUCKET_TOKEN, an API token with scopes.
  * - Linear: LINEAR_API_KEY.
  * - Jira Cloud: JIRA_EMAIL and JIRA_API_TOKEN, on the site at JIRA_URL.
  * - A project board: ASH_BOARD_TOKEN, else the sign-in for the tool it is in.
@@ -124,6 +128,19 @@ export async function connect(
     exec = withGitHeader(exec, `${gl.baseUrl}/`, () => Promise.resolve(basicAuth("oauth2", token)));
   }
 
+  let bb: Bitbucket | undefined;
+  if (specs.some((s) => s.forge === "bitbucket")) {
+    const token = env.BITBUCKET_TOKEN;
+    if (!token)
+      throw new Error(
+        "No Bitbucket token: set BITBUCKET_TOKEN to an API token with scopes for repositories and pull requests.",
+      );
+    bb = new Bitbucket(token, fetchFn);
+    exec = withGitHeader(exec, `${BITBUCKET_URL}/`, () =>
+      Promise.resolve(basicAuth(GIT_USER, token)),
+    );
+  }
+
   // Asked for once, the first time someone comments.
   const creds = app;
   const self = creds ? once(() => appBotLogin(creds, { fetch: fetchFn })) : undefined;
@@ -163,23 +180,35 @@ export async function connect(
     return new Set(all).size > 1 ? { project: spec.path, all } : undefined;
   };
   const projects = specs.map((spec): Hosts => {
-    let forge: GitHubHost | GitLabHost;
+    let forge: Forge;
+    let own: Tracker | undefined;
     let repo: RepoMaker;
     if (spec.forge === "github" && gh) {
       const { owner, repo: name } = splitPath(spec.path);
-      forge = new GitHubHost(gh, { owner, name }, { log, ...(self ? { self } : {}) });
+      forge = own = new GitHubHost(gh, { owner, name }, { log, ...(self ? { self } : {}) });
       repo = new GitHubRepoMaker(gh, { owner, name }, app !== undefined);
     } else if (spec.forge === "gitlab" && gl) {
-      forge = new GitLabHost(gl, spec.path, log);
+      forge = own = new GitLabHost(gl, spec.path, log);
       repo = new GitLabRepoMaker(gl, spec.path);
+    } else if (spec.forge === "bitbucket" && bb) {
+      forge = new BitbucketHost(bb, spec.path, log);
+      repo = new BitbucketRepoMaker(bb, spec.path);
     } else {
       throw new Error(`no ${spec.forge} sign-in for ${spec.path}`);
     }
     const tracker = spec.tickets
       ? ticketsIn(spec.tickets, sharing(spec, ticketsName(spec.tickets)))
-      : forge;
+      : own;
     repos.push(repo);
-    return { tracker, forge, elsewhere };
+    return {
+      // Planning reads code alone, so this fails only once someone wants the tickets.
+      get tracker(): Tracker {
+        if (!tracker) throw new Error(whyNoTickets(spec) ?? `no tickets for ${spec.path}`);
+        return tracker;
+      },
+      forge,
+      elsewhere,
+    };
   });
   const board = async (url: string): Promise<Board> => {
     const at = boardAddress(url);

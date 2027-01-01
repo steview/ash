@@ -6,6 +6,7 @@
  */
 
 import { Document, isMap, isScalar, parseAllDocuments, YAMLMap } from "yaml";
+import { BITBUCKET_URL } from "../bitbucket/host.js";
 import { parseProject, projectName, ticketsName, type ProjectSpec } from "../hosts/resolve.js";
 
 export interface SuiteRepo {
@@ -57,7 +58,8 @@ const gitlabOf = (env: NodeJS.ProcessEnv): string =>
 
 /** The web address of a project's repository. */
 export function repoUrl(p: ProjectSpec, env: NodeJS.ProcessEnv = process.env): string {
-  return `${p.forge === "github" ? "https://github.com" : gitlabOf(env)}/${p.path}/`;
+  const site = { github: "https://github.com", gitlab: gitlabOf(env), bitbucket: BITBUCKET_URL };
+  return `${site[p.forge]}/${p.path}/`;
 }
 
 /** The project that a source location points into, or undefined if Ash can't use its host. */
@@ -66,12 +68,13 @@ function projectAt(location: string, env: NodeJS.ProcessEnv): ProjectSpec | unde
   for (const [forge, base] of [
     ["github", "https://github.com"],
     ["gitlab", gitlabOf(env)],
+    ["bitbucket", BITBUCKET_URL],
   ] as const) {
     if (!url.startsWith(`${base}/`)) continue;
     // The address may go on to a branch and folder: https://github.com/a/b/tree/main/web/
     const path = url
       .slice(base.length + 1)
-      .replace(/\/(-\/)?(tree|blob)\/.*$/, "")
+      .replace(forge === "bitbucket" ? /\/src\/.*$/ : /\/(-\/)?(tree|blob)\/.*$/, "")
       .replace(/\/+$/, "")
       .replace(/\.git$/, "");
     try {
@@ -132,7 +135,7 @@ function readComponent(d: Entity, env: NodeJS.ProcessEnv): SuiteRepo {
   if (!found) {
     throw new CatalogError(
       at
-        ? `${name} is at ${at}, which isn't a GitHub or GitLab address Ash can use`
+        ? `${name} is at ${at}, which isn't a GitHub, GitLab or Bitbucket address Ash can use`
         : `${name} doesn't say where its code is: add the annotation ${SOURCE}, such as url:https://github.com/owner/${name}/`,
     );
   }

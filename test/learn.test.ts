@@ -312,6 +312,18 @@ describe("learning from a finished pull request", () => {
     expect(record.outcome).toBe("rules-proposed");
   });
 
+  it("learns from commits whose branch is already deleted", async () => {
+    const head = await write("list.txt", "one page\n");
+    await git("push", "--quiet", "origin", "ash/5-list-items");
+    await run(exec, "git", ["-C", origin, "branch", "-D", "ash/5-list-items"]);
+    await run(exec, "git", ["-C", origin, "config", "uploadpack.allowAnySHA1InWant", "true"]);
+    // A plain path copies every object, and a code host only sends what is asked for.
+    origin = `file://${origin}`;
+    pull = { ...pull, head: { ...pull.head, sha: head } };
+    const record = await learn(`grep -q '^+one page' /ash/in/pushed.md && ${PAGE}`);
+    expect(record.outcome).toBe("rules-proposed");
+  });
+
   it("starts no agent when nobody said or pushed anything", async () => {
     expect((await learn(PAGE)).outcome).toBe("nothing-learnt");
     expect(agentRuns).toBe(0);

@@ -42,6 +42,11 @@ export function missingSecrets(
   }
   if (project?.forge === "gitlab")
     need("GITLAB_TOKEN", "create an access token with the api scope, in GitLab's settings");
+  if (project?.forge === "bitbucket")
+    need(
+      "BITBUCKET_TOKEN",
+      "create an API token with scopes for Bitbucket, at id.atlassian.com/manage-profile/security/api-tokens: read and write for repositories and pull requests",
+    );
   if (project?.tickets?.kind === "linear")
     need("LINEAR_API_KEY", "create a personal API key, in Linear's settings");
   if (project?.tickets?.kind === "jira") {

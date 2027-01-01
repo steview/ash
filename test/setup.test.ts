@@ -383,6 +383,8 @@ describe("the wizard's parts", () => {
     expect(name("ssh://git@gitlab.com/a/b/c.git")).toBe("gitlab:a/b/c");
     expect(name("git@git.example.com:a/b.git", "https://git.example.com")).toBe("gitlab:a/b");
     expect(name("git@git.example.com:a/b.git")).toBeUndefined();
+    expect(name("git@bitbucket.org:acme/shop.git")).toBe("bitbucket:acme/shop");
+    expect(name("git@ssh.bitbucket.org:acme/shop.git")).toBe("bitbucket:acme/shop");
     expect(name("/srv/repos/shop.git")).toBeUndefined();
   });
 
@@ -417,6 +419,12 @@ describe("the wizard's parts", () => {
       tickets: { kind: "jira", key: "X" },
     };
     expect(names("", jira, { ANTHROPIC_API_KEY: "k", JIRA_EMAIL: "a@b.c" })).toEqual([
+      "JIRA_URL",
+      "JIRA_API_TOKEN",
+    ]);
+    const bitbucket: ProjectSpec = { ...jira, forge: "bitbucket" };
+    expect(names("", bitbucket, { ANTHROPIC_API_KEY: "k", JIRA_EMAIL: "a@b.c" })).toEqual([
+      "BITBUCKET_TOKEN",
       "JIRA_URL",
       "JIRA_API_TOKEN",
     ]);

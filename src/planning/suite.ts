@@ -43,7 +43,7 @@ export interface SuiteOptions {
   from: readonly string[];
   /** Repositories there are already. */
   repos: readonly string[];
-  /** Where new repositories go, such as `acme` or `gitlab:acme/shop`. */
+  /** Where new repositories go, such as `acme`, `gitlab:acme/shop` or `bitbucket:acme`. */
   owner?: string | undefined;
   /** Where tickets go for repositories that don't say yet, when that isn't with their code. */
   tickets?: TicketsIn;
@@ -150,15 +150,17 @@ const keyOf = (text: string): string => {
 
 /** Where new repositories go: `acme`, or `gitlab:acme/shop`. */
 export function parseOwner(text: string): { forge: ProjectSpec["forge"]; owner: string } {
-  const m = /^(?:(github|gitlab):)?([\w.-]+(?:\/[\w.-]+)*)$/.exec(text.trim());
-  const forge = m?.[1] === "gitlab" ? "gitlab" : "github";
-  if (!m?.[2] || (forge === "github" && m[2].includes("/")))
-    throw new Error(`expected an account such as acme, or gitlab:group, got "${text}"`);
+  const m = /^(?:(github|gitlab|bitbucket):)?([\w.-]+(?:\/[\w.-]+)*)$/.exec(text.trim());
+  const forge = (m?.[1] ?? "github") as ProjectSpec["forge"];
+  if (!m?.[2] || (forge !== "gitlab" && m[2].includes("/")))
+    throw new Error(
+      `expected an account such as acme, gitlab:group or bitbucket:workspace, got "${text}"`,
+    );
   return { forge, owner: m[2] };
 }
 
 const ownerOf = (p: ProjectSpec): string =>
-  `${p.forge === "gitlab" ? "gitlab:" : ""}${p.path.slice(0, p.path.lastIndexOf("/"))}`;
+  `${p.forge === "github" ? "" : `${p.forge}:`}${p.path.slice(0, p.path.lastIndexOf("/"))}`;
 
 /** Describes the repositories for the agent, or says there are none. */
 export function describeRepos(found: readonly Found[]): string {
@@ -384,7 +386,7 @@ async function complete(
     if (owners.length === 1) home = owners[0];
     else if (from.ask) {
       home = await from.ask.text("Which account or organisation will new repositories be in?", {
-        placeholder: "such as acme, or gitlab:acme/shop",
+        placeholder: "such as acme, gitlab:acme/shop or bitbucket:acme",
         validate: (v) => {
           try {
             parseOwner(v);

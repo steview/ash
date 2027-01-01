@@ -121,7 +121,13 @@ export function projectFromRemote(url: string, gitlabUrl?: string): ProjectSpec 
   path = path.replace(/^\/+|\/+$/g, "").replace(/\.git$/, "");
   const own = gitlabUrl && URL.canParse(gitlabUrl) ? new URL(gitlabUrl).hostname : undefined;
   const forge =
-    host === "github.com" ? "github" : host === "gitlab.com" || host === own ? "gitlab" : undefined;
+    host === "github.com"
+      ? "github"
+      : host === "gitlab.com" || host === own
+        ? "gitlab"
+        : host === "bitbucket.org" || host === "ssh.bitbucket.org"
+          ? "bitbucket"
+          : undefined;
   if (!forge) return undefined;
   try {
     return parseProject(`${forge}:${path}`);
@@ -305,21 +311,21 @@ export async function planSetup(
   let project = flags.repo ? parseProject(flags.repo) : facts.project;
   if (ask && !flags.repo) {
     const name = await text("Which project is this? Leave it empty if it isn't on a host yet", {
-      placeholder: "owner/name, or gitlab:group/name",
+      placeholder: "owner/name, gitlab:group/name or bitbucket:workspace/name",
       ...(project ? { initial: projectName(project) } : {}),
       validate: (v) => (v ? problemWith(() => parseProject(v)) : undefined),
     });
     project = name ? parseProject(name) : undefined;
     if (project && !project.tickets) {
-      const own = project.forge === "github" ? "GitHub" : "GitLab";
+      const own = { github: "GitHub", gitlab: "GitLab", bitbucket: undefined }[project.forge];
       const where = await ask.select(
         "Where do its tickets live?",
         [
-          { value: "own", label: `${own} issues` },
+          ...(own ? [{ value: "own", label: `${own} issues` }] : []),
           { value: "linear", label: "Linear" },
           { value: "jira", label: "Jira" },
         ],
-        "own",
+        own ? "own" : "jira",
       );
       if (where !== "own") {
         const code = projectName(project);
