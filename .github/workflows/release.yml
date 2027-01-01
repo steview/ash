@@ -1,7 +1,8 @@
 name: release
 
-# Push a tag such as v0.1.0 whose version matches package.json to publish
-# @steview/ash to npm and ghcr.io/steview/ash to GitHub's registry.
+# Push a tag such as v0.1.0 whose version matches package.json to stage
+# @steview/ash on npm. An owner approves it there with two-factor sign-in, and
+# then ghcr.io/steview/ash goes to GitHub's registry.
 on:
   push:
     tags: ["v*"]
@@ -28,15 +29,36 @@ jobs:
         run: test "v$(node -p 'require("./package.json").version')" = "$GITHUB_REF_NAME"
       - run: pnpm check
       - run: pnpm build
-      # Trusted publishing needs npm 11.5.1 or later.
+      # Staged publishing needs npm 11.15.0 or later.
       - run: npm install --global npm@11
-      - run: npm publish --access public
+      - run: npm stage publish --access public
+      - name: Say what to do next
+        run: |
+          {
+            echo "### @steview/ash ${GITHUB_REF_NAME#v} is waiting for approval"
+            echo "An owner approves it on npmjs.com, under Staged Packages, or with \`npm stage approve <stage-id>\`."
+            echo "The container image is built once npm serves the version."
+          } >> "$GITHUB_STEP_SUMMARY"
 
   image:
     needs: npm
     runs-on: ubuntu-latest
+    # GitHub stops a job after six hours, so the wait below ends before that.
+    timeout-minutes: 350
     steps:
       - uses: actions/checkout@v4
+      - name: Wait for an owner to approve the version on npm
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          # Once a minute for five hours.
+          for attempt in $(seq 1 300); do
+            if [ "$(npm view "@steview/ash@${version}" version 2>/dev/null)" = "$version" ]; then
+              exit 0
+            fi
+            sleep 60
+          done
+          echo "::error::npm doesn't serve @steview/ash ${version} yet. Approve it there, then re-run this job."
+          exit 1
       - uses: docker/login-action@v3
         with:
           registry: ghcr.io
@@ -46,11 +68,6 @@ jobs:
         run: |
           version="${GITHUB_REF_NAME#v}"
           image="ghcr.io/${GITHUB_REPOSITORY_OWNER}/ash"
-          # npm can take several minutes to serve a new version.
-          for attempt in $(seq 1 20); do
-            npm view "@steview/ash@${version}" version && break
-            sleep 30
-          done
           docker build --file Containerfile --build-arg "ASH_VERSION=${version}" \
             --tag "${image}:${version}" --tag "${image}:latest" .
           docker push "${image}:${version}"
