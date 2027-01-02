@@ -210,6 +210,7 @@ describe("prompt and pull request text", () => {
       pr: "https://x/pull/1",
       conflict_note: "",
       answers_note: "",
+      ci_note: "",
       epic_note: "",
       rules_note: "",
       rules_section: "",

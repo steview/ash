@@ -16,6 +16,7 @@ export const WAKING_EVENTS: ReadonlySet<string> = new Set([
   "pull_request_review",
   "pull_request_review_comment",
   "sub_issues",
+  "check_suite",
 ]);
 
 /** Checks GitHub's `X-Hub-Signature-256` header against the shared secret. */
@@ -54,7 +55,8 @@ export class DeliveryFilter {
     if (this.seen.length > this.remember) this.seen.shift();
     if (!WAKING_EVENTS.has(d.event)) return "ignored";
     if (!d.repo || !this.repos.has(d.repo.toLowerCase())) return "other-repo";
-    if (this.self && d.sender === this.self) return "own";
+    // CI that finished on Ash's own push names Ash as its sender, but is news.
+    if (this.self && d.sender === this.self && d.event !== "check_suite") return "own";
     return "wake";
   }
 }

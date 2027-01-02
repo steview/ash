@@ -1,10 +1,18 @@
 import { GitHubHost } from "../src/github/host.js";
 import { describe, expect, it } from "vitest";
-import { Daemon, parseTicketKey, ticketKey, type Attempt } from "../src/daemon/daemon.js";
+import {
+  Daemon,
+  parseTicketKey,
+  ticketKey,
+  type Attempt,
+  type DaemonOptions,
+} from "../src/daemon/daemon.js";
 import { renderLedger } from "../src/daemon/ledger.js";
 import { Store } from "../src/daemon/store.js";
 import type { GitHub } from "../src/github/client.js";
 import type { AgentUsage } from "../src/agents/usage.js";
+import type { CiJob } from "../src/hosts/ci.js";
+import type { RunSummary } from "../src/notify/notify.js";
 import type { RunRecord } from "../src/run/run.js";
 import { HostError } from "../src/util/retry.js";
 import { KeyedMutex } from "../src/util/mutex.js";
@@ -171,6 +179,7 @@ class FakeGitHub {
           number: 100 + n,
           title: `Pull for ${b}`,
           html_url: `https://x/pull/${b}`,
+          base: { ref: "main", sha: "" },
           head: { ref: b, sha: "x" },
         };
       }) as T[];
@@ -250,7 +259,7 @@ class FakeGitHub {
 
 const repo = { owner: "o", name: "r" };
 
-function setup(maxRuns = 1, watchWaiting = false) {
+function setup(maxRuns = 1, watchWaiting = false, more: Partial<DaemonOptions> = {}) {
   const gh = new FakeGitHub();
   const host = new GitHubHost(gh as unknown as GitHub, repo);
   const hosts = { tracker: host, forge: host };
@@ -269,6 +278,7 @@ function setup(maxRuns = 1, watchWaiting = false) {
     treeEvery: 1000,
     watchWaiting,
     pauseAt: 0.9,
+    ...more,
     now: () => clock.now,
     log: (l) => lines.push(l),
     runTicket: (t, _hosts, onUsage, attempt) => {
@@ -396,6 +406,209 @@ describe("control plane", () => {
     (daemon as unknown as { finishedAt: Map<string, number> }).finishedAt.clear();
     await daemon.poll();
     expect(started).toEqual([6, 6]);
+  });
+
+  describe("when the project's own CI fails on a pull request", () => {
+    const minute = 60_000;
+    /** Ticket 6 has an open pull request, whose jobs and base's jobs the test decides. */
+    const failing = (maxAttempts: number | undefined = 3) => {
+      const told: RunSummary[] = [];
+      const t = setup(2, true, {
+        ci: () => Promise.resolve(maxAttempts ? { maxAttempts } : undefined),
+        notify: (_p, what) => Promise.resolve(void told.push(what)),
+      });
+      const state = {
+        own: [job("test", "failed")],
+        base: [] as CiJob[],
+        sha: "head1",
+        reads: 0,
+        error: undefined as Error | undefined,
+      };
+      const posted: string[] = [];
+      Object.assign(t.hosts.forge, {
+        pullCi: () => {
+          state.reads += 1;
+          return state.error ? Promise.reject(state.error) : Promise.resolve(state.own);
+        },
+        branchCi: () => Promise.resolve(state.base),
+        getPull: (number: number) =>
+          Promise.resolve({
+            number,
+            html_url: "https://x/pull/106",
+            base: { ref: "main", sha: "" },
+            head: { ref: "ash/6-ticket-6", sha: state.sha },
+            mergeable: true,
+          }),
+        addComment: (_n: number, body: string) => {
+          posted.push(body);
+          return Promise.resolve({ html_url: "https://x/comment" });
+        },
+      });
+      t.gh.add(6, ["ash:pr-open"]);
+      t.gh.openPrBranches.add("ash/6-ticket-6");
+      const pass = async (ms: number): Promise<void> => {
+        t.clock.now = new Date(t.clock.now.getTime() + ms);
+        await t.daemon.poll();
+      };
+      const finish = async (sha: string): Promise<void> => {
+        t.finishers.get(6)?.({ outcome: "pr-updated" });
+        await t.settle();
+        state.sha = sha;
+      };
+      return { ...t, state, told, posted, pass, finish };
+    };
+    const job = (name: string, state: CiJob["state"]): CiJob => ({
+      name,
+      state,
+      url: `https://ci/${name}`,
+    });
+
+    it("has it fixed once for each commit, then asks a person after enough tries", async () => {
+      const t = failing(2);
+      await t.pass(0);
+      expect(t.started).toEqual([6]);
+      expect(t.lines).toContain("o/r#6: queued: CI failed on its pull request (try 1 of 2)");
+      // That run changed nothing: the same commit isn't tried again.
+      await t.finish("head1");
+      await t.pass(10 * minute);
+      await t.pass(10 * minute);
+      expect(t.started).toEqual([6]);
+      expect(t.posted).toEqual([]);
+      t.state.sha = "head2";
+      await t.pass(2 * minute);
+      expect(t.started).toEqual([6, 6]);
+      await t.finish("head3");
+      await t.pass(2 * minute);
+      await t.pass(2 * minute);
+      expect(t.started).toEqual([6, 6]);
+      expect(t.gh.labels(6)).toEqual(["ash:pr-open", "ash:needs-human"]);
+      expect(t.posted).toHaveLength(1);
+      expect(t.posted[0]).toContain("tried 2 times");
+      expect(t.posted[0]).toContain("[`test`](https://ci/test)");
+      expect(t.told).toMatchObject([{ ticket: "o/r#6", outcome: "stopped", stop: { kind: "CI" } }]);
+
+      // Someone had their say, so Ash may try again.
+      t.gh.setLabels(6, ["ash:pr-open", "ash:go"]);
+      await t.pass(2 * minute);
+      expect(t.started).toEqual([6, 6, 6]);
+      t.gh.setLabels(6, ["ash:pr-open", "ash:working"]);
+      await t.finish("head4");
+      t.gh.setLabels(6, ["ash:pr-open"]);
+      await t.pass(2 * minute);
+      expect(t.started).toEqual([6, 6, 6, 6]);
+    });
+
+    it("doesn't repeat what a run that a person asked for tried at the same commit", async () => {
+      const t = failing();
+      t.gh.setLabels(6, ["ash:pr-open", "ash:go"]);
+      await t.pass(0);
+      t.finishers.get(6)?.({ outcome: "no-changes", ci: { pull: 106, sha: "head1" } });
+      await t.settle();
+      await t.pass(5 * minute);
+      expect(t.started).toEqual([6]);
+    });
+
+    it("leaves alone what the base branch fails too, and says so on the status page", async () => {
+      const t = failing();
+      t.state.base = [job("test", "failed")];
+      await t.pass(0);
+      await t.pass(40 * minute);
+      expect(t.started).toEqual([]);
+      expect(t.daemon.status().ci).toMatchObject([
+        { key: "o/r#6", why: expect.stringContaining("main fails the same: test") as string },
+      ]);
+    });
+
+    it("waits for jobs that still run, and for the base's own CI, but not for ever", async () => {
+      const t = failing();
+      t.state.own = [job("test", "failed"), job("slow", "running")];
+      await t.pass(0);
+      expect(t.started).toEqual([]);
+      expect(t.daemon.status().ci[0]?.why).toBe("CI is still running, and has failed so far: test");
+      t.state.own = [job("test", "failed")];
+      t.state.base = [job("test", "running")];
+      await t.pass(minute);
+      expect(t.started).toEqual([]);
+      expect(t.daemon.status().ci[0]?.why).toContain("waiting to see whether main fails it too");
+      await t.pass(30 * minute);
+      expect(t.started).toEqual([6]);
+    });
+
+    it("asks the code host less often once CI has finished, until there is news", async () => {
+      const t = failing();
+      t.state.own = [job("test", "passed")];
+      await t.pass(0);
+      expect(t.daemon.status().ci).toEqual([]);
+      await t.pass(11 * minute);
+      const { reads } = t.state;
+      await t.pass(minute);
+      await t.pass(minute);
+      expect(t.state.reads).toBe(reads);
+      t.daemon.ciChanged();
+      await t.pass(1000);
+      expect(t.state.reads).toBe(reads + 1);
+    });
+
+    it("never reads CI when the project turned it off", async () => {
+      const t = failing(0);
+      await t.pass(0);
+      expect(t.state.reads).toBe(0);
+      expect(t.started).toEqual([]);
+      expect(t.daemon.status().ci).toEqual([]);
+    });
+
+    it("carries on with everything else when CI can't be read, and says so once", async () => {
+      const t = failing();
+      t.state.error = new Error("no access to CI");
+      t.gh.add(7, ["ash:go"]);
+      await t.pass(0);
+      await t.pass(10 * minute);
+      expect(t.started).toEqual([7]);
+      expect(t.daemon.status().problems).toEqual([
+        "o/r: could not read the project's CI: no access to CI",
+      ]);
+      expect(t.lines.filter((l) => l.includes("no access to CI"))).toHaveLength(1);
+      t.state.error = undefined;
+      await t.pass(10 * minute);
+      expect(t.daemon.status().problems).toEqual([]);
+      expect(t.started).toEqual([7, 6]);
+    });
+
+    it("shows the CI of a ticket that waits for a person, but leaves it alone", async () => {
+      const t = failing();
+      t.gh.setLabels(6, ["ash:pr-open", "ash:needs-human"]);
+      await t.pass(0);
+      expect(t.started).toEqual([]);
+      expect(t.daemon.status().ci[0]?.why).toBe("CI failed: test");
+    });
+
+    it("leaves it alone when someone who can't write changed the ticket", async () => {
+      const t = failing();
+      t.gh.editedBy.set(6, "visitor");
+      await t.pass(0);
+      expect(t.started).toEqual([]);
+      expect(t.posted).toEqual([]);
+    });
+
+    it("drops a queued fix when CI passes after all", async () => {
+      const t = failing();
+      t.gh.add(1, ["ash:go"]);
+      t.gh.add(2, ["ash:go"]);
+      t.state.own = [job("test", "running")];
+      await t.pass(0);
+      expect(t.started).toEqual([1, 2]);
+      t.state.own = [job("test", "failed")];
+      await t.pass(minute);
+      expect(t.store.active().map((r) => r.ticket)).toContain("o/r#6");
+      t.state.own = [job("test", "passed")];
+      await t.pass(minute);
+      expect(t.lines).toContain(
+        "o/r#6: dropped from the queue: its pull request no longer needs it",
+      );
+      t.state.own = [job("test", "failed")];
+      await t.pass(5 * minute);
+      expect(t.store.active().map((r) => r.ticket)).toContain("o/r#6");
+    });
   });
 
   it("starts only tickets released by someone who can write, and says why once", async () => {

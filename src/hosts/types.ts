@@ -9,6 +9,7 @@
  * GitHub's, so the workflow reads one shape whatever the host.
  */
 
+import type { CiJob } from "./ci.js";
 import type { Elsewhere, TicketId } from "./links.js";
 import type { TicketStatus } from "./status.js";
 import type { TicketHistory } from "./trust.js";
@@ -222,6 +223,12 @@ export interface Forge {
   commentOnPull(n: number, body: string): Promise<Comment>;
   /** Does nothing where pull requests have no labels. */
   labelPull(n: number, labels: readonly string[]): Promise<void>;
+  /** What the project's own CI says about a pull request's latest commit. Empty if it has none. */
+  pullCi(pull: PullRequest): Promise<CiJob[]>;
+  /** The same for the latest commit of a branch. */
+  branchCi(branch: string): Promise<CiJob[]>;
+  /** For `ash doctor`: throws a reason if Ash's sign-in can't read CI results and logs. */
+  checkCi(branch: string): Promise<void>;
   /** A file on the default branch, or undefined if it isn't there. */
   readFile(path: string): Promise<string | undefined>;
   /** The address of a file at a commit, which shows an image in a comment to anyone who can see the project. */

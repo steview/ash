@@ -1,3 +1,4 @@
+import type { CiJob } from "../hosts/ci.js";
 import { LABEL_DEFINITIONS, LABELS } from "../hosts/labels.js";
 import type { TicketId } from "../hosts/links.js";
 import type { Status, TicketStatus } from "../hosts/status.js";
@@ -15,6 +16,7 @@ import type {
   Tracker,
 } from "../hosts/types.js";
 import { createOnce, HostError, sameComment } from "../util/retry.js";
+import { branchJobs, pullJobs } from "./ci.js";
 
 export class GitLabError extends HostError {
   override name = "GitLabError";
@@ -53,7 +55,17 @@ export class GitLab {
     return this.send(method, `${this.apiUrl}${path}`, path, body);
   }
 
+  /** Reads something that isn't JSON, such as a job's log. */
+  text(path: string): Promise<string> {
+    return this.read("GET", `${this.apiUrl}${path}`, path);
+  }
+
   private async send<T>(method: string, url: string, path: string, body?: unknown): Promise<T> {
+    const text = await this.read(method, url, path, body);
+    return (text ? JSON.parse(text) : undefined) as T;
+  }
+
+  private async read(method: string, url: string, path: string, body?: unknown): Promise<string> {
     const res = await this.fetchFn(url, {
       method,
       headers: {
@@ -65,7 +77,7 @@ export class GitLab {
     });
     const text = await res.text();
     if (!res.ok) throw new GitLabError(res.status, method, path, text.slice(0, 500));
-    return (text ? JSON.parse(text) : undefined) as T;
+    return text;
   }
 
   /** For what GitLab's REST API leaves out. */
@@ -630,6 +642,18 @@ export class GitLabHost implements Tracker, Forge {
 
   async labelPull(n: number, labels: readonly string[]): Promise<void> {
     await this.gl.request("PUT", this.mrPath(n), labelEdit({ add: labels }));
+  }
+
+  pullCi(pull: PullRequest): Promise<CiJob[]> {
+    return pullJobs(this.gl, this.project, pull);
+  }
+
+  branchCi(branch: string): Promise<CiJob[]> {
+    return branchJobs(this.gl, this.project, branch);
+  }
+
+  async checkCi(branch: string): Promise<void> {
+    await this.branchCi(branch);
   }
 
   async readFile(path: string): Promise<string | undefined> {

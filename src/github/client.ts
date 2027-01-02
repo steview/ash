@@ -23,6 +23,11 @@ export class GitHub {
     private readonly fetchFn: typeof fetch = (...args) => fetch(...args),
   ) {}
 
+  /** Reads something that isn't JSON, such as a log. */
+  async text(path: string): Promise<string> {
+    return (await this.send("GET", path)).text();
+  }
+
   async request<T>(method: string, path: string, body?: unknown): Promise<T> {
     const text = await (await this.send(method, path, body)).text();
     return (text ? JSON.parse(text) : undefined) as T;

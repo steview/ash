@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { GitHubError } from "../src/github/client.js";
+import type { CiJob } from "../src/hosts/ci.js";
 import type { Comment, Hosts, LabelChange, NewPull, PullRequest } from "../src/hosts/types.js";
 import { runTicket, type RunOptions, type RunRecord } from "../src/run/run.js";
 import { exec, run, type Exec } from "../src/util/exec.js";
@@ -29,6 +30,8 @@ describe("carrying on after the code host stopped a run", { timeout: 30_000 }, (
   let fails: Record<string, number>;
   let failure: () => Error;
   let config: string;
+  /** What the project's own CI says of the pull request, and of its base. */
+  let ci: { own: CiJob[]; base: CiJob[] };
 
   const git = (...args: string[]) =>
     run(exec, "git", ["-C", work, "-c", "user.name=Ada", "-c", "user.email=a@x", ...args]);
@@ -66,6 +69,7 @@ describe("carrying on after the code host stopped a run", { timeout: 30_000 }, (
     lines = [];
     fails = {};
     failure = down;
+    ci = { own: [], base: [] };
   });
   afterEach(() => rm(dir, { recursive: true, force: true }));
 
@@ -128,6 +132,8 @@ describe("carrying on after the code host stopped a run", { timeout: 30_000 }, (
         path: "o/r",
         cloneUrl: origin,
         fileUrl: () => "",
+        pullCi: () => Promise.resolve(ci.own),
+        branchCi: () => Promise.resolve(ci.base),
         openPulls: call("openPulls", () => (pull ? [pull] : [])),
         getPull: call("getPull", () => pull),
         conversation: call("conversation", () => ({
@@ -300,32 +306,38 @@ describe("carrying on after the code host stopped a run", { timeout: 30_000 }, (
     expect((await go({ ...again, skipPlan: false })).outcome).toBe("waiting");
   });
 
+  /** Ash's own open pull request, from a run before this one. */
+  const openPull = async (): Promise<{ sha: string; now: () => Promise<void> }> => {
+    await git("checkout", "--quiet", "-B", "ash/5-add-a", "main");
+    await writeFile(join(work, "a.txt"), "first\n");
+    await git("add", "--all");
+    await git("commit", "--quiet", "--message", "First");
+    await git("push", "--quiet", "--force", "origin", "ash/5-add-a");
+    const sha = await git("rev-parse", "HEAD");
+    await git("checkout", "--quiet", "main");
+    const now = async (): Promise<void> => {
+      pull = {
+        number: 8,
+        html_url: "https://x/pull/8",
+        title: "Add a",
+        body: pull?.body ?? "",
+        draft: false,
+        created_at: "2026-12-28T09:00:00Z",
+        base: { ref: "main", sha: "" },
+        head: { ref: "ash/5-add-a", sha: await inOrigin("rev-parse", "ash/5-add-a") },
+      };
+    };
+    pull = undefined;
+    onPull = [];
+    bodies = [];
+    return { sha, now };
+  };
+
   it.each(["git push", "setPullBody", "commentOnPull"])(
     "finishes its answer on a pull request after %s failed",
     async (what) => {
       await start();
-      await git("checkout", "--quiet", "-B", "ash/5-add-a", "main");
-      await writeFile(join(work, "a.txt"), "first\n");
-      await git("add", "--all");
-      await git("commit", "--quiet", "--message", "First");
-      await git("push", "--quiet", "--force", "origin", "ash/5-add-a");
-      const sha = await git("rev-parse", "HEAD");
-      await git("checkout", "--quiet", "main");
-      const now = async (): Promise<void> => {
-        pull = {
-          number: 8,
-          html_url: "https://x/pull/8",
-          title: "Add a",
-          body: pull?.body ?? "",
-          draft: false,
-          created_at: "2026-12-28T09:00:00Z",
-          base: { ref: "main", sha: "" },
-          head: { ref: "ash/5-add-a", sha: await inOrigin("rev-parse", "ash/5-add-a") },
-        };
-      };
-      pull = undefined;
-      onPull = [];
-      bodies = [];
+      const { sha, now } = await openPull();
       await now();
       comment(onPull, "Bigger", "ada");
       labels = ["ash:pr-open", "ash:go"];
@@ -344,6 +356,78 @@ describe("carrying on after the code host stopped a run", { timeout: 30_000 }, (
       expect(bodies[0]).toContain(`${sha}..${await inOrigin("rev-parse", "ash/5-add-a")}`);
     },
   );
+
+  describe("when the project's own CI failed on the pull request", () => {
+    const failed = (name: string, log: string): CiJob => ({
+      name,
+      state: "failed",
+      url: `https://ci/${name}`,
+      log: () => Promise.resolve(log),
+    });
+    /** Notes which roles can see CI's log, and builds only if it is told to. */
+    const seeing = (builds: boolean): string =>
+      `[ -f /ash/in/ci.md ] && echo "$ASH_ROLE" >> /ash/out/saw-ci
+      cp /ash/in/ci.md /ash/out/ci-copy 2>/dev/null
+      ${builds ? "" : "[ $ASH_ROLE = build ] && { echo It was down > /ash/out/reply.md; exit 0; }"}
+      ${script}`;
+    const serveWith = (builds: boolean) =>
+      go({ ...serve, agentOverride: { provider: "script", script: seeing(builds) } });
+
+    beforeEach(async () => {
+      await start();
+      const { now } = await openPull();
+      await now();
+      labels = ["ash:pr-open"];
+      did = [];
+      ci.own = [failed("test", "expected 1, got 2"), failed("old", "always")];
+      ci.base = [failed("old", "always")];
+    });
+
+    it("has the builder fix it, through the usual gate and reviews", async () => {
+      const record = await serveWith(true);
+      expect(record.outcome).toBe("pr-updated");
+      expect(did).toEqual(all);
+      expect(record.ci).toEqual({ pull: 8, sha: pull?.head.sha });
+      expect(await inOrigin("show", "ash/5-add-a:a.txt")).toBe("first\na");
+      expect(onPull[0]?.body).toContain("Done");
+      // Only the builder reads what CI printed.
+      expect(await readFile(join(record.folder, "out", "saw-ci"), "utf8")).toBe("build\n");
+      const told = await readFile(join(record.folder, "out", "ci-copy"), "utf8");
+      expect(told).toContain("expected 1, got 2");
+      expect(told).not.toContain("always");
+      expect(told).toMatch(/fail on `main` too.*`old`/);
+    });
+
+    it("asks a person when the builder finds nothing to change", async () => {
+      const record = await serveWith(false);
+      expect(onPull[0]?.body).toContain("It was down");
+      expect(labels).toContain("ash:needs-human");
+      expect(labels).toContain("ash:pr-open");
+      expect(comments.at(-1)?.body).toContain("The project's CI still fails");
+      expect(comments.at(-1)?.body).toContain("[`test`](https://ci/test)");
+      expect(record.stop?.kind).toBe("CI");
+      expect(did).toEqual(["baseline", "build"]);
+    });
+
+    it("has nothing to do when only the base's failures are left", async () => {
+      ci.own = [failed("old", "always")];
+      expect((await serveWith(true)).outcome).toBe("waiting");
+      expect(did).toEqual([]);
+    });
+
+    it("still acts on comments when CI can't be read", async () => {
+      ci = {
+        get own(): CiJob[] {
+          throw new Error("not allowed");
+        },
+        base: [],
+      };
+      comment(onPull, "Bigger", "ada");
+      labels.push("ash:go");
+      expect((await serveWith(true)).outcome).toBe("pr-updated");
+      expect(lines).toContain("Could not read the project's CI: not allowed");
+    });
+  });
 });
 
 describe("carrying on with a cloud session", () => {

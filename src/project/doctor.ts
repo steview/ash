@@ -2,7 +2,7 @@ import { access, constants, stat } from "node:fs/promises";
 import { join } from "node:path";
 import { stringify } from "yaml";
 import { repoPath, type GitHub, type RepoRef } from "../github/client.js";
-import { LINKS_NOTE } from "../github/host.js";
+import { GitHubHost, LINKS_NOTE } from "../github/host.js";
 import { LABEL_DEFINITIONS, LABELS } from "../hosts/labels.js";
 import type { Hosts } from "../hosts/types.js";
 import { runtimeFor } from "../docker/docker.js";
@@ -112,6 +112,8 @@ export async function doctor(input: DoctorInput): Promise<DoctorReport> {
     );
   }
 
+  if (config?.ci) await checkCi(config.base, input, add);
+
   const cloud = config?.sandbox === "claude-cloud";
   if (git.code === 0) await checkIdentity(config, input, add);
   if (config && cloud) checkCloud(config, input.env, add);
@@ -154,6 +156,30 @@ export async function doctor(input: DoctorInput): Promise<DoctorReport> {
   }
   if (config && !cloud) await checkOpenCode(config, input.env, add);
   return config ? { findings, config } : { findings };
+}
+
+/** Whether Ash can follow the project's own CI. Without that it still works, so this only warns. */
+async function checkCi(base: string, input: DoctorInput, add: (f: Finding) => void): Promise<void> {
+  const { gh, repo, hosts } = input;
+  const forge =
+    hosts && !(hosts instanceof Error)
+      ? hosts.forge
+      : gh && repo && !(gh instanceof Error)
+        ? new GitHubHost(gh, repo)
+        : undefined;
+  if (!forge) return;
+  await forge.checkCi(base).then(
+    () => {
+      add({ status: "ok", what: `${forge.path}: the project's CI results can be read` });
+    },
+    (err: unknown) => {
+      add({
+        status: "warn",
+        what: `${forge.path}: ${err instanceof Error ? err.message.replace(/\s+/g, " ") : String(err)}`,
+        fix: "see https://github.com/steview/ash/blob/main/docs/pull-requests.md#when-the-projects-ci-fails, or set ci: false in .ash/config.yml",
+      });
+    },
+  );
 }
 
 /** Whether Ash can run sandboxes in Daytona, and whether an earlier run left any. */
