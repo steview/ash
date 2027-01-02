@@ -21,6 +21,17 @@ A ticket adds its number: `owner/name#12`, `gitlab:group/name#12`. A ticket in L
 - **Linear.** Ash's hidden comment markers show as a small `[ash:plan]` line, because Linear's editor doesn't keep HTML. Blocking comes from Linear's "blocks" relations and epics from sub-issues, both across teams too. Several repositories can share a team under one `ash serve`: label each ticket with its repository, such as `acme/shop-api`, or it doesn't start. The pull request says `Closes ASH-12`, which Linear's GitHub and GitLab integrations use to link it and close the ticket on merge. Without an integration the ticket stays open after the merge, and the control plane takes its "PR open" label off.
 - **Jira and Bitbucket.** See below.
 
+## Ticket statuses
+
+Ash shows where a ticket is with the tracker's [own statuses](configuration.md#ticket-statuses), as well as its labels:
+
+| Tracker | What Ash changes                                               | What it needs                                                                                                                                                      |
+| ------- | -------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| GitHub  | The issue's status, which is in public preview                 | The triage role or above, or a GitHub App that can write issues. Repositories without issue statuses can use a [project board](project-boards.md) instead          |
+| GitLab  | The issue's status                                             | GitLab Premium or Ultimate, 18.2 or later. The free tier has no statuses, so tickets there have only the labels                                                    |
+| Linear  | The issue's status                                             | Nothing more                                                                                                                                                       |
+| Jira    | The issue's status, by the moves the project's workflow allows | The **Transition issues** permission. Ash makes one move at a time, so if your workflow has steps between To Do and work in progress, the ticket stays where it is |
+
 ## Jira
 
 Ash works with Jira Cloud, not Jira Data Center. It needs three settings:
@@ -37,7 +48,7 @@ What to expect:
 - **Labels.** Jira makes them as they are used, so they have no colours or descriptions. Spaces in a label become dashes.
 - **Links.** Blocking comes from Jira's "Blocks" links and epics from its own, both across projects where Jira allows it. Otherwise Ash writes [links in the description](dependency-trees.md#tickets-in-several-repositories).
 - **New tickets.** `ash plan apply` creates epics as the project's Epic type and tickets as Task, or as its first ordinary type if it has no Task. It can't fill in other fields that a project requires.
-- **Closing a ticket.** A ticket is closed when its status is in Jira's "Done" category. Ash doesn't move tickets between statuses, and `Closes ASH-12` in a pull request doesn't either. To have a merge close the ticket, connect Jira to your code host and add an automation rule that moves it to Done when its pull request is merged. Without one, move it by hand, or the tickets it blocks keep waiting.
+- **Closing a ticket.** A ticket is closed when its status is in Jira's "Done" category. Ash [moves tickets](#ticket-statuses) as far as review but never to Done, and `Closes ASH-12` in a pull request doesn't either. To have a merge close the ticket, connect Jira to your code host and add an automation rule that moves it to Done when its pull request is merged. Without one, move it by hand, or the tickets it blocks keep waiting.
 - **The dependency tree** in an epic is text, because Jira doesn't draw Mermaid.
 
 Several repositories can share a project under one `ash serve`: label each ticket with its repository, as with Linear.

@@ -211,10 +211,15 @@ describe("a project's conventions in a run", () => {
     await git("checkout", "--quiet", "-B", "main");
     await write(".ash/Containerfile", "FROM scratch\n");
     [opened, bodies, pulls, labels] = [[], [], [], ["bug"]];
+    status = "Todo";
+    moves.length = 0;
   });
 
   let assignees: { login: string }[] = [];
   const asked: string[] = [];
+  /** The ticket's own status, and every one it is moved to. */
+  let status = "Todo";
+  const moves: string[] = [];
 
   const go = (build: string): Promise<RunRecord> => {
     const runtime: Exec = async (cmd, args, opts) => {
@@ -245,6 +250,22 @@ describe("a project's conventions in a run", () => {
             labels: labels.map((name) => ({ name })),
             assignees,
           }),
+        status: () => {
+          const at = (name: string) => ({
+            id: name,
+            name,
+            stage: name === "Todo" ? ("before" as const) : ("started" as const),
+          });
+          return Promise.resolve({
+            now: at(status),
+            choices: ["Todo", "In progress", "In review", "Coding"].map(at),
+            move: (to: { name: string }) => {
+              if (to.name === "Coding") return Promise.reject(new Error("not allowed"));
+              moves.push((status = to.name));
+              return Promise.resolve();
+            },
+          });
+        },
         assign: (_n: number, who: string) => {
           asked.push(who);
           return who === "nobody"
@@ -338,6 +359,39 @@ describe("a project's conventions in a run", () => {
     await configure("assign: nobody\n");
     expect((await go("echo newest > home")).outcome).toBe("pr-opened");
     expect(asked).toEqual(["nobody"]);
+  });
+
+  it("moves the ticket's own status as the work goes, and back for a second round", async () => {
+    await configure("");
+    const first = await go("echo new > home");
+    expect(moves.splice(0)).toEqual(["In progress", "In review"]);
+
+    labels = ["ash:pr-open", "ash:go"];
+    const pull = {
+      number: 8,
+      html_url: "https://x/pull/8",
+      title: "",
+      body: opened[0]?.body ?? "",
+      created_at: "2026-12-28T09:00:00Z",
+      head: { ref: first.branch, sha: await inOrigin("rev-parse", first.branch) },
+      base: { ref: "main", sha: await inOrigin("rev-parse", "main") },
+    };
+    pulls = [pull];
+    // Even when it has nothing to change, the pull request is still up for review.
+    await go(":");
+    expect(moves.splice(0)).toEqual(["In progress", "In review"]);
+    pulls = [{ ...pull, draft: true }];
+    await go(":");
+    expect(moves).toEqual(["In progress"]);
+  });
+
+  it("leaves the status alone when told to, and never fails over it", async () => {
+    await configure("statuses: false\n");
+    expect((await go("echo new > home")).outcome).toBe("pr-opened");
+    expect(moves).toEqual([]);
+    await configure("statuses: { in_progress: Coding }\n");
+    expect((await go("echo newer > home")).outcome).toBe("pr-opened");
+    expect(moves).toEqual(["In review"]);
   });
 
   it("never overwrites a branch outside its own namespace", async () => {

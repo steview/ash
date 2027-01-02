@@ -1,6 +1,7 @@
 import { LABEL_DEFINITIONS, LABELS } from "../hosts/labels.js";
 import { onlyWriters, type Act, type TicketHistory } from "../hosts/trust.js";
 import { isOurs, whyNotOurs, type Sharing } from "../hosts/sharing.js";
+import type { Status, TicketStatus } from "../hosts/status.js";
 import type { TicketId } from "../hosts/links.js";
 import type { Comment, Issue, LabelChange, NewIssue, Tracker } from "../hosts/types.js";
 import { HostError } from "../util/retry.js";
@@ -95,6 +96,19 @@ const USER_FIELDS = `{ displayName active app }`;
 const COMMENT_FIELDS = `id body createdAt url user ${USER_FIELDS} botActor { name }`;
 export const HISTORY_QUERY = `query($id: String!, $after: String) { issue(id: $id) { createdAt creator ${USER_FIELDS} botActor { name } history(first: 100, after: $after) { nodes { createdAt updatedAt actor ${USER_FIELDS} botActor { name } addedLabels { name } updatedDescription toTitle } pageInfo { hasNextPage endCursor } } } }`;
 const DONE = ["completed", "canceled", "duplicate"];
+
+interface LnState {
+  id: string;
+  name: string;
+  type: string;
+  position: number;
+}
+
+const toStatus = (s: LnState): Status => ({
+  id: s.id,
+  name: s.name,
+  stage: DONE.includes(s.type) ? "closed" : s.type === "started" ? "started" : "before",
+});
 
 /**
  * Ash marks its own comments with a hidden HTML comment, such as
@@ -329,6 +343,22 @@ export class LinearTracker implements Tracker {
     const before = issue.labels.nodes.map((l) => l.id);
     if (labelIds.length === before.length && labelIds.every((id) => before.includes(id))) return;
     await this.update(issue.id, { labelIds });
+  }
+
+  async status(n: number): Promise<TicketStatus> {
+    const name = this.ticketName(n);
+    const { issue } = await this.ln.query<{
+      issue: { id: string; state: LnState; team: { states: { nodes: LnState[] } } } | null;
+    }>(
+      `query($id: String!) { issue(id: $id) { id state { id name type position } team { states(first: 250) { nodes { id name type position } } } } }`,
+      { id: name },
+    );
+    if (!issue) throw new LinearError(404, `${name} was not found in Linear`);
+    return {
+      now: toStatus(issue.state),
+      choices: issue.team.states.nodes.sort((a, b) => a.position - b.position).map(toStatus),
+      move: (to) => this.update(issue.id, { stateId: to.id }),
+    };
   }
 
   private async update(id: string, input: Record<string, unknown>): Promise<void> {

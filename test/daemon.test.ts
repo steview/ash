@@ -92,6 +92,8 @@ class FakeGitHub {
   releasedBy = new Map<number, string>();
   editedBy = new Map<number, string>();
   calls: string[] = [];
+  /** Tickets' own statuses, by name. */
+  statuses = new Map<number, string>();
 
   add(number: number, labels: string[], state: "open" | "closed" = "open"): void {
     this.issues.set(number, { number, title: `Ticket ${String(number)}`, state, labels });
@@ -115,6 +117,7 @@ class FakeGitHub {
       body: this.bodies.get(n) ?? "",
       html_url: `https://x/${String(n)}`,
       labels: i.labels.map((name) => ({ name })),
+      status: { id: 1, name: this.statuses.get(n) ?? "Todo", category: "started" },
     };
   }
 
@@ -122,6 +125,12 @@ class FakeGitHub {
     this.calls.push(`GET ${path}`);
     const login = /\/collaborators\/([^/]+)\/permission$/.exec(path)?.[1];
     if (login) return { permission: login === "o" ? "admin" : "read" } as T;
+    if (path.endsWith("/planning-statuses"))
+      return ["In progress", "In review"].map((name, id) => ({
+        id,
+        name,
+        category: "started",
+      })) as T;
     const pulls = /\/pulls\?state=open&head=([^&]+)/.exec(path);
     if (pulls?.[1]) {
       const branch = decodeURIComponent(pulls[1]).split(":")[1] ?? "";
@@ -227,6 +236,12 @@ class FakeGitHub {
     }
     if (method === "POST" && path.endsWith("/labels")) return undefined as T;
     if (path === "/graphql") return this.history(body) as T;
+    const { status } = (body ?? {}) as { status?: string };
+    if (method === "PATCH" && status) {
+      const n = Number(path.split("/").at(-1));
+      this.statuses.set(n, status);
+      return this.view(n) as T;
+    }
     if (method === "PATCH") return undefined as T;
     if (method === "GET") return this.get<T>(path);
     throw new Error(`unexpected ${method} ${path}`);
@@ -521,6 +536,28 @@ describe("control plane", () => {
     expect(gh.labels(3)).toEqual(["ash:pr-open"]);
     expect(gh.labels(4)).toEqual(["ash:sandbox"]);
     expect(lines.some((l) => l.includes("removed stale ash:working"))).toBe(true);
+  });
+
+  it("takes a ticket out of review when its pull request is closed, but not when it's merged", async () => {
+    const { gh, daemon } = setup(1);
+    const pull = (n: number, at: string, merged_at: string | null) => ({
+      number: n,
+      head: { ref: `ash/${String(n % 100)}-x`, sha: "x" },
+      closed_at: at,
+      merged_at,
+    });
+    gh.closedPulls = [
+      pull(102, "2026-12-19T09:00:00Z", null),
+      pull(103, "2026-12-19T09:00:00Z", null),
+      pull(203, "2026-12-19T10:00:00Z", "2026-12-19T10:00:00Z"),
+    ];
+    for (const n of [2, 3]) {
+      gh.add(n, ["ash:pr-open"]);
+      gh.statuses.set(n, "In review");
+    }
+    await daemon.poll();
+    expect(gh.statuses.get(2)).toBe("In progress");
+    expect(gh.statuses.get(3)).toBe("In review");
   });
 
   it("holds new tickets near the weekly limit, and starts them once it resets", async () => {

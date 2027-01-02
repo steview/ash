@@ -59,6 +59,20 @@ assign: me
 
 Ash then assigns each ticket when it starts work on it, if nobody has it yet. It never replaces someone. `me` is whoever Ash signs in as, so when several people run Ash on a project, each ticket shows whose Ash is on it. To always use one person, give their name in the tracker instead: a GitHub or GitLab username, or a Linear display name or email. With a [GitHub App](control-plane.md#webhooks-and-a-github-app), Ash can't tell who is running it, so give a name. If someone can't be assigned, Ash logs why and carries on with the ticket.
 
+## Ticket statuses
+
+Ash moves each ticket through your tracker's own statuses, with nothing to set up: to **In progress** when it starts planning or building, and to **In review** once its pull request is ready for review. A ticket stays in progress while its pull request is a draft, or while Ash waits for an answer. Where there is no status for review, it stays in progress. If the pull request is closed without being merged, `ash serve` moves the ticket back to In progress.
+
+Ash looks for the usual names, and otherwise takes the first status your tracker counts as started. If that picks the wrong one, name yours in `.ash/config.yml`:
+
+```yaml
+statuses:
+  in_progress: Coding
+  review: Peer review
+```
+
+`statuses: false` leaves statuses alone. Ash never closes or reopens a ticket, and if a status can't be changed, it logs why and carries on. The `ash:` labels stay, because they steer the work. [Each tracker](trackers-and-code-hosts.md#ticket-statuses) has its own conditions.
+
 ## Project board
 
 `board` names a board for `ash serve` to keep up to date: see [Project boards](project-boards.md).

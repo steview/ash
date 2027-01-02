@@ -32,6 +32,7 @@ import {
 import { Docker, runtimeFor, type ContainerSpec, type Mount } from "../docker/docker.js";
 import { epicText } from "../hosts/epic.js";
 import { LABELS } from "../hosts/labels.js";
+import { showStep, type Showing } from "../hosts/status.js";
 import {
   isTicketBranch,
   openPullFor,
@@ -325,8 +326,8 @@ export async function runTicket(
   const basis = basisOf(
     opts.publish,
     opts.agentOverride ?? {},
-    // Neither says anything about the work itself.
-    { ...config, board: undefined, assign: undefined },
+    // None of these says anything about the work itself.
+    { ...config, board: undefined, assign: undefined, statuses: undefined },
     issue.title,
     issue.body,
     // Only the words: a reaction to a comment changes nothing.
@@ -417,6 +418,8 @@ export async function runTicket(
   );
   const labels = phase.kind === "plan" ? [LABELS.planning] : [LABELS.running];
   let interrupted = false;
+  const show = (step: Showing): Promise<void> =>
+    showStep(tracker, ticket.number, step, config.statuses, log);
   try {
     if (opts.publish) {
       await tracker.ensureLabels();
@@ -424,6 +427,8 @@ export async function runTicket(
         remove: [LABELS.go, LABELS.needsHuman, LABELS.planReview],
         add: labels,
       });
+      // Before it is assigned, because GitHub moves a ticket to Todo when someone is.
+      await show("in_progress");
       if (config.assign && !issue.assignees?.length) {
         // Who a ticket belongs to never holds up the work.
         await tracker.assign(ticket.number, config.assign).then(
@@ -458,6 +463,8 @@ export async function runTicket(
     // An interrupted ticket is still being worked on.
     if (opts.publish && !interrupted) {
       await tracker.setLabels(ticket.number, { remove: labels }).catch(() => undefined);
+      // A draft still needs work, or a person to say that it doesn't.
+      if (record.outcome === "pr-opened" || (pull && !pull.draft)) await show("review");
     }
     await run.tearDown();
     record.endedAt = new Date().toISOString();

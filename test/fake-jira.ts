@@ -27,6 +27,8 @@ export class FakeJira {
   /** Answers instead of Jira, for one call. */
   next: (() => Response) | undefined;
   pageSize = 100;
+  /** Where every ticket can go, by the move's id. */
+  transitions: { id: string; to: { name: string; statusCategory: { key: string } } }[] = [];
 
   add(key: string, fields: object = {}): FakeIssue {
     const issue: FakeIssue = {
@@ -112,6 +114,12 @@ export class FakeJira {
     }
     if (!issue) return undefined;
     if (what === "assignee") return null;
+    if (what === "transitions") {
+      if (method === "GET") return { transitions: this.transitions };
+      const { id } = (body as { transition: { id: string } }).transition;
+      issue.fields.status = this.transitions.find((t) => t.id === id)?.to;
+      return null;
+    }
     if (what === "changelog") return this.page(issue.changes, "values", query);
     if (what === "comment") {
       if (method === "GET") return this.page(issue.comments, "comments", query);

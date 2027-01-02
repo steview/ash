@@ -45,6 +45,8 @@ GitHub Projects have automations of their own, under **Workflows** in the board'
 - **Auto-close issue** closes a ticket when its card moves to Done. That includes an epic that Ash moves there because all its tickets are done, and any card a person moves there by hand.
 - **Pull request linked to issue** moves a ticket to In progress when a pull request is linked to it, even an old one that was closed. Where that isn't the ticket's real state, Ash puts it back within five minutes. Turn the rule off to avoid the flicker.
 
+GitHub issues also have a status of their own, which Ash [sets without a board](configuration.md#ticket-statuses). A board can follow it: turn on **status sync** in the project's workflows, if the same account or organisation owns both.
+
 ## Choose the columns
 
 Ash finds columns with the usual names, such as Todo or Backlog, In progress, In review and Done. If yours differ, or you want more detail, say which column is for which state:

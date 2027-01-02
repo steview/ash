@@ -1,5 +1,6 @@
 import { refreshEpicTree } from "../hosts/epic.js";
 import { LABELS } from "../hosts/labels.js";
+import { showStep, type StatusNames } from "../hosts/status.js";
 import { blockersOf, epicOf, whyWaiting } from "../hosts/links.js";
 import { isTicketPull, ticketOfPull, type Hosts, type Issue } from "../hosts/types.js";
 import { whyNotReleased } from "../hosts/trust.js";
@@ -30,6 +31,8 @@ export interface DaemonOptions {
   pauseAt?: number | undefined;
   /** Also look for tickets waiting on a person, for the status page. */
   watchWaiting?: boolean;
+  /** What a project calls its tracker's statuses, from its config. */
+  statuses?: (project: Hosts) => Promise<StatusNames | undefined>;
   /** Redraw every epic's tree after this many polls. */
   treeEvery?: number;
   now?: () => Date;
@@ -546,6 +549,7 @@ export class Daemon {
       this.log(
         `${ticketKey(repo, issue.number)}: its pull request was closed; removed ${LABELS.review}`,
       );
+      if (issue.state === "open") await this.leaveReview(repo, issue.number);
     }
     const finished = [LABELS.review, LABELS.needsHuman, LABELS.planReview, LABELS.go];
     for (const label of finished) {
@@ -553,6 +557,25 @@ export class Daemon {
         await repo.tracker.setLabels(issue.number, { remove: [...finished, LABELS.paused] });
         this.log(`${ticketKey(repo, issue.number)}: closed; removed Ash's labels`);
       }
+    }
+  }
+
+  /** A ticket isn't in review once its pull request is closed, unless that was merged. */
+  private async leaveReview(repo: Hosts, n: number): Promise<void> {
+    const log = (line: string): void => {
+      this.log(`${repo.forge.path}: ${line}`);
+    };
+    try {
+      const branchKey = repo.tracker.branchKey(n);
+      const closed = await repo.forge.closedPulls();
+      const last = closed
+        .filter((p) => isTicketPull(p, branchKey))
+        .sort((a, b) => (a.closed_at ?? "").localeCompare(b.closed_at ?? ""))
+        .at(-1);
+      if (!last || last.merged_at) return;
+      await showStep(repo.tracker, n, "reopened", await this.opts.statuses?.(repo), log);
+    } catch (err) {
+      log(`could not update the status of ${repo.tracker.ticketName(n)}: ${String(err)}`);
     }
   }
 
