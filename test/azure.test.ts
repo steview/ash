@@ -900,8 +900,11 @@ describe("CI in Azure DevOps", () => {
       }),
       [`GET ${BUILDS}/9/timeline`]: {
         records: [
-          record("phase", "Phase", null, { ...failed, log: { id: 1 } }),
+          record("phase", "Phase", null, failed),
           record("job", "Job", "phase", { result: "canceled" }),
+          record("task", "Task", "job", { result: "canceled", log: { id: 1 } }),
+          record("other", "Phase", null, { result: "canceled" }),
+          record("stopped", "Job", "other", { result: "canceled" }),
         ],
       },
       [`GET ${BUILDS}/9/logs/1`]: "ran out of time",
@@ -909,12 +912,12 @@ describe("CI in Azure DevOps", () => {
     });
     const jobs = await repos.pullCi(request);
     expect(jobs.map((j) => [j.group, j.name, j.state])).toEqual([
-      ["slow", "job", "passed"],
-      ["slow", "phase", "failed"],
+      ["slow", "job", "failed"],
+      ["slow", "stopped", "passed"],
       ["wrong", "build", "failed"],
       ["stopped", "build", "passed"],
     ]);
-    expect(await jobs[1]?.log?.()).toBe("ran out of time");
+    expect(await jobs[0]?.log?.()).toBe("ran out of time");
     expect(await jobs[2]?.log?.()).toBe("bad YAML");
   });
 

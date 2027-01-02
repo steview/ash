@@ -113,9 +113,11 @@ async function jobsOf(at: BuildsOf, b: Build): Promise<CiJob[]> {
   };
   const named = (r: TimelineRecord): CiJob => {
     const stage = stages.length > 1 ? stageOf(r) : undefined;
-    const failed = r.result === "failed";
+    // A job that ran out of time counts as stopped, while the phase it is in failed.
+    const late = r.result === "canceled" && byId.get(r.parentId ?? "")?.result === "failed";
+    const failed = r.result === "failed" || late;
     const steps = records
-      .filter((t) => t.type === "Task" && t.parentId === r.id && t.result === "failed" && t.log)
+      .filter((t) => t.type === "Task" && t.parentId === r.id && t.result === r.result && t.log)
       .sort((x, y) => (x.order ?? 0) - (y.order ?? 0));
     const ids = (steps.length ? steps : [r]).flatMap((t) => (t.log ? [t.log.id] : []));
     return {
@@ -128,7 +130,7 @@ async function jobsOf(at: BuildsOf, b: Build): Promise<CiJob[]> {
   };
   const jobs = records.filter((r) => r.type === "Job").map(named);
   if (jobs.some((j) => j.state === "failed")) return jobs;
-  // Such as a job that ran out of time, which counts as stopped while what it is part of failed.
+  // Such as one whose jobs never started.
   const phases = records.filter((r) => r.type === "Phase" && r.result === "failed").map(named);
   if (phases.length) return [...jobs, ...phases];
   const wrong = (b.validationResults ?? []).filter((v) => v.result === "error");
