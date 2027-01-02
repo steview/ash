@@ -2,7 +2,7 @@
 
 `ash serve` runs the workflow without anyone typing `ash run`. Every 30 seconds it reads each project's tracker and forge and:
 
-- **Claims** each open ticket labelled `ash:go` by [someone who can write](who-ash-listens-to.md) that isn't blocked, [in any repository](dependency-trees.md#tickets-in-several-repositories), or an epic, and each ticket whose pull request has merge conflicts. A claim is a row in a local SQLite database (`~/.ash/ash.db`) that allows one active run per ticket, so a ticket can never run twice at once.
+- **Claims** each open ticket labelled `ash:go` by [someone who can write](who-ash-listens-to.md) that isn't blocked, [in any repository](dependency-trees.md#tickets-in-several-repositories), or an epic, and each ticket whose pull request has merge conflicts or [fails the project's CI](pull-requests.md#when-the-projects-ci-fails). A claim is a row in a local SQLite database (`~/.ash/ash.db`) that allows one active run per ticket, so a ticket can never run twice at once.
 - **Starts** claimed tickets oldest first, never more than `--max-runs` at once (default 2). Each run moves the ticket on by one phase, as `ash run` does.
 - **Learns** from each of Ash's pull requests once people merge or close it: see [Learning from reviews](learning-from-reviews.md). It takes one of the `--max-runs` places, and shows in the ledger as `owner/name!71`.
 - **Records** every run in a ledger from real clocks and outcomes. `ash ledger` prints it.
@@ -22,13 +22,13 @@ On a Claude subscription, Claude Code reports how much of your weekly and 5-hour
 
 ## Status page
 
-While `ash serve` runs, open <http://127.0.0.1:4274> to see what is waiting for you, what is running and its latest step, what hasn't started and why, recent outcomes, and your usage limits. It reloads itself every 10 seconds and is read-only: you still act on the ticket or pull request it links to. `--status-port 5000` moves it, and `--status-port off` turns it off. If the port is taken, for example by a second `ash serve`, Ash logs that and carries on without the page.
+While `ash serve` runs, open <http://127.0.0.1:4274> to see what is waiting for you, what is running and its latest step, what hasn't started and why, pull requests whose CI is running or has failed, recent outcomes, and your usage limits. It reloads itself every 10 seconds and is read-only: you still act on the ticket or pull request it links to. `--status-port 5000` moves it, and `--status-port off` turns it off. If the port is taken, for example by a second `ash serve`, Ash logs that and carries on without the page.
 
 The page names private tickets and has no sign-in, so it only answers on the machine that runs Ash. Anyone who can use that machine can open it, and so could a worker you have given an open network (`egress.mode: off` or `log`) on a runtime that lets containers reach the host. To see a server's page, tunnel to it with `ssh -L 4274:127.0.0.1:4274 your-server` rather than publishing it. In the container image it stays inside the container unless you run that with `--network host`.
 
 ## Webhooks and a GitHub App
 
-With `--webhook-port 8080` and `ASH_WEBHOOK_SECRET` set, `ash serve` also listens for GitHub webhooks. A signed delivery about issues, comments, pull requests or reviews on a watched repository wakes the next poll at once. Repeats, other repositories and Ash's own events are ignored, and polling slows to every 5 minutes as a backstop. A webhook only makes Ash look sooner: what it does always comes from reading GitHub. With `ASH_GITHUB_APP_ID` and `ASH_GITHUB_APP_PRIVATE_KEY_FILE` set, Ash signs in as that GitHub App instead of with a personal token. It uses hour-long installation tokens, refreshed as they run out, for both the API and git, so its comments and pushes come from the App's bot. The App needs read and write access to Issues, Pull requests and Contents, and the Issues, Issue comment, Pull request, Pull request review and Pull request review comment events.
+With `--webhook-port 8080` and `ASH_WEBHOOK_SECRET` set, `ash serve` also listens for GitHub webhooks. A signed delivery about issues, comments, pull requests, reviews or finished CI on a watched repository wakes the next poll at once. Repeats, other repositories and Ash's own events are ignored, and polling slows to every 5 minutes as a backstop. A webhook only makes Ash look sooner: what it does always comes from reading GitHub. With `ASH_GITHUB_APP_ID` and `ASH_GITHUB_APP_PRIVATE_KEY_FILE` set, Ash signs in as that GitHub App instead of with a personal token. It uses hour-long installation tokens, refreshed as they run out, for both the API and git, so its comments and pushes come from the App's bot. The App needs read and write access to Issues, Pull requests and Contents, read access to Checks, Actions and Commit statuses, and the Issues, Issue comment, Pull request, Pull request review, Pull request review comment and Check suite events.
 
 ## On a server
 

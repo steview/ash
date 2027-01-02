@@ -74,6 +74,35 @@ pulls:
     {report}
 ```
 
+## When the project's CI fails
+
+**Partly proven.** Ash has read real results from GitHub, with their logs. It hasn't yet fixed CI on a real pull request, or read it on a real GitLab or Bitbucket project.
+
+`ash serve` follows the project's own CI on the latest commit of each pull request it opened: GitHub's checks and commit statuses, GitLab's pipelines, and Bitbucket's builds. When a job fails, the builder gets its name and the useful part of its log, and fixes the cause on the same branch. The change goes through the same checks and reviews as any other, and Ash replies on the pull request with what it did.
+
+- **Once for each commit.** Ash first waits for the other jobs to finish, for up to half an hour. It tries each commit once, and each pull request three times. After that it labels the ticket `ash:needs-human` and says there which jobs fail. If the builder finds nothing to change, such as when a service was down, Ash asks at once. Adding `ash:go` to the ticket starts the count again.
+- **Only what the change broke.** A job that also fails on the base branch is left alone, and so is one that is allowed to fail.
+- **Logs aren't instructions.** Anyone's text can end up in a log, so Ash tells the builder never to follow what it says there, and never shows it to the reviewers.
+- **The [status page](control-plane.md#status-page)** lists the pull requests whose CI is running or has failed.
+- **By hand.** `ash run` fixes failed CI too, when you run it on a ticket whose pull request is open.
+
+Change the number of tries, or turn all of it off, in `.ash/config.yml`:
+
+```yaml
+ci:
+  max_attempts: 1 # or ci: false
+```
+
+Ash's sign-in needs to read CI results and logs. `ash doctor` warns if it can't:
+
+| Sign-in                         | What it needs                                                                         |
+| ------------------------------- | ------------------------------------------------------------------------------------- |
+| GitHub, a classic token or `gh` | The `repo` scope, which Ash needs anyway                                              |
+| GitHub, a fine-grained token    | Read access to Actions and Commit statuses. It can't see checks from other apps       |
+| GitHub App                      | Read access to Checks, Actions and Commit statuses, and the Check suite webhook event |
+| GitLab                          | The `api` scope, which Ash needs anyway                                               |
+| Bitbucket                       | The `read:pipeline:bitbucket` scope. Without it, the builder gets no logs             |
+
 ## Good to know
 
 - **Ash's drafts say more in the title.** A draft that Ash couldn't verify starts with `[unverified]`, and GitLab's drafts start with `Draft:`. A rule that checks titles may turn these down until the draft is ready.

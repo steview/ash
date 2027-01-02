@@ -259,6 +259,7 @@ ${daemon.problems.map((p) => `<p class="note bad">${escape(brief(p))}</p>`).join
 </header>
 <main>
 ${section("Waiting for you", daemon.waiting.map(waitingItem("act")), "Nothing needs you.")}
+${daemon.ci.length ? section("CI on open pull requests", daemon.ci.map(waitingItem("soft")), "") : ""}
 ${section(
   `Running (${String(running.length)} of at most ${String(v.maxRuns)})`,
   running.map((r) =>

@@ -1,13 +1,23 @@
+import { jobLinks, type CiJob } from "../hosts/ci.js";
 import { refreshEpicTree } from "../hosts/epic.js";
 import { LABELS } from "../hosts/labels.js";
 import { showStep, type StatusNames } from "../hosts/status.js";
 import { blockersOf, epicOf, whyWaiting } from "../hosts/links.js";
-import { isTicketPull, ticketOfPull, type Hosts, type Issue } from "../hosts/types.js";
+import {
+  isTicketPull,
+  ticketOfPull,
+  type Hosts,
+  type Issue,
+  type PullRequest,
+} from "../hosts/types.js";
 import { whyNotReleased } from "../hosts/trust.js";
 import { RULES_BRANCH } from "../learn/rules.js";
 import { learnKey, type TicketRef } from "../naming.js";
 import type { AgentUsage } from "../agents/usage.js";
-import type { RunRecord } from "../run/run.js";
+import type { RunSummary } from "../notify/notify.js";
+import { stopComment } from "../run/phase.js";
+import { ticketLabel, type RunRecord } from "../run/run.js";
+import { CiWatch, type CiSettings } from "./ci.js";
 import { clock, pauseFor, type Pause } from "./guard.js";
 import { isTemporary } from "../util/retry.js";
 import type { LedgerRow, Store } from "./store.js";
@@ -33,6 +43,10 @@ export interface DaemonOptions {
   watchWaiting?: boolean;
   /** What a project calls its tracker's statuses, from its config. */
   statuses?: (project: Hosts) => Promise<StatusNames | undefined>;
+  /** Whether a project wants its CI followed. Unset means Ash never reads it. */
+  ci?: (project: Hosts) => Promise<CiSettings | undefined>;
+  /** Tells people about something that happened outside a run. */
+  notify?: (project: Hosts, what: RunSummary) => Promise<void>;
   /** Redraw every epic's tree after this many polls. */
   treeEvery?: number;
   now?: () => Date;
@@ -67,6 +81,8 @@ export interface DaemonStatus {
   waiting: Waiting[];
   /** Labelled ash:go, but not able to start yet. */
   held: Waiting[];
+  /** Pull requests whose CI is running or has failed. */
+  ci: Waiting[];
 }
 
 /** How often to look for tickets waiting on a person. It takes four requests a project. */
@@ -121,6 +137,12 @@ export class Daemon {
   private readonly skipped = new Map<string, string>();
   /** The pull request head each conflict was last tried at, by ticket. */
   private readonly conflictTried = new Map<string, string>();
+  private readonly ci: CiWatch | undefined;
+  private readonly inCi = new Map<Hosts, Waiting[]>();
+  /** The pull request head at which Ash last asked a person about CI, by ticket. */
+  private readonly askedAboutCi = new Map<string, string>();
+  /** Queued runs that a pull request needs, and no person asked for. */
+  private readonly forPull = new Set<number>();
   /**
    * When each ticket's last run finished. GitHub's label search can lag a few
    * seconds behind, so a run's own label changes aren't mistaken for stale ones.
@@ -141,6 +163,12 @@ export class Daemon {
     this.now = opts.now ?? (() => new Date());
     this.log = opts.log ?? (() => undefined);
     this.mayHavePaused = new Set(opts.projects);
+    this.ci = opts.ci && new CiWatch(opts.ci, () => this.now().getTime(), this.log);
+  }
+
+  /** CI somewhere has news, so the next poll reads it all again. */
+  ciChanged(): void {
+    this.ci?.lookAgain();
   }
 
   /** Call once at start: runs a previous process left running are marked abandoned. */
@@ -172,7 +200,7 @@ export class Daemon {
     const idle = (items: Waiting[]): Waiting[] => items.filter((w) => !active.has(w.key));
     return {
       polledAt: this.polledAt,
-      problems: [...this.problems.values()],
+      problems: [...this.problems.values(), ...(this.ci?.problems() ?? [])],
       pause: this.pause,
       stopping: this.draining,
       waiting: idle([...this.waiting.values()].flatMap((w) => w.items)),
@@ -185,6 +213,7 @@ export class Daemon {
           why: `Interrupted: a code host or tracker didn't answer. Ash carries on by itself after ${clock(this.carriesOnAt(r))}`,
         })),
       ],
+      ci: idle([...this.inCi.values()].flat()),
     };
   }
 
@@ -263,13 +292,13 @@ export class Daemon {
 
   /**
    * Claims each open ticket labelled ash:go that is ready to work, and each
-   * ticket whose open pull request has merge conflicts.
+   * ticket whose open pull request has merge conflicts or failed CI.
    */
   private async claimReleased(repo: Hosts): Promise<void> {
     const released = await repo.tracker.issuesWithLabel(LABELS.go);
     const releasedKeys = new Set(released.map((i) => ticketKey(repo, i.number)));
     const interrupted = this.carryOn(repo);
-    for (const key of await this.claimConflicted(repo)) releasedKeys.add(key);
+    for (const key of await this.claimPulls(repo)) releasedKeys.add(key);
     const active = new Set(this.opts.store.active().map((r) => r.ticket));
     for (const issue of released) {
       const key = ticketKey(repo, issue.number);
@@ -280,6 +309,8 @@ export class Daemon {
       if (this.skip(key, await this.whyNot(repo, issue))) continue;
       if (this.opts.store.claim(key, this.now(), aboutIssue(issue)) !== undefined) {
         this.log(`${key}: queued "${issue.title}"`);
+        this.opts.store.forgetCiAttempts(key);
+        this.askedAboutCi.delete(key);
       }
     }
     this.held.set(
@@ -294,8 +325,11 @@ export class Daemon {
     for (const run of this.opts.store.active()) {
       if (run.state !== "queued" || !run.ticket.startsWith(`${repo.forge.path}#`)) continue;
       if (!releasedKeys.has(run.ticket) && !this.opts.store.interruptions(run.ticket)) {
-        this.opts.store.cancel(run.id, this.now(), "ash:go was removed before it started");
-        this.log(`${run.ticket}: dropped from the queue: ash:go was removed`);
+        const why = this.forPull.delete(run.id)
+          ? "its pull request no longer needs it"
+          : "ash:go was removed";
+        this.opts.store.cancel(run.id, this.now(), `${why} before it started`);
+        this.log(`${run.ticket}: dropped from the queue: ${why}`);
       }
     }
   }
@@ -392,36 +426,125 @@ export class Daemon {
   }
 
   /**
-   * Claims tickets whose pull request can't merge because of conflicts, once
-   * per head commit, so a failed attempt isn't repeated until the branch moves.
-   * Returns the keys of every ticket queued for a conflict.
+   * Claims tickets whose pull request can't merge because of conflicts, or
+   * whose CI failed, once per head commit, so a failed attempt isn't repeated
+   * until the branch moves. Returns the keys of every ticket queued for either.
    */
-  private async claimConflicted(repo: Hosts): Promise<string[]> {
+  private async claimPulls(repo: Hosts): Promise<string[]> {
     const keys: string[] = [];
     const inReview = await repo.tracker.issuesWithLabel(LABELS.review);
+    const settings = inReview.length ? await this.ci?.settings(repo) : undefined;
+    // Ash leaves a ticket that waits for a person alone, but the status page shows its CI.
+    const ours = (i: Issue): boolean => !has(i, LABELS.go) && !has(i, LABELS.needsHuman);
     const waiting = inReview.filter(
-      (i) => !has(i, LABELS.go) && !has(i, LABELS.needsHuman) && !has(i, LABELS.running),
+      (i) => !has(i, LABELS.running) && (ours(i) || (settings && this.opts.watchWaiting)),
     );
+    const shown: Waiting[] = [];
+    this.inCi.set(repo, shown);
     if (!waiting.length) return keys;
     const interrupted = new Set(this.interruptedIn(repo).map((r) => r.ticket));
     const open = await repo.forge.openPulls();
+    this.ci?.keepOnly(repo, open);
     for (const issue of waiting) {
       const key = ticketKey(repo, issue.number);
       if (this.settling(key) || interrupted.has(key)) continue;
       const branchKey = repo.tracker.branchKey(issue.number);
       const listed = open.find((p) => isTicketPull(p, branchKey));
       if (!listed) continue;
-      const pull = await repo.forge.getPull(listed.number);
-      if (pull.mergeable !== false) continue;
-      keys.push(key);
-      if (this.conflictTried.get(key) === pull.head.sha) continue;
-      if (this.skip(key, whyNotReleased(await repo.tracker.history(issue.number), false))) continue;
-      if (this.opts.store.claim(key, this.now(), aboutIssue(issue)) !== undefined) {
-        this.conflictTried.set(key, pull.head.sha);
-        this.log(`${key}: queued: its pull request has merge conflicts`);
+      const pull = ours(issue) ? await repo.forge.getPull(listed.number) : listed;
+      if (ours(issue) && pull.mergeable === false) {
+        keys.push(key);
+        if (this.conflictTried.get(key) === pull.head.sha) continue;
+        if (await this.changedSince(repo, issue)) continue;
+        if (this.claimForPull(key, issue) !== undefined) {
+          this.conflictTried.set(key, pull.head.sha);
+          this.log(`${key}: queued: its pull request has merge conflicts`);
+        }
+        continue;
       }
+      if (!settings) continue;
+      const ci = await this.ci?.look(repo, pull);
+      if (ci?.words) shown.push({ key, title: issue.title, url: listed.html_url, why: ci.words });
+      if (!ours(issue)) continue;
+      // While CI can't be read, a run that is queued for it stays.
+      if (!ci || ci.act) keys.push(key);
+      if (ci?.act) await this.claimFailing(repo, issue, pull, ci.failed, settings);
     }
     return keys;
+  }
+
+  /** Has the builder fix a pull request's CI, or asks a person once it has tried enough. */
+  private async claimFailing(
+    repo: Hosts,
+    issue: Issue,
+    pull: PullRequest,
+    failed: readonly CiJob[],
+    settings: CiSettings,
+  ): Promise<void> {
+    const { store } = this.opts;
+    const key = ticketKey(repo, issue.number);
+    const attempt = { ticket: key, pull: pull.number, sha: pull.head.sha };
+    if (store.triedCi(attempt) || this.askedAboutCi.get(key) === pull.head.sha) return;
+    if (await this.changedSince(repo, issue)) return;
+    const tries = store.ciAttempts(attempt);
+    if (tries >= settings.maxAttempts) {
+      await this.askAboutCi(repo, issue, pull, failed, tries);
+      return;
+    }
+    const run = this.claimForPull(key, issue);
+    if (run === undefined) return;
+    store.addCiAttempt(attempt, run);
+    this.log(
+      `${key}: queued: CI failed on its pull request (try ${String(tries + 1)} of ${String(settings.maxAttempts)})`,
+    );
+  }
+
+  private claimForPull(key: string, issue: Issue): number | undefined {
+    const run = this.opts.store.claim(key, this.now(), aboutIssue(issue));
+    if (run !== undefined) this.forPull.add(run);
+    return run;
+  }
+
+  /** Whether someone who can't write changed a ticket since a person released it. */
+  private async changedSince(repo: Hosts, issue: Issue): Promise<boolean> {
+    const history = await repo.tracker.history(issue.number);
+    return this.skip(ticketKey(repo, issue.number), whyNotReleased(history, false));
+  }
+
+  /** Hands a pull request whose CI Ash couldn't fix to a person. */
+  private async askAboutCi(
+    repo: Hosts,
+    issue: Issue,
+    pull: PullRequest,
+    failed: readonly CiJob[],
+    tries: number,
+  ): Promise<void> {
+    const key = ticketKey(repo, issue.number);
+    const stop = {
+      kind: "CI" as const,
+      text: `Ash has tried ${String(tries)} ${tries === 1 ? "time" : "times"} to fix the project's own CI on ${pull.html_url}, and it still fails:\n\n${jobLinks(
+        failed,
+      )
+        .map((j) => `- ${j}`)
+        .join("\n")}`,
+    };
+    const comment = await repo.tracker.addComment(issue.number, stopComment(stop, "build"));
+    await repo.tracker.setLabels(issue.number, { add: [LABELS.needsHuman] });
+    this.askedAboutCi.set(key, pull.head.sha);
+    this.log(`${key}: CI still fails after ${String(tries)} tries: asked a person`);
+    await this.opts
+      .notify?.(repo, {
+        ticket: ticketLabel(repo, issue.number),
+        title: issue.title,
+        outcome: "stopped",
+        pullRequest: pull.html_url,
+        comment: comment.html_url,
+        error: null,
+        stop,
+      })
+      .catch((err: unknown) => {
+        this.log(`${key}: could not notify anyone: ${String(err)}`);
+      });
   }
 
   /**
@@ -458,6 +581,7 @@ export class Daemon {
         this.opts.store.cancel(run.id, this.now(), "its project is no longer watched");
         continue;
       }
+      this.forPull.delete(run.id);
       this.log(
         `${run.ticket}: starting (${String(this.inFlight.size + 1)} of at most ${String(this.opts.maxRuns)})`,
       );
@@ -485,6 +609,8 @@ export class Daemon {
         error: record.error,
         folder: record.folder,
       });
+      // A run a person asked for fixes failed CI too, and mustn't be repeated for the same commit.
+      if (record.ci) this.opts.store.addCiAttempt({ ticket: key, ...record.ci }, id);
       this.log(`${key}: ${record.outcome}${record.pullRequest ? ` ${record.pullRequest}` : ""}`);
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);

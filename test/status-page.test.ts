@@ -28,6 +28,7 @@ const view = (more: Partial<StatusView> = {}): StatusView => ({
     stopping: false,
     waiting: [],
     held: [],
+    ci: [],
   },
   active: [],
   finished: [],

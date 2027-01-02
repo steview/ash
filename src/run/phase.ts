@@ -27,7 +27,7 @@ export const isAshComment = (c: Comment): boolean => ASH_MARKER.test(c.body ?? "
 export type Phase =
   | { kind: "plan" }
   | { kind: "build"; plan: Comment | undefined }
-  /** Act on the open pull request: people's comments since Ash's last reply, or a merge conflict. */
+  /** Act on the open pull request: people's comments since Ash's last reply, a merge conflict or failed CI. */
   | { kind: "respond"; plan: Comment | undefined }
   | { kind: "wait"; reason: string }
   | { kind: "refuse"; reason: string };
@@ -41,6 +41,8 @@ export interface PhaseInput {
   skipPlan?: boolean;
   /** The ticket's open pull request has merge conflicts. */
   conflicted?: boolean;
+  /** The project's own CI failed on it. */
+  ciFailed?: boolean;
 }
 
 const has = (issue: PhaseInput["issue"], label: string): boolean =>
@@ -68,7 +70,7 @@ export function decidePhase(input: PhaseInput): Phase {
   }
   const plan = latest(comments, MARKERS.plan);
   if (has(issue, LABELS.review)) {
-    if (go || input.conflicted) return { kind: "respond", plan };
+    if (go || input.conflicted || input.ciFailed) return { kind: "respond", plan };
     return {
       kind: "wait",
       reason: `a pull request is open: comment on it, then add ${LABELS.go} for Ash to act on the comments`,
@@ -172,8 +174,8 @@ export function renderFeedback(comments: readonly Comment[]): string {
     .join("\n\n");
 }
 
-/** The kinds of stop an agent can ask for, plus Ash's own when the gate isn't met. */
-export const STOP_KINDS = ["Decision", "Information", "Access", "Gate"] as const;
+/** The kinds of stop an agent can ask for, plus Ash's own when the gate isn't met or CI still fails. */
+export const STOP_KINDS = ["Decision", "Information", "Access", "Gate", "CI"] as const;
 export type StopKind = (typeof STOP_KINDS)[number];
 
 export interface Stop {
@@ -200,6 +202,7 @@ const STOP_HEADINGS: Record<StopKind, string> = {
   Information: "Ash needs more information",
   Access: "Ash needs access it doesn't have",
   Gate: "Ash couldn't get this through its quality gate",
+  CI: "The project's CI still fails",
 };
 
 export function stopComment(stop: Stop, phase: "plan" | "build"): string {

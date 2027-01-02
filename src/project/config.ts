@@ -203,6 +203,21 @@ export const ConfigSchema = z
       .strict()
       .default({ max_fix_rounds: 2 }),
     /**
+     * When the project's own CI fails on one of Ash's pull requests, `ash serve` has the
+     * builder fix it. `false` means Ash never reads CI.
+     */
+    ci: z
+      .union([
+        z.literal(false),
+        z
+          .object({
+            /** Tries on each pull request before Ash asks a person. */
+            max_attempts: z.number().int().min(1).max(10).default(3),
+          })
+          .strict(),
+      ])
+      .default({ max_attempts: 3 }),
+    /**
      * When people finish with one of Ash's pull requests, propose rules from what
      * they changed or turned down, as a pull request that edits `.ash/rules.md`.
      */

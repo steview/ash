@@ -39,6 +39,7 @@ import { exec, type Exec } from "./util/exec.js";
 import { BoardSync } from "./board/sync.js";
 import { Daemon, parseTicketKey, type DaemonStatus } from "./daemon/daemon.js";
 import { names } from "./naming.js";
+import { notifyRun } from "./notify/notify.js";
 import { parseStatusPort, startStatusPage, type StatusPage } from "./daemon/status-page.js";
 import { Store } from "./daemon/store.js";
 import { renderLedger, renderLimits } from "./daemon/ledger.js";
@@ -434,6 +435,15 @@ program
         maxRuns,
         pauseAt,
         statuses: async (project) => (await remoteConfig(project))?.statuses,
+        ci: async (project) => {
+          const ci = (await remoteConfig(project))?.ci ?? parseConfig("").ci;
+          return ci ? { maxAttempts: ci.max_attempts } : undefined;
+        },
+        notify: async (project, what) => {
+          const config = await remoteConfig(project);
+          if (!config) return;
+          for (const line of await notifyRun(config, what, process.env)) log(line);
+        },
         log,
         runTicket: (ticket, hosts, onUsage, attempt) =>
           runTicket(hosts, detachedExec, ticket, {
@@ -480,6 +490,7 @@ program
           secret,
           filter: new DeliveryFilter(new Set(github.map((p) => p.path.toLowerCase())), self),
           wake: (d) => {
+            if (d.event === "check_suite") daemon.ciChanged();
             log(`webhook: ${d.event} on ${d.repo ?? "?"} from ${d.sender ?? "?"}: polling now`);
             state.wake = true;
           },

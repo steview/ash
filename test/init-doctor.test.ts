@@ -2,7 +2,7 @@ import { chmod, mkdir, mkdtemp, readFile, stat, writeFile } from "node:fs/promis
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import type { GitHub } from "../src/github/client.js";
+import { GitHubError, type GitHub } from "../src/github/client.js";
 import { LABEL_DEFINITIONS } from "../src/github/issues.js";
 import { doctor, renderDoctor } from "../src/project/doctor.js";
 import { detectStacks, initProject } from "../src/project/init.js";
@@ -93,6 +93,25 @@ describe("ash doctor", () => {
     expect(text).toContain("CLAUDE_CODE_OAUTH_TOKEN");
     expect(text).not.toContain("sk-secret-value");
     expect(text).toContain("max_fix_rounds: 2");
+  });
+
+  it("only warns when it can't read the project's CI, and not at all when that is off", async () => {
+    const dir = await project();
+    const findings = async () => {
+      const api = gh(allLabels);
+      const get = api.get.bind(api);
+      api.get = <T>(path: string): Promise<T> =>
+        path.includes("/actions/")
+          ? Promise.reject(new GitHubError(403, "GET", path, "no"))
+          : get<T>(path);
+      const input = { exec: exec(true), env: {}, nodeVersion: "22.13.0", dir, gh: api, repo };
+      return (await doctor(input)).findings.filter((f) => /CI|logs/.test(f.what));
+    };
+    expect(await findings()).toMatchObject([
+      { status: "warn", what: expect.stringContaining("but not their logs") as string },
+    ]);
+    await writeFile(join(dir, ".ash", "config.yml"), "ci: false\n");
+    expect(await findings()).toEqual([]);
   });
 
   it("names the variable this project's routine token goes in, and never its value", async () => {
