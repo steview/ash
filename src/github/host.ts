@@ -11,11 +11,13 @@ import type {
   ReviewComment,
   Tracker,
 } from "../hosts/types.js";
+import type { CiJob } from "../hosts/ci.js";
 import { LABELS } from "../hosts/labels.js";
 import type { TicketId } from "../hosts/links.js";
 import type { Status, TicketStatus } from "../hosts/status.js";
 import { onlyWriters, WriteAccess, type Act, type TicketHistory } from "../hosts/trust.js";
 import { createOnce } from "../util/retry.js";
+import { branchChecks, checkAccessToCi, commitChecks } from "./ci.js";
 import { GitHubError, repoPath, type GitHub, type RepoRef } from "./client.js";
 import {
   addComment,
@@ -390,6 +392,18 @@ export class GitHubHost implements Tracker, Forge {
 
   labelPull(n: number, labels: readonly string[]): Promise<void> {
     return setLabels(this.gh, this.repo, n, { add: labels });
+  }
+
+  pullCi(pull: PullRequest): Promise<CiJob[]> {
+    return commitChecks(this.gh, this.repo, pull.head.sha);
+  }
+
+  branchCi(branch: string): Promise<CiJob[]> {
+    return branchChecks(this.gh, this.repo, branch);
+  }
+
+  checkCi(branch: string): Promise<void> {
+    return checkAccessToCi(this.gh, this.repo, branch);
   }
 
   async readFile(path: string): Promise<string | undefined> {

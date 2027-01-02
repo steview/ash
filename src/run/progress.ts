@@ -8,6 +8,7 @@
 import { createHash } from "node:crypto";
 import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import type { CiFailure } from "../hosts/ci.js";
 import type { Comment } from "../hosts/types.js";
 import type { AgentRunRecord } from "./run.js";
 
@@ -53,6 +54,8 @@ export interface Start {
   feedback: string;
   answers: string;
   pullFeedback: string;
+  /** What failed in the project's own CI, if the work is to fix that. */
+  ci?: CiFailure;
   /** The open pull request, and its latest commit when the work started. */
   pull?: { number: number; head: string };
 }

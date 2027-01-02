@@ -22,7 +22,7 @@ It works with any language or framework, because your project says what "healthy
 2. **Builds.** A coding agent works test first in a sandbox that has only the ticket's checkout, its services and a filtered network.
 3. **Checks.** Ash runs your project's own checks, and scans for secrets and vulnerable dependencies.
 4. **Reviews.** Two more agents read the change: one for code quality, one for whether it does what the ticket asks. The builder fixes what they find.
-5. **Opens a pull request.** It holds the summary, the plan, the check results and both reviews. Comment on it as you would for a person, and Ash works through the comments.
+5. **Opens a pull request.** It holds the summary, the plan, the check results and both reviews. Comment on it as you would for a person, and Ash works through the comments. If the project's own CI fails, Ash fixes that too.
 
 An agent that isn't sure stops and asks on the ticket instead of guessing. Nothing merges without you.
 

@@ -118,6 +118,8 @@ describe("webhooks", () => {
     expect(f.verdict(d("3", { repo: "o/elsewhere" }))).toBe("other-repo");
     expect(f.verdict(d("4", { sender: "ash-factory[bot]" }))).toBe("own");
     expect(f.verdict(d("5", { event: "pull_request_review_comment" }))).toBe("wake");
+    // CI on a commit that Ash pushed.
+    expect(f.verdict(d("6", { event: "check_suite", sender: "ash-factory[bot]" }))).toBe("wake");
   });
 
   it("answers deliveries over HTTP and wakes once per real event", async () => {

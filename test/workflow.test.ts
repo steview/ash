@@ -107,6 +107,11 @@ describe("deciding the phase", () => {
     expect(phase(["ash:pr-open", "ash:go"])).toEqual({ kind: "respond", plan: posted });
     expect(phase(["ash:pr-open"], true).kind).toBe("respond");
     expect(phase(["ash:pr-open", "ash:needs-human"], true).kind).toBe("wait");
+    const failed = { comments: [posted], planReview: true, ciFailed: true };
+    expect(decidePhase({ issue: issue("ash:pr-open"), ...failed }).kind).toBe("respond");
+    expect(decidePhase({ issue: issue("ash:pr-open", "ash:needs-human"), ...failed }).kind).toBe(
+      "wait",
+    );
   });
 });
 
