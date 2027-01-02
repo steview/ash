@@ -45,6 +45,8 @@ export interface ApplyOptions {
   dir: string;
   /** The project the epic goes in, instead of the one the list of repositories names. */
   epics?: string;
+  /** Create everything without asking. Without it, and with no terminal to ask in, nothing is created. */
+  yes?: boolean;
 }
 
 /** The trackers a plan's tickets go in. Tests put their own here. */
@@ -188,11 +190,15 @@ export async function applyPlan(opts: ApplyOptions, deps: PlanningDeps): Promise
   showWork(plan, order, made, epicTracker, trackerOf, ask, say);
   const reuse = await findLookalikes(left, made, trackerOf, carryingOn, deps);
   const count = left.length - reuse.size;
-  if (ask && (count || !epicMade)) {
+  if (!opts.yes && (count || !epicMade)) {
     const what = [
       ...(epicMade ? [] : [`the epic in ${epicTracker.name}`]),
       ...(count ? [plural(count, "ticket")] : []),
     ].join(" and ");
+    if (!ask) {
+      say(`Nothing was created: there is no terminal to ask in. Add --yes to create ${what}.`);
+      return false;
+    }
     if (!(await ask.confirm(`Create ${what}?`, true))) {
       say("Nothing was created.");
       return false;

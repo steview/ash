@@ -136,6 +136,15 @@ describe("creating a plan's tickets", () => {
     expect(p.blocked.get("acme/web#4")).toHaveLength(2);
   });
 
+  it("creates nothing if it can't ask and wasn't told yes", async () => {
+    const p = new Places("acme/web");
+    const { deps, bench } = await setup(p, ["acme/web"]);
+    const dir = await planned([ticket(1, "acme/web")], system + component("web", "acme/web"));
+    expect(await applyPlan({ dir }, deps)).toBe(false);
+    expect(p.writes).toEqual([]);
+    expect(bench.said.at(-1)).toMatch(/Nothing was created.*--yes to create the epic .*1 ticket/);
+  });
+
   it("carries on after a failure, even one before it could note a ticket down", async () => {
     const p = new Places(...both);
     const { deps } = await setup(p, both);
@@ -144,13 +153,15 @@ describe("creating a plan's tickets", () => {
       catalog,
     );
     p.failOn = "Do part two";
-    await expect(applyPlan({ dir }, deps)).rejects.toThrow(/TASK-2 isn't finished: 502.*carry on/s);
+    await expect(applyPlan({ dir, yes: true }, deps)).rejects.toThrow(
+      /TASK-2 isn't finished: 502.*carry on/s,
+    );
     // As if the ticket was made, but Ash stopped before writing its address.
     const file = join(dir, "backlog/tasks/task-1 - Do part one.md");
     const text = await readFile(file, "utf8");
     expect(text).toContain("ticket: https://github.com/acme/api/issues/1");
     await writeFile(file, text.replace(/^ticket:.*\n/m, "").replace(/^references:\n.*\n/m, ""));
-    expect(await applyPlan({ dir }, deps)).toBe(true);
+    expect(await applyPlan({ dir, yes: true }, deps)).toBe(true);
     expect(p.issues.size).toBe(3);
     expect(p.blocked.get("acme/web#2")).toEqual(["acme/api#1"]);
     expect(p.parents.size).toBe(2);
@@ -174,7 +185,7 @@ describe("creating a plan's tickets", () => {
         component("api", "acme/api") +
         component("ops", "acme/ops", linear),
     );
-    expect(await applyPlan({ dir }, deps)).toBe(true);
+    expect(await applyPlan({ dir, yes: true }, deps)).toBe(true);
     expect(p.issues.get("gitlab:acme/web#2")?.body).toMatch(
       /^Part of #1\n\nPeople.*## Blocked by\n\n- https:\/\/github.com\/acme\/api\/issues\/1\n$/s,
     );
@@ -190,7 +201,7 @@ describe("creating a plan's tickets", () => {
       ["OPS-1", ["#3"]],
     ]);
     p.writes.length = 0;
-    expect(await applyPlan({ dir }, deps)).toBe(true);
+    expect(await applyPlan({ dir, yes: true }, deps)).toBe(true);
     expect(p.writes).toEqual([]);
   });
 
@@ -241,16 +252,20 @@ describe("creating a plan's tickets", () => {
     await writeFile(join(dir, "backlog/config.yml"), "project_name: By hand\n");
     const file = join(dir, "backlog/tasks/task-1 - One.md");
     await writeFile(file, "---\nid: 1\ntitle: One # a note\nrepo: acme/api\n---\n\nWhy.\n");
-    await expect(applyPlan({ dir }, deps)).rejects.toThrow(/TASK-1 has no acceptance criteria/);
+    await expect(applyPlan({ dir, yes: true }, deps)).rejects.toThrow(
+      /TASK-1 has no acceptance criteria/,
+    );
     const body = "\nWhy.\n\n## Acceptance Criteria\n\n- Given a, then b\n\n## Extra\n\nKept.\n";
     await writeFile(file, `---\nid: 1\ntitle: One # a note\nrepo: acme/api\n---\n${body}`);
-    expect(await applyPlan({ dir }, deps)).toBe(true);
+    expect(await applyPlan({ dir, yes: true }, deps)).toBe(true);
     expect(await readFile(file, "utf8")).toBe(
       `---\nid: 1\ntitle: One # a note\nrepo: acme/api\nreferences:\n  - https://github.com/acme/api/issues/2\nticket: https://github.com/acme/api/issues/2\n---\n${body}`,
     );
     expect((await readPlan(dir)).ticket).toBe("https://github.com/acme/api/issues/1");
     await writeFile(file, (await readFile(file, "utf8")).replace(/api\/issues/g, "web/issues"));
-    await expect(applyPlan({ dir }, deps)).rejects.toThrow(/isn't a ticket in acme\/api/);
+    await expect(applyPlan({ dir, yes: true }, deps)).rejects.toThrow(
+      /isn't a ticket in acme\/api/,
+    );
   });
 
   it("labels tickets with their repository when a Linear team is shared", async () => {
@@ -261,7 +276,7 @@ describe("creating a plan's tickets", () => {
       [ticket(1, "acme/api"), ticket(2, "acme/web", { dependencies: ["TASK-1"] })],
       system + component("web", "acme/web", linear) + component("api", "acme/api", linear),
     );
-    expect(await applyPlan({ dir }, deps)).toBe(true);
+    expect(await applyPlan({ dir, yes: true }, deps)).toBe(true);
     const labels = (n: number) =>
       p.issues.get(`linear:SHOP#${String(n)}`)?.labels.map((l) => l.name);
     expect([labels(1), labels(2), labels(3)]).toEqual([

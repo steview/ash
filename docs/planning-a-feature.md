@@ -74,7 +74,7 @@ The tickets don't have to go in a tracker. `ash serve --repo acme/shop-web@files
 
 1. **Every repository must exist.** Ash lists any that don't, and [offers to create them](repository-list.md) if it can. Until they all exist it creates no tickets.
 2. **It compares the plan with the tickets you have**, for the first time, and asks about each that looks like one already open: use that one, or create another. With `--yes`, it uses one with the same title and creates the rest.
-3. **It shows what it will create, and asks.** Then it creates the epic, and the tickets with what blocks them first. The epic goes in the repository that the list names, or in `--epics <project>`.
+3. **It shows what it will create, and asks.** Where there is no terminal to ask in, such as in a script, it creates nothing unless you add `--yes`. Then it creates the epic, and the tickets with what blocks them first. The epic goes in the repository that the list names, or in `--epics <project>`.
 4. **It adds the links**: [each tracker's own](dependency-trees.md#tickets-in-several-repositories) where it has them, and in the description where it doesn't. The tree goes in the epic's description.
 
 Each ticket's address is written into its file as soon as it exists. If something goes wrong part of the way, run the same command again: it carries on, and creates nothing twice.
