@@ -1,0 +1,57 @@
+diff --git a/README.md b/README.md
+index 908c9e4..2c57734 100644
+--- a/README.md
++++ b/README.md
+@@ -7,6 +7,7 @@ A small service for a lending library: its books, over HTTP, kept in Postgres.
+ | `GET /books`      | Lists the books, by title                            |
+ | `POST /books`     | Adds one, from `{ "title": "...", "author": "..." }` |
+ | `GET /books/{id}` | Shows one                                            |
++| `GET /books?q=aus` | Lists those with the text in their title or author |
+ 
+ ```sh
+ docker compose up --detach
+diff --git a/src/shelf/app.py b/src/shelf/app.py
+index 49ca35a..5e0e808 100644
+--- a/src/shelf/app.py
++++ b/src/shelf/app.py
+@@ -33,8 +33,15 @@ app = FastAPI(title="Shelf", lifespan=lifespan)
+ 
+ 
+ @app.get("/books")
+-def list_books(db: Db) -> list[Book]:
+-    rows = db.execute("SELECT id, title, author FROM books ORDER BY title, id")
++def list_books(db: Db, q: str = "") -> list[Book]:
++    rows = db.execute(
++        """
++        SELECT id, title, author FROM books
++        WHERE strpos(lower(title), lower(%(q)s)) > 0 OR strpos(lower(author), lower(%(q)s)) > 0
++        ORDER BY title, id
++        """,
++        {"q": q.strip()},
++    )
+     return [Book(**row) for row in rows]
+ 
+ 
+diff --git a/tests/test_books.py b/tests/test_books.py
+index 848329d..03f80e9 100644
+--- a/tests/test_books.py
++++ b/tests/test_books.py
+@@ -27,3 +27,18 @@ def test_says_when_there_is_no_such_book(client: TestClient) -> None:
+     missing = client.get("/books/1")
+     assert missing.status_code == 404
+     assert missing.json() == {"detail": "There is no such book"}
++
++
++def test_searches_titles_and_authors(client: TestClient) -> None:
++    for book in (EMMA, DUNE):
++        client.post("/books", json=book)
++
++    def found(q: str) -> list[str]:
++        return [b["title"] for b in client.get("/books", params={"q": q}).json()]
++
++    assert found("dun") == ["Dune"]
++    assert found("AUS") == ["Emma"]
++    assert found("e") == ["Dune", "Emma"]
++    assert found(" ") == ["Dune", "Emma"]
++    assert found("%") == []
++    assert found("tolkien") == []

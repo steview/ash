@@ -218,6 +218,19 @@ describe("ash init without questions", () => {
     await expect(stat(join(dir, ".ash"))).rejects.toThrow();
   });
 
+  it("says where the stacks are when there is none at the root", async () => {
+    const dir = await checkout({ "web/package.json": "", "api/go.mod": "", "docs/a.md": "" });
+    expect((await init(dir, {})).out).toContain("Found Go in api, Node in web");
+  });
+
+  it("names what a compose file starts, which the check may need", async () => {
+    const compose = "services:\n  web: { build: . }\n  db: { image: 'postgres:17' }\n";
+    const r = await init(await checkout({ "go.mod": "", "docker-compose.yml": compose }), {});
+    expect(r.out).toContain("doesn't read docker-compose.yml, which starts db (postgres:17)");
+    const broken = await init(await checkout({ "go.mod": "", "compose.yml": "services: [" }), {});
+    expect(broken.out).toContain("If the check needs a database");
+  });
+
   it("works from the branch in use when there is no main, and at the root from a subfolder", async () => {
     const dir = await checkout({ "go.mod": "", "docs/x.md": "" }, "trunk");
     const r = await init(join(dir, "docs"), {});

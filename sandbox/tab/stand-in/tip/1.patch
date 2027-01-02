@@ -1,0 +1,90 @@
+diff --git a/apps/web/src/App.tsx b/apps/web/src/App.tsx
+index 4c4b963..93e0e23 100644
+--- a/apps/web/src/App.tsx
++++ b/apps/web/src/App.tsx
+@@ -1,10 +1,12 @@
+-import { format, parse, split } from "@tab/money";
++import { format, parse, split, tip } from "@tab/money";
+ import { useState } from "react";
+ 
+ export function App() {
+   const [bill, setBill] = useState("");
+   const [people, setPeople] = useState("2");
++  const [percent, setPercent] = useState("0");
+   const pence = parse(bill);
++  const extra = /^(\d{1,2}|100)$/.test(percent) ? Number(percent) : undefined;
+   const count = /^[1-9]\d?$/.test(people) ? Number(people) : undefined;
+ 
+   return (
+@@ -18,11 +20,15 @@ export function App() {
+         People
+         <input inputMode="numeric" value={people} onChange={(e) => setPeople(e.target.value)} />
+       </label>
+-      {pence === undefined || count === undefined ? (
++      <label>
++        Tip, in percent
++        <input inputMode="numeric" value={percent} onChange={(e) => setPercent(e.target.value)} />
++      </label>
++      {pence === undefined || count === undefined || extra === undefined ? (
+         <p>Type the bill, and how many of you there are, up to 99.</p>
+       ) : (
+         <ol aria-label="Shares">
+-          {split(pence, count).map((share, i) => (
++          {split(pence + tip(pence, extra), count).map((share, i) => (
+             <li key={i}>{format(share)}</li>
+           ))}
+         </ol>
+diff --git a/apps/web/test/app.test.tsx b/apps/web/test/app.test.tsx
+index 75680a9..730bae2 100644
+--- a/apps/web/test/app.test.tsx
++++ b/apps/web/test/app.test.tsx
+@@ -26,3 +26,12 @@ test("asks for what is missing", async () => {
+   expect(screen.queryByRole("list")).toBeNull();
+   expect(screen.getByText(/Type the bill/)).toBeDefined();
+ });
++
++test("adds a tip before splitting", async () => {
++  render(<App />);
++  await fill("Bill in pounds", "10");
++  await fill("Tip, in percent", "10");
++  expect(shares()).toEqual(["£5.50", "£5.50"]);
++  await fill("Tip, in percent", "101");
++  expect(screen.getByText(/Type the bill/)).toBeDefined();
++});
+diff --git a/packages/money/src/index.ts b/packages/money/src/index.ts
+index 259df97..29a59d7 100644
+--- a/packages/money/src/index.ts
++++ b/packages/money/src/index.ts
+@@ -7,6 +7,10 @@ export function split(pence: number, people: number): number[] {
+   return Array.from({ length: people }, (_, i) => (i < extra ? least + 1 : least));
+ }
+ 
++/** The tip on a bill, to the nearest penny, with half a penny rounded up. */
++export const tip = (pence: number, percent: number): number =>
++  Math.floor((pence * percent + 50) / 100);
++
+ /** Pence as people read them, such as £12.50. */
+ export const format = (pence: number): string => `£${(pence / 100).toFixed(2)}`;
+ 
+diff --git a/packages/money/test/money.test.ts b/packages/money/test/money.test.ts
+index 69691f9..d8a1478 100644
+--- a/packages/money/test/money.test.ts
++++ b/packages/money/test/money.test.ts
+@@ -1,5 +1,5 @@
+ import { expect, test } from "vitest";
+-import { format, parse, split } from "../src/index";
++import { format, parse, split, tip } from "../src/index";
+ 
+ test("shares add up to the bill, and differ by a penny at most", () => {
+   expect(split(1000, 3)).toEqual([334, 333, 333]);
+@@ -22,3 +22,10 @@ test("only an amount can be typed", () => {
+   expect(parse(" 40 ")).toBe(4000);
+   for (const bad of ["", "-1", "1.234", "ten"]) expect(parse(bad)).toBeUndefined();
+ });
++
++test("a tip is to the nearest penny, with half a penny rounded up", () => {
++  expect(tip(1000, 10)).toBe(100);
++  expect(tip(50, 1)).toBe(1);
++  expect(tip(49, 1)).toBe(0);
++  expect(tip(1000, 0)).toBe(0);
++});

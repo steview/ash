@@ -1,0 +1,64 @@
+# A Python service with a Postgres database.
+# `ash sandbox reset sandbox/shelf/scenario.yml` makes `files/` the whole of `main`
+# in steview/ash-sandbox, and recreates these tickets there.
+repo: steview/ash-sandbox
+files: files
+
+epic:
+  title: Lend books and get them back
+  body: |
+    The service knows which books the library has. This epic adds who has them.
+
+    Conventions for every ticket in this epic:
+    - A change to the database is a new migration.
+    - Dates are days, as `YYYY-MM-DD`, without a time.
+    - New endpoints are in the README's table.
+
+tickets:
+  - key: search
+    title: Search books by title or author
+    blocked_by: []
+    body: |
+      `GET /books?q=aus` lists only the books whose title or author contains the text,
+      whatever its case, in the same order as now. Without `q`, or with only spaces in it,
+      all books are listed.
+
+      `%`, `_` and `\` in the search are ordinary characters, not wildcards.
+
+      Done when: tests cover a match in each field, a different case, no match, an empty
+      search, and a search for `%`.
+
+  - key: lend
+    title: Lend a book and take it back
+    blocked_by: []
+    body: |
+      - `POST /books/{id}/loans` with `{ "borrower": "...", "due": "2027-02-01" }` lends a
+        book and returns 201 with `id`, `book_id`, `borrower` and `due`.
+      - `DELETE /books/{id}/loans` takes it back and returns 204. The loan is kept, with the
+        day it ended.
+
+      A book can only be lent to one person at a time, even if two requests arrive at once:
+      lending one that is out returns 409. So does taking back one that isn't out. An unknown
+      book returns 404.
+
+      Done when: tests cover lending, taking back, lending again afterwards, and each error.
+      The database itself refuses a second open loan of the same book.
+
+  - key: fines
+    title: Charge for books that come back late
+    blocked_by: []
+    body: |
+      The library wants to charge people who bring books back late.
+
+      Done when: `GET /fines?days=10` says what someone owes for a book that is 10 days late.
+
+  - key: overdue
+    title: List overdue loans
+    blocked_by: [lend]
+    body: |
+      `GET /loans/overdue?on=2027-02-02` lists the open loans that were due before that day,
+      the longest overdue first, each with its book's title and `days_late`. Without `on`, it
+      is today.
+
+      Done when: tests cover a loan due on the day itself (not overdue), one that was taken
+      back (not listed), the order, and a date that can't be read (422).

@@ -2922,7 +2922,8 @@ async function prepareWorkspace(
   identity: Identity,
 ): Promise<void> {
   await rm(workspace, { recursive: true, force: true });
-  await run(execFn, "git", ["clone", "--quiet", mirror, workspace]);
+  // Git links a local clone's files to the mirror's own by default, and a worker can write to those.
+  await run(execFn, "git", ["clone", "--quiet", "--no-hardlinks", mirror, workspace]);
   const git = (...args: string[]): Promise<string> =>
     run(execFn, "git", ["-C", workspace, ...args]);
   await git("remote", "set-url", "origin", cloneUrl);

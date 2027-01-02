@@ -4,6 +4,23 @@ A project's `.ash/` folder holds `Containerfile`, `check`, and optionally `servi
 
 The `Containerfile` is an ordinary Dockerfile: it says what the containers agents work in have installed. Ash adds git, the coding agent and a non-root user on top. To keep it somewhere else in the project, set `image` in `.ash/config.yml`, or give `ash init --containerfile` the path. Claude cloud sessions [use it, and `services.yml`, only with `cloud.container: true`](cloud-sessions.md#what-a-session-runs-in): otherwise the cloud environment's setup script installs the tools and services.
 
+## Databases and other services
+
+If the check needs a database or another service, describe it in `.ash/services.yml`. Ash starts each one in a container of its own beside the work, for every run, and removes it afterwards. It doesn't read a compose file.
+
+```yaml
+postgres:
+  image: docker.io/library/postgres:17
+  env:
+    POSTGRES_USER: shop
+    POSTGRES_PASSWORD: shop
+  ready: pg_isready -h localhost -U shop
+  worker_env:
+    DATABASE_URL: postgres://shop:shop@postgres:5432/shop
+```
+
+The name, here `postgres`, is also the host name that the work reaches it by. `ready` is a command that Ash runs inside the service until it succeeds. `worker_env` is what the check and the agents get in their environment, such as the service's address. Never put a real password here.
+
 ## Sharing settings between projects
 
 Projects that belong together can use one config, one Containerfile, or both. Keep them outside the projects, and have `ash init` make them or link to them:

@@ -21,8 +21,10 @@ import {
   defaultCheck,
   detectStacks,
   EXTENDS_HEADER,
+  rootFiles,
   SHARED_HEADER,
   type InitFiles,
+  type RootFiles,
 } from "./init.js";
 import type { Prompter } from "./prompter.js";
 import { looksSecret } from "./secrets.js";
@@ -78,7 +80,9 @@ export interface Facts {
   cwd: string;
   /** False when the folder isn't in a git repository. */
   git: boolean;
-  files: ReadonlySet<string>;
+  files: RootFiles;
+  /** Stacks found in folders just below the root, when there is none at it. */
+  below: { folder: string; stack: string }[];
   /** `.ash/config.yml` as it is, or a new one's text. */
   configText: string;
   /** The shared files the config names that nobody has allowed on this machine. */
@@ -159,7 +163,7 @@ const exists = (path: string): Promise<boolean> =>
 export async function readFacts(dir: string, exec: Exec, env: NodeJS.ProcessEnv): Promise<Facts> {
   const top = await gitLine(exec, dir, ["rev-parse", "--show-toplevel"]);
   const root = top ?? resolve(dir);
-  const files = new Set(await readdir(root));
+  const files = await rootFiles(root);
   const old = await readOptional(join(root, ".ash", "config.yml"));
   const url = top ? await gitLine(exec, root, ["remote", "get-url", "origin"]) : undefined;
   const project = url ? projectFromRemote(url, env.GITLAB_URL) : undefined;
@@ -170,11 +174,25 @@ export async function readFacts(dir: string, exec: Exec, env: NodeJS.ProcessEnv)
     cwd: resolve(dir),
     git: top !== undefined,
     files,
+    below: detectStacks(files).length ? [] : await stacksBelow(root, [...files.keys()]),
     configText: old || CONFIG_TEMPLATE,
     unallowed: sharedPaths(old).filter(({ path }) => !allowed.has(locate(path, env))),
     ...(project ? { project } : {}),
     ...(base ? { base } : {}),
   };
+}
+
+async function stacksBelow(root: string, names: readonly string[]): Promise<Facts["below"]> {
+  const found = await Promise.all(
+    names
+      .filter((n) => !n.startsWith(".") && n !== "node_modules")
+      .sort()
+      .map(async (folder) => {
+        const inside = new Set(await readdir(join(root, folder)).catch(() => []));
+        return detectStacks(inside).map((s) => ({ folder, stack: s.name }));
+      }),
+  );
+  return found.flat();
 }
 
 /** The remote's default branch, else the branch in use when the usual one doesn't exist. */

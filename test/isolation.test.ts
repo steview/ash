@@ -169,6 +169,11 @@ describe("a worker that tries to get out", () => {
   const hooks = `for h in pre-commit commit-msg post-commit post-checkout reference-transaction pre-push post-index-change; do
       printf '#!/bin/sh\\n"%s" hook-%s\\n' "$TRAP" $h > .git/hooks/$h; chmod +x .git/hooks/$h; done`;
 
+  it("can't change the files of the mirror that every ticket starts from", async () => {
+    await go("find .git/objects -type f -links +1 > /ash/out/summary.md; echo a > a.txt");
+    expect(opened[0]?.body).not.toContain(".git/objects");
+  });
+
   it("can't run a hook here", async () => {
     await go(`${hooks}; echo a > a.txt`);
     expect(await outside()).toEqual([]);

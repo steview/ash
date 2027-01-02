@@ -35,6 +35,18 @@ ash init --yes --repo owner/name --check "make test" --commit-name "Your Name" -
 
 **Run it again to change something.** The current settings are then the suggested answers, and it changes only those you answer differently, keeping the file's comments. It never overwrites `.ash/check`, a Containerfile or a shared config.
 
+**What it suggests for the check and the image comes from the files at the root.**
+
+| Stack  | The check                                                                                                                                                                                              | The image's version                  |
+| ------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------ |
+| Node   | Your `check` script, or else those of `lint`, `typecheck`, `build` and `test` that `package.json` has. If nothing at the root of a pnpm or npm workspace runs the tests, it runs those of each package | `.nvmrc`, `.node-version` or else 22 |
+| Python | `uv run pytest` with a `uv.lock`, or else pytest after installing with pip, with the project's `dev` or `test` dependencies                                                                            | `.python-version` or else 3.13       |
+| Go     | `go vet` and `go test`                                                                                                                                                                                 | 1.24                                 |
+| Rust   | `cargo fmt`, Clippy and `cargo test`                                                                                                                                                                   | the latest                           |
+| Ruby   | RSpec or `rake test`                                                                                                                                                                                   | 3.4                                  |
+
+If the stacks are in folders below the root, it says which it found where, and leaves the check for you to write. It also names what a compose file starts, because you have to [list what the check needs](configuration.md#databases-and-other-services) yourself.
+
 **Secrets are never asked for, and no option takes one.** Ash reads them from its environment. `ash init` names the ones that are missing, and says how to get each and where to keep it: `~/.ash/secrets.env`, outside the project, which you load with `. ~/.ash/secrets.env` in each terminal that runs Ash. When it asks questions, it makes that file for you, readable only by you. It never opens one that is there.
 
 ## Checking the set-up

@@ -1,0 +1,9 @@
+# Started beside the worker for every run, on a private network.
+postgres:
+  image: docker.io/library/postgres:17
+  env:
+    POSTGRES_USER: shelf
+    POSTGRES_PASSWORD: shelf
+  ready: pg_isready -h localhost -U shelf
+  worker_env:
+    DATABASE_URL: postgres://shelf:shelf@postgres:5432/shelf

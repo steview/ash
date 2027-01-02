@@ -1,8 +1,11 @@
+import { readFile, stat } from "node:fs/promises";
+import { join } from "node:path";
 import { GitHubHost } from "../github/host.js";
 import { refreshEpicTree } from "../hosts/epic.js";
 import { repoPath, type GitHub, type RepoRef } from "../github/client.js";
 import { blockedBy, ensureLabels, LABELS, subIssues, type Issue } from "../github/issues.js";
 import type { Tree } from "../tree/graph.js";
+import { exec, run } from "../util/exec.js";
 import { creationOrder, type Scenario } from "./scenario.js";
 
 /** A repository must carry this GitHub topic before Ash will reset it. */
@@ -29,7 +32,7 @@ export type Log = (line: string) => void;
 
 /**
  * Puts the sandbox back to its starting point: no pull requests, only `main`,
- * `main` at the baseline tag, and a fresh epic with its ticket tree.
+ * `main` at the scenario's own code, and a fresh epic with its ticket tree.
  */
 export async function resetSandbox(
   gh: GitHub,
@@ -43,7 +46,7 @@ export async function resetSandbox(
   return { ...code, ...tickets };
 }
 
-/** Closes pull requests, resets main to the baseline tag and deletes every other branch. */
+/** Closes pull requests, resets main to the scenario's code and deletes every other branch. */
 export async function resetCode(
   gh: GitHub,
   repo: RepoRef,
@@ -52,15 +55,16 @@ export async function resetCode(
 ): Promise<Pick<ResetResult, "closedPulls" | "deletedBranches" | "baselineSha">> {
   const base = repoPath(repo);
 
+  // First, so that a scenario that can't be set up changes nothing.
+  const baselineSha = await startOf(gh, repo, scenario);
   const pulls = await gh.list<PullRequest>(`${base}/pulls?state=open`);
   for (const p of pulls) {
     await gh.request("PATCH", `${base}/pulls/${String(p.number)}`, { state: "closed" });
   }
   log(`Closed ${String(pulls.length)} open pull requests`);
 
-  const baselineSha = await resolveTag(gh, repo, scenario.baseline);
   await gh.request("PATCH", `${base}/git/refs/heads/main`, { sha: baselineSha, force: true });
-  log(`Reset main to ${scenario.baseline} (${baselineSha.slice(0, 7)})`);
+  log(`Reset main to ${startName(scenario)} (${baselineSha.slice(0, 7)})`);
 
   const heads = await gh.list<Ref>(`${base}/git/matching-refs/heads/`);
   const deletedBranches: string[] = [];
@@ -138,6 +142,61 @@ export async function assertSandbox(gh: GitHub, repo: RepoRef): Promise<void> {
   }
 }
 
+const startName = (s: Scenario): string => s.baseline ?? "the scenario's files";
+
+/** The commit a scenario starts from: its tag, or one made of its files. */
+function startOf(gh: GitHub, repo: RepoRef, scenario: Scenario): Promise<string> {
+  const { baseline, files } = scenario;
+  if (files !== undefined) return commitFiles(gh, repo, files);
+  if (baseline !== undefined) return resolveTag(gh, repo, baseline);
+  throw new Error("the scenario names no code to start from");
+}
+
+/** Who and when is always the same, so the same files always make the same commit. */
+const SCENARIO_AUTHOR = {
+  name: "Ash sandbox",
+  email: "sandbox@ash.invalid",
+  date: "2027-01-01T00:00:00Z",
+};
+
+/** Puts a folder's files in the repository as one commit without a history, on no branch yet. */
+async function commitFiles(gh: GitHub, repo: RepoRef, dir: string): Promise<string> {
+  // What git ignores, such as installed packages, isn't the scenario's.
+  const listed = await run(exec, "git", [
+    "-C",
+    dir,
+    "ls-files",
+    "-z",
+    "--cached",
+    "--others",
+    "--exclude-standard",
+  ]);
+  const paths = [...new Set(listed.split("\0").filter(Boolean))].sort();
+  if (!paths.length) throw new Error(`${dir} has no files to start from`);
+  const entries = await Promise.all(
+    paths.map(async (path) => {
+      const file = join(dir, path);
+      const executable = ((await stat(file)).mode & 0o100) !== 0;
+      return {
+        path,
+        mode: executable ? "100755" : "100644",
+        type: "blob",
+        content: await readFile(file, "utf8"),
+      };
+    }),
+  );
+  const base = repoPath(repo);
+  const tree = await gh.request<{ sha: string }>("POST", `${base}/git/trees`, { tree: entries });
+  const commit = await gh.request<{ sha: string }>("POST", `${base}/git/commits`, {
+    message: "Start the rehearsal",
+    tree: tree.sha,
+    parents: [],
+    author: SCENARIO_AUTHOR,
+    committer: SCENARIO_AUTHOR,
+  });
+  return commit.sha;
+}
+
 async function resolveTag(gh: GitHub, repo: RepoRef, tag: string): Promise<string> {
   const ref = await gh.get<Ref>(`${repoPath(repo)}/git/ref/tags/${encodeURIComponent(tag)}`);
   if (ref.object.type === "commit") return ref.object.sha;
@@ -186,9 +245,9 @@ export async function verifyCode(
   );
   if (heads.join(",") !== "main") problem(`branches are [${heads.join(", ")}], not just main`);
 
-  const baselineSha = await resolveTag(gh, repo, scenario.baseline);
+  const baselineSha = await startOf(gh, repo, scenario);
   const main = await gh.get<Ref>(`${base}/git/ref/heads/main`);
-  if (main.object.sha !== baselineSha) problem(`main is not at ${scenario.baseline}`);
+  if (main.object.sha !== baselineSha) problem(`main is not at ${startName(scenario)}`);
   return problems;
 }
 

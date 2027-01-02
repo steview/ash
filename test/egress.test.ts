@@ -185,6 +185,7 @@ describe("egress settings", () => {
   it("points workers at the proxy, except for their services", () => {
     const env = proxyEnv(["postgres"]);
     expect(env.HTTPS_PROXY).toBe("http://ash-egress:3128");
+    expect(env.NODE_USE_ENV_PROXY).toBe("1");
     expect(env.no_proxy).toBe("localhost,127.0.0.1,::1,postgres");
   });
 

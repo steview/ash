@@ -1,0 +1,68 @@
+# A web page in React, in a pnpm workspace with two packages.
+# `ash sandbox reset sandbox/tab/scenario.yml` makes `files/` the whole of `main`
+# in steview/ash-sandbox, and recreates these tickets there.
+repo: steview/ash-sandbox
+files: files
+
+epic:
+  title: Split a bill the way people really do
+  body: |
+    The page splits a bill evenly. This epic adds what comes up at a real table: a tip,
+    round amounts, other currencies, and who pays what.
+
+    Conventions for every ticket in this epic:
+    - Sums about money go in `packages/money`, in whole pence, with tests there.
+    - Each new input has a label, and a test in `apps/web` uses it as a person would.
+    - Everything stays in the browser. Nothing is stored or sent.
+
+tickets:
+  - key: tip
+    title: Add a tip to the bill
+    blocked_by: []
+    body: |
+      People want to add a tip before the bill is split.
+
+      Add an input labelled "Tip, in percent", which starts at 0. The tip is a whole number
+      from 0 to 100. It is worked out on the whole bill and rounded to the nearest penny,
+      with half a penny rounded up, then the total is split.
+
+      Done when:
+      - A bill of 10.00 with a 10 percent tip between 2 people shows £5.50 each.
+      - With a tip, the shares still add up to the total exactly.
+      - Anything else in the tip input shows the same help text as a bill that can't be read.
+
+  - key: round-up
+    title: Round each share up to a whole pound
+    blocked_by: []
+    body: |
+      People paying in cash want round amounts.
+
+      Add a checkbox labelled "Round up to whole pounds", which starts off. When it is on,
+      each share is rounded up to the next whole pound. A share that is already whole stays
+      as it is. Below the shares, a line says how much is left over for the tip jar, such as
+      "£2.00 left over". Without anything left over, there is no such line.
+
+      Done when:
+      - 10.00 between 3 people shows £4.00 each and "£2.00 left over".
+      - 12.00 between 4 people shows £3.00 each and no line about what is left over.
+
+  - key: currency
+    title: Show the bill in the right currency
+    blocked_by: []
+    body: |
+      Some of our users are not in the UK and the pound sign confuses them. The page should
+      show amounts in the right currency.
+
+      Done when: people outside the UK see the right currency.
+
+  - key: names
+    title: Say who pays which share
+    blocked_by: [tip]
+    body: |
+      Each share gets a text input for a name, labelled "Name of person 1" and so on. It
+      starts empty. Names stay with their place in the list when the bill, the tip or the
+      number of people changes, and a name that is no longer shown comes back if the number
+      of people goes up again.
+
+      Done when: tests cover typing a name, changing the bill afterwards, and going from 3
+      people to 2 and back.

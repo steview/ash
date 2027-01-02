@@ -48,6 +48,8 @@ export function proxyEnv(services: readonly string[]): Record<string, string> {
     HTTPS_PROXY: url,
     http_proxy: url,
     https_proxy: url,
+    // Node's own fetch, which corepack uses too, takes no notice of these without it.
+    NODE_USE_ENV_PROXY: "1",
     NO_PROXY: noProxy,
     no_proxy: noProxy,
   };

@@ -1,0 +1,16 @@
+# Only the settings this project changes from Ash's defaults.
+# `ash doctor` prints every setting in effect.
+#
+# plan_review: true
+# commits:
+#   name: Your Name
+#   email: you@example.com
+# pulls:
+#   branch: ash/{key}-{slug}
+#   title: "({ticket}) {title}"
+# agent:
+#   model: sonnet
+# review:
+#   max_fix_rounds: 2
+# caches:
+#   - /root/.cache

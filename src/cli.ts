@@ -959,7 +959,7 @@ const sandbox = program.command("sandbox").description("Work with a rehearsal sa
 sandbox
   .command("reset")
   .description(
-    "Close the sandbox's pull requests and issues, delete its branches, reset main to the baseline tag, and recreate the scenario's tickets",
+    "Close the sandbox's pull requests and issues, delete its branches, reset main to the scenario's code, and recreate its tickets",
   )
   .argument("<scenario>", "scenario file, such as sandbox/pantry/scenario.yml")
   .option("--yes", "confirm: this force-resets main and closes everything open")
