@@ -168,7 +168,8 @@ const OUTCOMES: Record<string, string> = {
   "nothing-learnt": "Nothing to learn",
   interrupted: "Interrupted: a code host or tracker didn't answer",
   failed: "Failed",
-  abandoned: "Cut short when Ash stopped",
+  "cut-off": "Cut off when Ash stopped. Ash carries on with it",
+  abandoned: "Cut off when Ash stopped",
   cancelled: "Dropped from the queue",
 };
 

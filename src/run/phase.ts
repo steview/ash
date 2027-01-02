@@ -24,6 +24,25 @@ const isNote = (c: Comment): boolean => (c.body ?? "").trimStart().startsWith(MA
 
 export const isAshComment = (c: Comment): boolean => ASH_MARKER.test(c.body ?? "");
 
+/**
+ * The comment of Ash's own that starts with the same marker as `body`, if it was
+ * made since a time, give or take the clocks' difference. Trackers can give a
+ * comment back in other words than it was written in, so the text isn't compared.
+ */
+export function saidSince(
+  comments: readonly Comment[],
+  body: string,
+  since: number,
+): Comment | undefined {
+  const marker = ASH_MARKER.exec(body)?.[0].trim();
+  return comments.findLast(
+    (c) =>
+      marker !== undefined &&
+      (c.body ?? "").trimStart().startsWith(marker) &&
+      Date.parse(c.created_at) > since - 60_000,
+  );
+}
+
 export type Phase =
   | { kind: "plan" }
   | { kind: "build"; plan: Comment | undefined }
@@ -215,6 +234,18 @@ export function stopComment(stop: Stop, phase: "plan" | "build"): string {
     stop.kind === "Gate"
       ? `_To start again from scratch, close the pull request, remove \`${LABELS.review}\` and add \`${LABELS.go}\` here._`
       : `_Reply here, then add the \`${LABELS.go}\` label and Ash will carry on._`,
+  ].join("\n");
+}
+
+/** What a ticket is told when Ash keeps being cut off in the middle of it. */
+export function cutOffComment(times: number): string {
+  return [
+    MARKERS.note,
+    `### Ash was cut off ${String(times)} times in a row while working on this`,
+    "",
+    "Each time, Ash or the machine it runs on stopped in the middle of this ticket, so Ash won't start it again by itself. It may be chance. It may also be this work, for example if it uses up the machine's memory. The logs of `ash serve` and of the run can help to tell.",
+    "",
+    `_Ash kept the steps it finished: add \`${LABELS.go}\` to carry on from there. To start again instead, comment here first with what to do differently._`,
   ].join("\n");
 }
 

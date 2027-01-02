@@ -14,6 +14,10 @@
 
 If a code host or tracker still can't be reached after [a few tries](running-a-ticket.md#when-a-code-host-or-tracker-cant-be-reached), the ticket's run ends as `interrupted`. Its finished work is kept and it stays labelled as being worked on. `ash serve` carries on with it from the step that failed after 5 minutes, then 15, 30, 60 and 120 if it is interrupted again, also if Ash restarts in between. Adding `ash:go` makes it carry on at once. After the sixth interruption in a row, the run fails, and Ash says so on the ticket. The status page shows interrupted tickets with those that haven't started.
 
+If Ash itself stops in the middle of a run, because its machine restarts, it crashes or you press Ctrl-C twice, the run ends as `cut-off`. The next time `ash serve` starts, it carries on with the ticket at once. Finished steps are kept. The step that was cut off is done again from its beginning, on the code as it was before that step, and a builder that was fixing something starts a new session. If Ash was writing to the code host or tracker, it first looks whether the comment or pull request is there already, so nothing is posted twice. This works the same in containers here, in [Daytona](daytona.md) and in [Claude cloud sessions](cloud-sessions.md), where Ash goes back to waiting for a session that is still working.
+
+After the third time in a row that Ash is cut off in the same ticket, it stops starting it, says so on the ticket and labels it `ash:needs-human`, in case that ticket is what brings Ash down. Add `ash:go` to carry on from the last finished step.
+
 ## Usage guard
 
 On a Claude subscription, Claude Code reports how much of your weekly and 5-hour limits is spent, and `ash serve` keeps the latest reading after each agent. Once 90% of the weekly limit is spent, Ash stops starting tickets until it resets. `--pause-at 80` changes the threshold, and `--pause-at off` turns the guard off. If any limit runs out, including the 5-hour one, Ash waits for that to reset too, because a ticket started then would only fail. Running tickets carry on. Queued ones keep their place and are labelled `ash:paused`, and start by themselves after the reset. A ticket that fails because the limit ran out needs `ash:go` again, which queues it with the rest.
@@ -41,4 +45,4 @@ With `--webhook-port 8080` and `ASH_WEBHOOK_SECRET` set, `ash serve` also listen
 
 ## Stopping
 
-Ctrl-C stops claiming new work and waits for runs in progress to finish; a second Ctrl-C stops at once, and the next start marks those runs abandoned. Runs start in their own process group, so Ctrl-C doesn't reach them.
+Ctrl-C stops claiming new work and waits for runs in progress to finish; a second Ctrl-C stops at once, and the next start [carries on with those runs](#interruptions). Runs start in their own process group, so Ctrl-C doesn't reach them.

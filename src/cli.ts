@@ -246,7 +246,7 @@ program
   );
 
 /**
- * Removes the containers and network an abandoned run left behind, in
+ * Removes the containers and network that a run left behind when it was cut off, in
  * whichever runtimes are installed.
  */
 async function removeRunContainers(
@@ -544,7 +544,7 @@ program
       process.on("SIGINT", () => {
         if (state.stopping && Date.now() - firstStopAt < 1000) return;
         if (state.stopping) {
-          log("Stopping now. Runs still going are marked abandoned next time Ash starts.");
+          log("Stopping now. Ash carries on with the runs still going next time it starts.");
           process.exit(130);
         }
         state.stopping = true;

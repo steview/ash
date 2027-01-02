@@ -4,6 +4,8 @@
 
 `pnpm check` runs type checking, ESLint, Prettier and the tests. CI runs the same on every pull request.
 
+`test/crash.test.ts` kills Ash in the middle of each phase, starts it again and compares what people would see. After a change to the workflow, have it do that before and after everything Ash does, which takes a few minutes: `ASH_TEST_EVERY_CRASH=1 pnpm vitest run test/crash.test.ts`.
+
 ## The rehearsal sandbox
 
 [`sandbox/pantry/scenario.yml`](../sandbox/pantry/scenario.yml) describes an epic and its tickets for [`steview/ash-sandbox`](https://github.com/steview/ash-sandbox), a rehearsal repository with a small Rust and Axum API. `ash sandbox reset` puts that repository back to its start: it closes pull requests and issues, resets `main` to the `baseline` tag, deletes every other branch, recreates the epic and tickets with their links, draws the tree, then checks the result.
