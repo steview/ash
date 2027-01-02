@@ -2,7 +2,8 @@
  * Where Ash's work lives. A tracker holds tickets; a forge holds the code and
  * its pull requests. GitHub and GitLab are both. Linear and Jira are trackers
  * only, and Bitbucket is a forge only, so a team or project in Linear or Jira
- * pairs with a repository on GitHub, GitLab or Bitbucket.
+ * pairs with a repository on GitHub, GitLab or Bitbucket. Tickets can also be
+ * Markdown files in a folder on this machine, paired in the same way.
  *
  * Every host maps its own records onto the shapes below, which follow
  * GitHub's, so the workflow reads one shape whatever the host.
@@ -22,6 +23,7 @@ export interface Issue {
   title: string;
   body: string | null;
   state: "open" | "closed";
+  /** Its web address, or the path of its file where tickets are files. */
   html_url: string;
   labels: Label[];
   /** Why it was closed: `not_planned` and `duplicate` mean nobody did it. */
@@ -107,8 +109,8 @@ export interface NewIssue {
 
 /** Where tickets live: read them, comment on them and label them. */
 export interface Tracker {
-  readonly kind: "github" | "gitlab" | "linear" | "jira";
-  /** How a person names the tracker, such as `steview/ash-sandbox`, `linear:ASH` or `jira:ASH`. */
+  readonly kind: "github" | "gitlab" | "linear" | "jira" | "files";
+  /** How a person names the tracker, such as `steview/ash-sandbox`, `linear:ASH`, `jira:ASH` or `files:/home/ann/plans/orders`. */
   readonly name: string;
   /** How a person names a ticket, such as `#12` or `ASH-12`. */
   ticketName(n: number): string;
@@ -126,6 +128,11 @@ export interface Tracker {
   setLabels(n: number, change: LabelChange): Promise<void>;
   /** A ticket's own status and where it can go, or undefined where this tracker has none. */
   status(n: number): Promise<TicketStatus | undefined>;
+  /**
+   * Closes a ticket whose pull request was merged. Only for a tracker where
+   * nothing else would: the others have links or rules that do it.
+   */
+  finish?(n: number): Promise<void>;
   /** Creates any of Ash's labels the tracker doesn't have yet. */
   ensureLabels(): Promise<void>;
   /** Tickets (never pull requests) carrying a label. */
@@ -228,6 +235,10 @@ export interface Hosts {
   /** Reaches tickets in other trackers and repositories. Unset, those can't be read. */
   elsewhere?: Elsewhere;
 }
+
+/** An address that means something to other people, so not a path on this machine. */
+export const webAddress = (url: string | undefined): string | undefined =>
+  url && /^https?:\/\//i.test(url) ? url : undefined;
 
 /** Ash's usual branches are `ash/<key>` or `ash/<key>-<slug>`, where the key is the ticket's number or `team-number`. */
 export function isTicketBranch(ref: string, key: number | string): boolean {

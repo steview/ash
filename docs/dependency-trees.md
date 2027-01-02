@@ -15,6 +15,7 @@ Ash uses the tracker's own links wherever it has them:
 | Jira                           | "Blocks" links, also across projects          | The epic's own, where the project allows it |
 | GitLab on Premium and Ultimate | "Is blocked by" links, also across projects   | Written in the epic's description, as below |
 | GitLab Free                    | Written in the ticket's description, as below | Written in the epic's description, as below |
+| Markdown files                 | `dependencies` in the ticket's file           | Every ticket in the plan's folder           |
 | Two different trackers         | Written in the ticket's description, as below | Written in the epic's description, as below |
 
 `ash doctor --repo <project>` says which of these a project uses.

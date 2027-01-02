@@ -11,7 +11,7 @@ import {
   type Elsewhere,
 } from "./links.js";
 import { whyNotReleased } from "./trust.js";
-import type { Issue, Tracker } from "./types.js";
+import { webAddress, type Issue, type Tracker } from "./types.js";
 
 const hasLabel = (issue: Issue, name: string): boolean => issue.labels.some((l) => l.name === name);
 
@@ -37,7 +37,7 @@ export async function loadEpicTree(
     tickets.push({
       key,
       title: issue.title,
-      url: issue.html_url,
+      ...(webAddress(issue.html_url) ? { url: issue.html_url } : {}),
       // Only links inside the epic are drawn; blockers elsewhere still count towards status.
       blockedBy: blockers
         .filter((b) => inEpic.has(keyOf(b.id)))

@@ -16,5 +16,6 @@ Anyone can comment on a public repository, so Ash acts only on what people who c
 | Bitbucket            | People with write or admin permission on the repository, by themselves or through a group. Not apps      |
 | Linear               | Active people in the workspace, guests included. Not apps, or comments that come in from another service |
 | Jira                 | People who can edit issues in the project. Not apps, automation rules or help desk customers             |
+| Markdown files       | Anyone who can change them: [the folder's permissions decide](tickets-in-files.md#who-can-start-work)    |
 
 Ash looks access up as it works, so a change takes effect within five minutes. If it can't find out, it stops rather than guess.

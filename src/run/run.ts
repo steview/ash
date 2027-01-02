@@ -38,6 +38,7 @@ import {
   openPullFor,
   ticketMarker,
   ticketOfPull,
+  webAddress,
   type Comment,
   type Forge,
   type Hosts,
@@ -299,6 +300,9 @@ export async function runTicket(
   const record = newRecord(ticketLabel(hosts, ticket.number), "", folder);
   log(`Ticket: ${record.ticket} "${issue.title}"`);
 
+  const elsewhere = tracker.whyNotOurs?.(issue);
+  if (elsewhere) throw new Error(`Ash won't work on ${record.ticket}: ${elsewhere}`);
+
   const mirror = await perRepo.run(forge.cloneUrl, () => updateMirror(execFn, ashHome, forge));
   const configured = await configAt(
     execFn,
@@ -491,7 +495,7 @@ export async function runTicket(
       for (const line of lines) log(line);
     }
     // Only a tracker apart from the code host hears about pull requests later than Ash.
-    if (wentToReview && tracker.kind !== forge.kind)
+    if (wentToReview && tracker.kind !== forge.kind && tracker.kind !== "files")
       await keepInReview(tracker, ticket.number, config.statuses, log, opts.lookAgainMs);
   }
   return record;
@@ -924,7 +928,7 @@ class TicketRun {
     }
     await this.writeInput(
       "ticket.md",
-      `# ${this.tracker.ticketName(this.ticket.number)} ${this.issue.title}\n\n${this.issue.body ?? "(no description)"}\n`,
+      `# ${this.tracker.ticketName(this.ticket.number)} ${this.issue.title}\n\n${this.issue.body || "(no description)"}\n${this.tracker.kind === "files" ? FILES_NOTE : ""}`,
     );
     const epic =
       this.record.phase === "learn"
@@ -1606,7 +1610,7 @@ class TicketRun {
           closingLine: this.tracker.closingLine(this.ticket.number),
           layout: this.config.pulls.body,
           ticketName: this.tracker.ticketName(this.ticket.number),
-          ticketUrl: this.issue.html_url,
+          ticketUrl: webAddress(this.issue.html_url),
           pushes: [...parsePushes(pull.body), { from: pull.head.sha, to: pushed }],
           screenshots: screenshotSection(this.record.gate.screenshots, this.forge),
         }),
@@ -1803,7 +1807,7 @@ class TicketRun {
           closingLine: this.tracker.closingLine(this.ticket.number),
           layout: this.config.pulls.body,
           ticketName: this.tracker.ticketName(this.ticket.number),
-          ticketUrl: this.issue.html_url,
+          ticketUrl: webAddress(this.issue.html_url),
           pushes: [{ from: this.record.base, to: pushed }],
           screenshots: screenshotSection(this.record.gate.screenshots, this.forge),
         }),
@@ -2632,6 +2636,10 @@ class TicketRun {
   }
 }
 
+/** A project's own repository can hold the files, and a branch's copy of them would only be out of date. */
+const FILES_NOTE =
+  "\n---\n\nThis ticket is kept in a Markdown file that Ash updates itself. If this repository has a copy of it under `backlog/`, leave that alone.\n";
+
 /** Tells an agent that it has to read up on work it would otherwise remember. */
 const NEW_SESSION =
   "You are taking over work that an earlier session began: its commits are on this branch. First read the ticket in `/ash/in/ticket.md`, the plan in `/ash/in/plan.md` if there is one, and what the branch changes so far.";
@@ -2898,7 +2906,7 @@ export function prBody(p: {
   /** The description's template, and how people name and reach the ticket. */
   layout?: string;
   ticketName?: string;
-  ticketUrl?: string;
+  ticketUrl?: string | undefined;
   /** Ash's own pushes, so it can later tell which commits people added. */
   pushes?: readonly Push[];
   /** The part that shows how the change looks. */
@@ -2919,7 +2927,11 @@ export function prBody(p: {
     ...(r.gate.stale
       ? ["The reviews and mutation testing below are from before Ash's last commits.", ""]
       : []),
-    p.planUrl ? `Built from the [approved plan](${p.planUrl}).` : "Built without a reviewed plan.",
+    webAddress(p.planUrl)
+      ? `Built from the [approved plan](${p.planUrl ?? ""}).`
+      : p.planUrl
+        ? "Built from the approved plan, which is in the ticket's file."
+        : "Built without a reviewed plan.",
     "",
     "| Gate | Result |",
     "| --- | --- |",

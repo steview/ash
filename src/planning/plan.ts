@@ -14,6 +14,7 @@ import {
   parseTicketFile,
   planProblems,
   readPlan,
+  begun,
   renderTicketFile,
   splitCriteria,
   ticketList,
@@ -65,6 +66,8 @@ async function suiteFor(opts: PlanOptions, env: NodeJS.ProcessEnv): Promise<[Sui
   if (opts.repo && opts.suite) throw new Error("give --suite or --repo, not both");
   if (opts.repo) {
     const project = parseProject(opts.repo);
+    // A plan is a folder of its own, so where the project's other tickets are says nothing about it.
+    if (project.tickets?.kind === "files") delete project.tickets;
     const { owner, repo } = splitPath(project.path);
     const name = entityName(repo);
     const suite: Suite = {
@@ -278,6 +281,11 @@ export async function changePlan(
     throw new Error(
       `tickets from ${opts.dir} have been created already, so change them in the tracker: that is where they live now`,
     );
+  const started = begun(plan);
+  if (started.length)
+    throw new Error(
+      `work on ${started.join(", ")} has started from ${opts.dir}, and changing the plan would write over it: edit the files instead`,
+    );
   const catalog = await readFile(join(opts.dir, CATALOG), "utf8");
   const suite = readSuite(catalog, join(opts.dir, CATALOG), deps.env);
   const docs = await readDocuments([join(opts.dir, "brief.md")]);
@@ -434,6 +442,8 @@ async function converse(c: Conversation): Promise<boolean> {
     say(`The plan is in ${out}. Nothing has been created in a tracker.`);
     say(`To change it, edit the files or run: ash plan change ${out}`);
     say(`To create the epic and tickets: ash plan apply ${out}`);
+    const watch = projects.map((p) => `${nameOf(p).split("@")[0] ?? ""}@files:${out}`).join(" ");
+    say(`To build from the files themselves, with no tracker: ash serve --repo ${watch}`);
     return true;
   } finally {
     if (state.running) await desk.stop();
