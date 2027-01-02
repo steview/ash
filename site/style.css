@@ -1,0 +1,487 @@
+@font-face {
+  font-family: Barlow;
+  font-weight: 400;
+  font-display: swap;
+  src: url(fonts/barlow-latin-400-normal.woff2) format("woff2");
+}
+@font-face {
+  font-family: Barlow;
+  font-weight: 600;
+  font-display: swap;
+  src: url(fonts/barlow-latin-600-normal.woff2) format("woff2");
+}
+@font-face {
+  font-family: "Barlow Semi Condensed";
+  font-weight: 600;
+  font-display: swap;
+  src: url(fonts/barlow-semi-condensed-latin-600-normal.woff2) format("woff2");
+}
+
+/* Yellow marks what a person does, everywhere on the page. Nothing else is yellow. */
+:root {
+  color-scheme: light dark;
+  --bg: light-dark(#ffffff, #0a1f21);
+  --ink: light-dark(#10292b, #e6f0ee);
+  --soft: light-dark(#40585a, #a9c0be);
+  --panel: light-dark(#dcebe6, #12363a);
+  --line: light-dark(#a9c4bd, #2b575b);
+  --link: light-dark(#0d5257, #8fdcd2);
+  --enamel: #0d5257;
+  --enamel-dark: #083a3e;
+  --you: #ffd02e;
+  --on-you: #10292b;
+  --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+}
+:root[data-theme="light"] {
+  color-scheme: light;
+}
+:root[data-theme="dark"] {
+  color-scheme: dark;
+}
+* {
+  box-sizing: border-box;
+  min-width: 0;
+}
+html {
+  scroll-behavior: smooth;
+}
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--ink);
+  font:
+    400 17px/1.55 Barlow,
+    system-ui,
+    sans-serif;
+  overflow-x: clip;
+}
+h1,
+h2,
+h3 {
+  font-family: "Barlow Semi Condensed", Barlow, system-ui, sans-serif;
+  font-weight: 600;
+  line-height: 1.08;
+  margin: 0;
+  text-wrap: balance;
+}
+h1 {
+  font-size: clamp(36px, 5.2vw, 60px);
+}
+h2 {
+  font-size: clamp(30px, 3.6vw, 42px);
+}
+h3 {
+  font-size: 22px;
+}
+p,
+ul,
+ol {
+  margin: 0;
+}
+a {
+  color: var(--link);
+  text-underline-offset: 3px;
+}
+b {
+  font-weight: 600;
+}
+code,
+pre {
+  font-family: var(--mono);
+  font-size: 15px;
+}
+:focus-visible {
+  outline: 3px solid currentColor;
+  outline-offset: 3px;
+}
+.band {
+  padding: clamp(48px, 7vw, 96px) max(16px, calc((100vw - 1200px) / 2), 5vw);
+}
+.band > h2 + .lead {
+  margin-top: 14px;
+}
+.lead {
+  max-width: 64ch;
+  color: var(--soft);
+}
+.skip {
+  position: absolute;
+  left: -999px;
+}
+.skip:focus {
+  left: 16px;
+  top: 12px;
+  z-index: 2;
+  background: #fff;
+  color: #10292b;
+  padding: 10px 14px;
+}
+
+/* The top: what Ash is, and the line */
+.top {
+  background: var(--enamel);
+  color: #fff;
+  overflow: hidden;
+}
+.top a {
+  color: #fff;
+}
+nav {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 26px;
+  padding: 12px max(16px, calc((100vw - 1200px) / 2), 5vw);
+}
+nav a {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  text-decoration: none;
+}
+nav a:hover {
+  text-decoration: underline;
+}
+nav .name {
+  font:
+    600 26px/1 "Barlow Semi Condensed",
+    Barlow,
+    system-ui,
+    sans-serif;
+  margin-right: auto;
+}
+.intro {
+  display: grid;
+  grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr);
+  gap: 24px clamp(28px, 5vw, 72px);
+  align-items: end;
+  padding: clamp(20px, 3.4vw, 48px) max(16px, calc((100vw - 1200px) / 2), 5vw) 0;
+}
+.intro p {
+  max-width: 52ch;
+}
+.start {
+  display: grid;
+  gap: 14px;
+}
+.cmd {
+  display: flex;
+  align-items: stretch;
+  background: var(--enamel-dark);
+  color: #fff;
+  border-radius: 6px;
+}
+.cmd pre {
+  flex: 1;
+  margin: 0;
+  padding: 14px 16px;
+  overflow-x: auto;
+}
+.cmd button {
+  flex: none;
+  min-width: 78px;
+  min-height: 44px;
+  border: 0;
+  border-left: 1px solid #ffffff40;
+  border-radius: 0 6px 6px 0;
+  background: none;
+  color: inherit;
+  font:
+    600 16px Barlow,
+    system-ui,
+    sans-serif;
+  cursor: pointer;
+}
+.cmd button:hover {
+  background: #ffffff1f;
+}
+.line {
+  display: block;
+  width: 100%;
+  height: auto;
+  margin-top: clamp(20px, 3vw, 40px);
+}
+.line text {
+  font:
+    600 19px "Barlow Semi Condensed",
+    Barlow,
+    system-ui,
+    sans-serif;
+}
+.line.tall {
+  display: none;
+}
+.belt {
+  animation: roll 1.6s linear infinite;
+}
+@keyframes roll {
+  to {
+    stroke-dashoffset: -36;
+  }
+}
+
+/* From ticket to pull request */
+.steps {
+  list-style: none;
+  padding: 0;
+  margin-top: 34px;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 14px;
+}
+.steps li {
+  background: var(--panel);
+  padding: 22px 24px 26px;
+  border-radius: 6px;
+}
+.steps h3 {
+  margin-bottom: 8px;
+}
+.steps .you {
+  background: var(--you);
+  color: var(--on-you);
+}
+.after {
+  margin-top: 24px;
+  max-width: 70ch;
+}
+
+/* A real result */
+.result {
+  background: var(--panel);
+}
+.pair {
+  display: grid;
+  grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr);
+  gap: 32px clamp(28px, 4vw, 56px);
+  margin-top: 32px;
+  align-items: stretch;
+}
+.sheet {
+  background: var(--bg);
+  border-radius: 6px;
+  padding: 24px clamp(16px, 2.4vw, 30px) 20px;
+}
+table {
+  width: 100%;
+  border-collapse: collapse;
+  margin-top: 14px;
+}
+th,
+td {
+  text-align: left;
+  vertical-align: top;
+  font-weight: 400;
+  padding: 9px 12px 9px 0;
+  border-top: 1px solid var(--line);
+}
+td {
+  font-weight: 600;
+}
+.small {
+  font-size: 15px;
+  color: var(--soft);
+  margin-top: 14px;
+}
+.slot {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 10px;
+  min-height: 260px;
+  padding: 28px;
+  border: 2px dashed var(--soft);
+  border-radius: 6px;
+}
+
+/* Choose the parts */
+.parts {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 28px 24px;
+  margin-top: 32px;
+}
+fieldset {
+  border: 0;
+  padding: 0;
+  margin: 0;
+}
+legend {
+  padding: 0;
+  margin-bottom: 8px;
+  font:
+    600 22px/1.1 "Barlow Semi Condensed",
+    Barlow,
+    system-ui,
+    sans-serif;
+}
+fieldset label {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 48px;
+  padding: 6px 14px;
+  margin-top: 6px;
+  border-radius: 6px;
+  background: var(--panel);
+  cursor: pointer;
+}
+fieldset input {
+  flex: none;
+  width: 20px;
+  height: 20px;
+  margin: 0;
+  accent-color: var(--link);
+}
+fieldset label:has(:checked) {
+  background: var(--enamel);
+  color: #fff;
+}
+fieldset label:has(:checked) input {
+  accent-color: #8fdcd2;
+}
+fieldset label:has(:focus-visible) {
+  outline: 3px solid var(--link);
+  outline-offset: 2px;
+}
+fieldset label:has(:disabled) {
+  background: none;
+  box-shadow: inset 0 0 0 1px var(--line);
+  color: var(--soft);
+  cursor: not-allowed;
+}
+.setup {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.5fr);
+  gap: 24px clamp(28px, 4vw, 56px);
+  margin-top: 36px;
+}
+.setup .cmd {
+  margin-top: 8px;
+}
+.setup .cmd + p {
+  margin-top: 20px;
+}
+.setup ul {
+  padding-left: 20px;
+  margin: 10px 0 0;
+}
+.setup li {
+  margin-top: 6px;
+}
+
+/* Safety */
+.safe {
+  background: var(--enamel);
+  color: #fff;
+}
+.safe a {
+  color: #fff;
+}
+.safe .lead {
+  color: #d5e7e4;
+}
+.facts {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 30px clamp(24px, 3.4vw, 48px);
+  margin-top: 36px;
+}
+.facts p {
+  margin-top: 8px;
+  color: #e3efed;
+}
+.limits {
+  margin-top: 40px;
+  padding: 22px 26px;
+  border-radius: 6px;
+  background: var(--enamel-dark);
+}
+.limits ul {
+  padding-left: 20px;
+  margin-top: 8px;
+}
+.limits li {
+  margin-top: 6px;
+  max-width: 90ch;
+}
+
+/* More, and the end */
+.more {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0 clamp(28px, 4vw, 56px);
+  margin-top: 26px;
+}
+.more > div {
+  padding: 18px 0 20px;
+  border-top: 1px solid var(--line);
+}
+.more p {
+  margin-top: 4px;
+}
+footer {
+  background: var(--panel);
+}
+footer .pair {
+  margin-top: 0;
+}
+footer ul {
+  list-style: none;
+  padding: 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 26px;
+}
+footer li a {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+}
+footer p + p {
+  margin-top: 12px;
+}
+
+@media (max-width: 960px) {
+  .parts {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .steps,
+  .facts {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .intro,
+  .pair,
+  .setup {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+@media (max-width: 600px) {
+  .line.wide {
+    display: none;
+  }
+  .line.tall {
+    display: block;
+  }
+  .steps,
+  .facts,
+  .more,
+  .parts {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .cmd pre {
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+  }
+  nav {
+    gap: 0 20px;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
+  }
+  .belt {
+    animation: none;
+  }
+}

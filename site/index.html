@@ -1,0 +1,727 @@
+<!doctype html>
+<html lang="en-GB">
+  <head>
+    <meta charset="utf-8" />
+    <title>Ash software factory</title>
+    <meta
+      name="claude:search"
+      content="The home page of Ash, an open source software factory that turns tickets into reviewed pull requests. It explains the steps, shows a real result, lets you choose a tracker, code host, coding agent and sandbox to get the set-up commands, and says how Ash stays safe. Teal and white, with a drawn factory line."
+    />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta
+      name="description"
+      content="Ash is an open source software factory that turns tickets into reviewed pull requests, in any language or framework."
+    />
+    <link rel="icon" href="icon.svg" type="image/svg+xml" />
+    <link rel="stylesheet" href="style.css" />
+  </head>
+  <body>
+    <a class="skip" href="#main">Skip to the content</a>
+    <svg width="0" height="0" style="position: absolute" aria-hidden="true">
+      <defs>
+        <linearGradient id="glass" x1="0" y1="0" x2="0" y2="1">
+          <stop stop-color="#1c7f80" />
+          <stop offset="1" stop-color="#0b4347" />
+        </linearGradient>
+        <linearGradient id="body" x1="0" y1="0" x2="0" y2="1">
+          <stop stop-color="#eaf5f1" />
+          <stop offset="1" stop-color="#bcd6ce" />
+        </linearGradient>
+        <g id="ticket">
+          <path d="M8 10h122v86H8z" fill="#083a3e" opacity=".45" />
+          <path d="M0 0h122v86H0z" fill="#ffd02e" />
+          <path d="M0 0h122v14H0z" fill="#e5b400" />
+          <path d="M14 50h92M14 62h92M14 74h56" stroke="#10292b" stroke-width="4" opacity=".55" />
+          <text x="14" y="38" fill="#10292b">Your ticket</text>
+        </g>
+        <g id="sheet">
+          <path d="M8 10h130v150H8z" fill="#083a3e" opacity=".45" />
+          <path d="M0 0h130v150H0z" fill="#fff" />
+          <text x="14" y="28" fill="#10292b">Pull request</text>
+          <path d="M14 42h100M14 54h76" stroke="#10292b" stroke-width="4" opacity=".4" />
+          <path
+            d="M14 78l6 6 11-13M14 104l6 6 11-13M14 130l6 6 11-13"
+            fill="none"
+            stroke="#0d5257"
+            stroke-width="5"
+          />
+          <path d="M42 80h70M42 106h58M42 132h66" stroke="#10292b" stroke-width="4" opacity=".4" />
+        </g>
+        <g id="plan">
+          <path d="M0 0h140v118H0z" fill="#7fa9a1" />
+          <path d="M6 6h128v106H6z" fill="url(#glass)" />
+          <path d="M30 24h80v74H30z" fill="#fff" />
+          <path d="M30 24h80v10H30z" fill="#cfe3dd" />
+          <path
+            d="M42 48h22v16H42zM76 48h22v16H76zM59 76h22v14H59z"
+            fill="none"
+            stroke="#0d5257"
+            stroke-width="3"
+          />
+          <path d="M53 64v6h34v-6M70 70v6" fill="none" stroke="#0d5257" stroke-width="3" />
+        </g>
+        <g id="build">
+          <path d="M0 0h140v118H0z" fill="#7fa9a1" />
+          <path d="M6 6h128v106H6z" fill="url(#glass)" />
+          <path d="M78 92h22v14H78zM102 92h22v14h-22zM90 76h22v14H90z" fill="#fff" />
+          <path d="M90 86h22v4H90zM78 102h22v4H78zM102 102h22v4h-22z" fill="#a9c4bd" />
+          <path d="M14 106h34v-10H14z" fill="#cfe3dd" />
+          <path
+            d="M31 96V52l34-26 32 14"
+            fill="none"
+            stroke="#cfe3dd"
+            stroke-width="10"
+            stroke-linejoin="round"
+          />
+          <circle cx="31" cy="54" r="8" fill="#0d5257" />
+          <circle cx="65" cy="27" r="8" fill="#0d5257" />
+          <path d="M97 38v12M86 62V50h24v12" fill="none" stroke="#cfe3dd" stroke-width="5" />
+          <path d="M89 56h18v12H89z" fill="#fff" />
+        </g>
+        <g id="check">
+          <path d="M0 0h140v118H0z" fill="#7fa9a1" />
+          <path d="M6 6h128v106H6z" fill="url(#glass)" />
+          <circle cx="70" cy="64" r="40" fill="#fff" />
+          <path d="M42 76a30 30 0 1 1 56 0" fill="none" stroke="#a9c4bd" stroke-width="8" />
+          <path d="M81 36a30 30 0 0 1 17 40" fill="none" stroke="#0d5257" stroke-width="8" />
+          <path d="M70 66l18-15" stroke="#10292b" stroke-width="5" stroke-linecap="round" />
+          <circle cx="70" cy="66" r="6" fill="#10292b" />
+        </g>
+        <g id="review">
+          <path d="M0 0h140v118H0z" fill="#7fa9a1" />
+          <path d="M6 6h128v106H6z" fill="url(#glass)" />
+          <path d="M34 20h72v84H34z" fill="#fff" />
+          <path
+            d="M44 34h52M44 46h40M44 58h52M44 70h34M44 82h46"
+            stroke="#a9c4bd"
+            stroke-width="4"
+          />
+          <circle cx="52" cy="48" r="18" fill="#dff3ee" stroke="#10292b" stroke-width="5" />
+          <path d="M39 61L24 78" stroke="#10292b" stroke-width="8" stroke-linecap="round" />
+          <path d="M44 46h16M44 53h10" stroke="#0d5257" stroke-width="3" />
+          <circle cx="90" cy="72" r="18" fill="#dff3ee" stroke="#10292b" stroke-width="5" />
+          <path d="M103 85l15 16" stroke="#10292b" stroke-width="8" stroke-linecap="round" />
+          <path d="M82 70h16M82 77h10" stroke="#0d5257" stroke-width="3" />
+        </g>
+        <g id="lever">
+          <path d="M-22 0h44v14h-44z" fill="#10292b" />
+          <path d="M0 0L18-46" stroke="#e5b400" stroke-width="9" stroke-linecap="round" />
+          <circle cx="19" cy="-50" r="14" fill="#ffd02e" />
+          <circle cx="15" cy="-55" r="4" fill="#fff" opacity=".7" />
+        </g>
+      </defs>
+    </svg>
+    <header class="top">
+      <nav aria-label="Main">
+        <a class="name" href="#main">Ash</a><a href="#set-up">Set it up</a
+        ><a href="#safety">Safety</a
+        ><a href="https://github.com/steview/ash/blob/main/docs/README.md">Docs</a
+        ><a href="https://github.com/steview/ash">GitHub</a>
+      </nav>
+      <div class="intro">
+        <h1>Ash turns tickets into reviewed pull requests</h1>
+        <div class="start">
+          <p>
+            It is a software factory you run yourself, for any language or framework. You write the
+            ticket, approve the plan and merge the result. Agents do the work in between.
+          </p>
+          <div class="cmd">
+            <pre tabindex="0">npm install --global @steview/ash</pre>
+            <button type="button">Copy</button>
+          </div>
+          <p>Free and open source. Early: it isn't at version 1 yet.</p>
+        </div>
+      </div>
+      <svg class="line wide" viewBox="0 0 1280 372" role="img" aria-labelledby="pic">
+        <title id="pic">
+          A factory line. Your ticket goes in on the left, passes through windows marked plan,
+          build, check and review, and comes out as a pull request. The ticket, a lever marked
+          approve and a button marked merge are yellow, because they are yours.
+        </title>
+        <path d="M0 306h1280v66H0z" fill="#083a3e" />
+        <path d="M0 300h1280v42H0z" fill="#062c2f" />
+        <circle cx="20" cy="321" r="9" fill="#7fa9a1" />
+        <circle cx="20" cy="321" r="3" fill="#083a3e" />
+        <circle cx="80" cy="321" r="9" fill="#7fa9a1" />
+        <circle cx="80" cy="321" r="3" fill="#083a3e" />
+        <circle cx="140" cy="321" r="9" fill="#7fa9a1" />
+        <circle cx="140" cy="321" r="3" fill="#083a3e" />
+        <circle cx="200" cy="321" r="9" fill="#7fa9a1" />
+        <circle cx="200" cy="321" r="3" fill="#083a3e" />
+        <circle cx="260" cy="321" r="9" fill="#7fa9a1" />
+        <circle cx="260" cy="321" r="3" fill="#083a3e" />
+        <circle cx="320" cy="321" r="9" fill="#7fa9a1" />
+        <circle cx="320" cy="321" r="3" fill="#083a3e" />
+        <circle cx="380" cy="321" r="9" fill="#7fa9a1" />
+        <circle cx="380" cy="321" r="3" fill="#083a3e" />
+        <circle cx="440" cy="321" r="9" fill="#7fa9a1" />
+        <circle cx="440" cy="321" r="3" fill="#083a3e" />
+        <circle cx="500" cy="321" r="9" fill="#7fa9a1" />
+        <circle cx="500" cy="321" r="3" fill="#083a3e" />
+        <circle cx="560" cy="321" r="9" fill="#7fa9a1" />
+        <circle cx="560" cy="321" r="3" fill="#083a3e" />
+        <circle cx="620" cy="321" r="9" fill="#7fa9a1" />
+        <circle cx="620" cy="321" r="3" fill="#083a3e" />
+        <circle cx="680" cy="321" r="9" fill="#7fa9a1" />
+        <circle cx="680" cy="321" r="3" fill="#083a3e" />
+        <circle cx="740" cy="321" r="9" fill="#7fa9a1" />
+        <circle cx="740" cy="321" r="3" fill="#083a3e" />
+        <circle cx="800" cy="321" r="9" fill="#7fa9a1" />
+        <circle cx="800" cy="321" r="3" fill="#083a3e" />
+        <circle cx="860" cy="321" r="9" fill="#7fa9a1" />
+        <circle cx="860" cy="321" r="3" fill="#083a3e" />
+        <circle cx="920" cy="321" r="9" fill="#7fa9a1" />
+        <circle cx="920" cy="321" r="3" fill="#083a3e" />
+        <circle cx="980" cy="321" r="9" fill="#7fa9a1" />
+        <circle cx="980" cy="321" r="3" fill="#083a3e" />
+        <circle cx="1040" cy="321" r="9" fill="#7fa9a1" />
+        <circle cx="1040" cy="321" r="3" fill="#083a3e" />
+        <circle cx="1100" cy="321" r="9" fill="#7fa9a1" />
+        <circle cx="1100" cy="321" r="3" fill="#083a3e" />
+        <circle cx="1160" cy="321" r="9" fill="#7fa9a1" />
+        <circle cx="1160" cy="321" r="3" fill="#083a3e" />
+        <circle cx="1220" cy="321" r="9" fill="#7fa9a1" />
+        <circle cx="1220" cy="321" r="3" fill="#083a3e" />
+        <path
+          class="belt"
+          d="M0 304h1280"
+          stroke="#cfe3dd"
+          stroke-width="8"
+          stroke-dasharray="30 6"
+        />
+        <use href="#ticket" x="62" y="212" />
+        <path d="M250 84h700v216H250z" fill="url(#body)" />
+        <path d="M250 84h700v12H250z" fill="#fff" />
+        <path d="M250 276h700v24H250z" fill="#7fa9a1" />
+        <path d="M232 196h36v104h-36zM932 130h36v170h-36z" fill="#10292b" />
+        <path d="M760 84V44h34v40zM812 84V58h34v26z" fill="#a9c4bd" />
+        <path d="M754 36h46v12h-46zM806 50h46v12h-46z" fill="#eaf5f1" />
+        <g transform="translate(286 112)">
+          <use href="#plan" />
+          <text x="70" y="146" text-anchor="middle" fill="#10292b">Plan</text>
+        </g>
+        <g transform="translate(452 112)">
+          <use href="#build" />
+          <text x="70" y="146" text-anchor="middle" fill="#10292b">Build</text>
+        </g>
+        <g transform="translate(618 112)">
+          <use href="#check" />
+          <text x="70" y="146" text-anchor="middle" fill="#10292b">Check</text>
+        </g>
+        <g transform="translate(784 112)">
+          <use href="#review" />
+          <text x="70" y="146" text-anchor="middle" fill="#10292b">Review</text>
+        </g>
+        <use href="#lever" x="439" y="70" />
+        <text x="482" y="28" fill="#ffd02e">Approve</text>
+        <use href="#sheet" x="1000" y="148" />
+        <path d="M1184 244h52v56h-52z" fill="#10292b" />
+        <path d="M1188 228h44v16h-44z" fill="#e5b400" />
+        <ellipse cx="1210" cy="228" rx="22" ry="9" fill="#ffd02e" />
+        <text x="1210" y="206" text-anchor="middle" fill="#ffd02e">Merge</text>
+      </svg>
+      <svg class="line tall" viewBox="0 0 360 620" role="img" aria-labelledby="pic2">
+        <title id="pic2">
+          A factory machine. Your ticket goes in at the top, passes through windows marked plan,
+          build, check and review, and comes out at the bottom as a pull request. The ticket, a
+          lever marked approve and a button marked merge are yellow, because they are yours.
+        </title>
+        <path d="M0 572h360v48H0z" fill="#083a3e" />
+        <use href="#ticket" x="44" y="6" />
+        <path d="M24 76h162v22H24z" fill="#10292b" />
+        <path d="M16 96h328v328H16z" fill="url(#body)" />
+        <path d="M16 96h328v10H16z" fill="#fff" />
+        <path d="M16 406h328v18H16z" fill="#7fa9a1" />
+        <g transform="translate(34 116)">
+          <use href="#plan" />
+          <text x="70" y="146" text-anchor="middle" fill="#10292b">Plan</text>
+        </g>
+        <g transform="translate(186 116)">
+          <use href="#build" />
+          <text x="70" y="146" text-anchor="middle" fill="#10292b">Build</text>
+        </g>
+        <g transform="translate(34 266)">
+          <use href="#check" />
+          <text x="70" y="136" text-anchor="middle" fill="#10292b">Check</text>
+        </g>
+        <g transform="translate(186 266)">
+          <use href="#review" />
+          <text x="70" y="136" text-anchor="middle" fill="#10292b">Review</text>
+        </g>
+        <use href="#lever" x="236" y="82" />
+        <text x="276" y="40" fill="#ffd02e">Approve</text>
+        <path d="M0 570h360v42H0z" fill="#062c2f" />
+        <circle cx="20" cy="591" r="9" fill="#7fa9a1" />
+        <circle cx="20" cy="591" r="3" fill="#083a3e" />
+        <circle cx="80" cy="591" r="9" fill="#7fa9a1" />
+        <circle cx="80" cy="591" r="3" fill="#083a3e" />
+        <circle cx="140" cy="591" r="9" fill="#7fa9a1" />
+        <circle cx="140" cy="591" r="3" fill="#083a3e" />
+        <circle cx="200" cy="591" r="9" fill="#7fa9a1" />
+        <circle cx="200" cy="591" r="3" fill="#083a3e" />
+        <circle cx="260" cy="591" r="9" fill="#7fa9a1" />
+        <circle cx="260" cy="591" r="3" fill="#083a3e" />
+        <circle cx="320" cy="591" r="9" fill="#7fa9a1" />
+        <circle cx="320" cy="591" r="3" fill="#083a3e" />
+        <path
+          class="belt"
+          d="M0 574h360"
+          stroke="#cfe3dd"
+          stroke-width="8"
+          stroke-dasharray="30 6"
+        />
+        <use href="#sheet" x="44" y="420" />
+        <path d="M30 412h170v14H30z" fill="#10292b" />
+        <path d="M246 514h52v56h-52z" fill="#10292b" />
+        <path d="M250 498h44v16h-44z" fill="#e5b400" />
+        <ellipse cx="272" cy="498" rx="22" ry="9" fill="#ffd02e" />
+        <text x="272" y="476" text-anchor="middle" fill="#ffd02e">Merge</text>
+      </svg>
+    </header>
+    <main id="main">
+      <section class="band">
+        <h2>What happens to a ticket</h2>
+        <p class="lead">The yellow steps are yours.</p>
+        <ol class="steps">
+          <li class="you">
+            <h3>You write a ticket</h3>
+            <p>Say what you want and how you'll know it's done, in the tracker you already use.</p>
+          </li>
+          <li>
+            <h3>Ash plans it</h3>
+            <p>
+              An agent reads the code without changing it, then posts a plan on the ticket with a
+              short digest for you.
+            </p>
+          </li>
+          <li class="you">
+            <h3>You approve the plan</h3>
+            <p>
+              Reply with any changes, then add the <code>ash:go</code> label. Small tickets can skip
+              the plan.
+            </p>
+          </li>
+          <li>
+            <h3>Ash builds and checks it</h3>
+            <p>
+              The builder works test first. Then Ash runs your project's own check, because your
+              project says what healthy means.
+            </p>
+          </li>
+          <li>
+            <h3>Ash reviews it</h3>
+            <p>
+              Two more agents read the change: one for code quality, one for whether it does what
+              the ticket asks. The builder fixes what they find.
+            </p>
+          </li>
+          <li class="you">
+            <h3>You read it and merge</h3>
+            <p>
+              The reviewers are agents too, and they can be wrong. The pull request gives you their
+              evidence, so you can judge.
+            </p>
+          </li>
+        </ol>
+      </section>
+      <section class="band result">
+        <h2>What you get to read</h2>
+        <p class="lead">
+          Every pull request has a summary, the results of each check and what both reviewers wrote.
+        </p>
+        <div class="pair">
+          <div class="sheet">
+            <h3>The checks on a real one</h3>
+            <table>
+              <tbody>
+                <tr>
+                  <th scope="row">The project's own check</th>
+                  <td>Passed</td>
+                </tr>
+                <tr>
+                  <th scope="row">Mutation testing on the changed code</th>
+                  <td>No surviving mutants</td>
+                </tr>
+                <tr>
+                  <th scope="row">Secrets in the change</th>
+                  <td>None found</td>
+                </tr>
+                <tr>
+                  <th scope="row">Known vulnerabilities in dependencies</th>
+                  <td>None added; 1 already there</td>
+                </tr>
+                <tr>
+                  <th scope="row">Code quality review</th>
+                  <td>Approved, with evidence</td>
+                </tr>
+                <tr>
+                  <th scope="row">Correctness review</th>
+                  <td>Approved, with evidence</td>
+                </tr>
+                <tr>
+                  <th scope="row">Rounds of fixes before this</th>
+                  <td>2</td>
+                </tr>
+              </tbody>
+            </table>
+            <p class="small">
+              From
+              <a href="https://github.com/steview/ash-sandbox/pull/21"
+                >a pull request on Ash's rehearsal project</a
+              >, 1 January 2027. It was built without a plan to approve, and closed rather than
+              merged because it was a test.
+            </p>
+          </div>
+          <div class="slot" id="recording">
+            <h3>A recording goes here</h3>
+            <p>
+              One ticket, from its plan to its pull request. It hasn't been made yet, and this page
+              shouldn't go live without it.
+            </p>
+            <p>
+              <a href="https://github.com/steview/ash/issues/70">The ticket for the recording</a>
+            </p>
+          </div>
+        </div>
+      </section>
+      <section class="band" id="set-up">
+        <h2>Use the tools you have</h2>
+        <p class="lead">
+          Choose what you use, and the commands below change to match. GitHub and GitLab issues go
+          with code in the same place, and Claude cloud sessions need GitHub and Claude Code.
+        </p>
+        <div class="parts">
+          <fieldset>
+            <legend>Tickets</legend>
+            <label
+              ><input
+                type="radio"
+                name="tickets"
+                value="github"
+                id="tickets-github"
+                checked
+              />GitHub Issues</label
+            ><label
+              ><input type="radio" name="tickets" value="gitlab" id="tickets-gitlab" />GitLab
+              issues</label
+            ><label
+              ><input type="radio" name="tickets" value="linear" id="tickets-linear" />Linear</label
+            ><label><input type="radio" name="tickets" value="jira" id="tickets-jira" />Jira</label>
+          </fieldset>
+          <fieldset>
+            <legend>Code</legend>
+            <label
+              ><input
+                type="radio"
+                name="code"
+                value="github"
+                id="code-github"
+                checked
+              />GitHub</label
+            ><label><input type="radio" name="code" value="gitlab" id="code-gitlab" />GitLab</label
+            ><label
+              ><input
+                type="radio"
+                name="code"
+                value="bitbucket"
+                id="code-bitbucket"
+              />Bitbucket</label
+            >
+          </fieldset>
+          <fieldset>
+            <legend>Coding agent</legend>
+            <label
+              ><input
+                type="radio"
+                name="agent"
+                value="claude-code"
+                id="agent-claude-code"
+                checked
+              />Claude Code</label
+            ><label
+              ><input
+                type="radio"
+                name="agent"
+                value="opencode"
+                id="agent-opencode"
+              />OpenCode</label
+            >
+          </fieldset>
+          <fieldset>
+            <legend>Where agents run</legend>
+            <label
+              ><input
+                type="radio"
+                name="sandbox"
+                value="docker"
+                id="sandbox-docker"
+                checked
+              />Docker</label
+            ><label
+              ><input type="radio" name="sandbox" value="podman" id="sandbox-podman" />Podman</label
+            ><label
+              ><input
+                type="radio"
+                name="sandbox"
+                value="daytona"
+                id="sandbox-daytona"
+              />Daytona</label
+            ><label
+              ><input
+                type="radio"
+                name="sandbox"
+                value="claude-cloud"
+                id="sandbox-claude-cloud"
+              />Claude cloud sessions</label
+            >
+          </fieldset>
+        </div>
+        <p class="small" id="moved" role="status"></p>
+        <div class="setup">
+          <div>
+            <h3>What you need</h3>
+            <ul>
+              <li>Node 22.13 or later, and git</li>
+              <li data-part="sandbox" data-for="docker">
+                Docker, OrbStack, Docker Desktop or Colima
+              </li>
+              <li data-part="sandbox" data-for="podman" hidden>Podman</li>
+              <li data-part="sandbox" data-for="daytona" hidden>
+                A
+                <a href="https://github.com/steview/ash/blob/main/docs/daytona.md">Daytona</a>
+                account, which charges for what a run uses
+              </li>
+              <li data-part="sandbox" data-for="claude-cloud" hidden>
+                A Claude subscription and some
+                <a href="https://github.com/steview/ash/blob/main/docs/cloud-sessions.md"
+                  >set-up on Claude's side</a
+                >, which <code>ash cloud-setup</code> guides you through
+              </li>
+              <li data-part="agent" data-for="claude-code">
+                A Claude subscription or an Anthropic API key
+              </li>
+              <li data-part="agent" data-for="opencode" hidden>
+                A model:
+                <a href="https://github.com/steview/ash/blob/main/docs/coding-agents.md"
+                  >a hosted one, or your own model server</a
+                >
+              </li>
+              <li data-part="tickets" data-for="linear jira" hidden>
+                A key for your tracker. <code>ASH</code> in the commands stands for your project's
+                own key
+              </li>
+              <li data-part="code" data-for="gitlab bitbucket" hidden>
+                An access token for your code host
+              </li>
+            </ul>
+            <p class="small">
+              Each adapter has been used on the real service, but
+              <a href="https://github.com/steview/ash/issues/63">some combinations</a> have only
+              automated tests behind them so far.
+            </p>
+          </div>
+          <div>
+            <p>
+              <b>In your project's folder.</b> Ash asks how it should work here, then lists what is
+              left to do.
+            </p>
+            <div class="cmd">
+              <pre id="init" tabindex="0">ash init --repo owner/name</pre>
+              <button type="button">Copy</button>
+            </div>
+            <p>
+              <b>Try one ticket.</b> The first run posts a plan. Approve it and run this again for
+              the pull request.
+            </p>
+            <div class="cmd">
+              <pre id="run" tabindex="0">ash run owner/name#12</pre>
+              <button type="button">Copy</button>
+            </div>
+            <p class="small">
+              <a href="https://github.com/steview/ash/blob/main/docs/setup.md"
+                >Setting up a project</a
+              >
+              has every step.
+            </p>
+          </div>
+        </div>
+      </section>
+      <section class="band safe" id="safety">
+        <h2>How it stays safe</h2>
+        <p class="lead">
+          Agents run code and read text from strangers, so Ash gives them as little as it can.
+        </p>
+        <div class="facts">
+          <div>
+            <h3>A container of its own</h3>
+            <p>
+              An agent gets the ticket's checkout, its services and nothing else. It has no sign-in
+              for your code host: Ash does all the pushing and posting.
+            </p>
+          </div>
+          <div>
+            <h3>A filtered network</h3>
+            <p>
+              Workers have no route out except Ash's proxy, which allows the agent's own hosts,
+              package registries and what you add. The pull request says what was blocked.
+            </p>
+          </div>
+          <div>
+            <h3>Scans before the push</h3>
+            <p>
+              Each change is scanned for secrets and for vulnerable dependencies. If a sure match
+              for a secret can't be taken out, the branch isn't pushed.
+            </p>
+          </div>
+          <div>
+            <h3>It knows who to listen to</h3>
+            <p>
+              On a public repository anyone can comment. Only comments from people with write access
+              reach an agent, and only they can start a ticket.
+            </p>
+          </div>
+          <div>
+            <h3>It asks instead of guessing</h3>
+            <p>
+              An agent that isn't sure stops, and its question goes on the ticket. Work that doesn't
+              pass opens as a draft.
+            </p>
+          </div>
+          <div>
+            <h3>You merge</h3>
+            <p>Ash opens pull requests. It never merges them.</p>
+          </div>
+        </div>
+        <div class="limits">
+          <h3>Where that is weaker</h3>
+          <ul>
+            <li>
+              In Claude cloud sessions, the network is controlled by your settings there and not by
+              Ash's proxy. Sessions can push, and their work goes to a temporary branch before Ash
+              can scan it.
+            </li>
+            <li>
+              Building the container image isn't held to the network filter. Its files come from
+              your base branch, never from the change.
+            </li>
+            <li>
+              Your code goes to the company whose model you choose, unless you run the model
+              yourself.
+            </li>
+          </ul>
+          <p class="small" style="color: #d5e7e4">
+            More in
+            <a href="https://github.com/steview/ash/blob/main/docs/sandbox-and-network.md"
+              >sandbox and network</a
+            >,
+            <a href="https://github.com/steview/ash/blob/main/docs/security-gate.md"
+              >security gate</a
+            >
+            and
+            <a href="https://github.com/steview/ash/blob/main/docs/who-ash-listens-to.md"
+              >who Ash listens to</a
+            >.
+          </p>
+        </div>
+      </section>
+      <section class="band">
+        <h2>When one ticket isn't enough</h2>
+        <div class="more">
+          <div>
+            <h3>
+              <a href="https://github.com/steview/ash/blob/main/docs/planning-a-feature.md"
+                >Plan a whole feature</a
+              >
+            </h3>
+            <p>
+              Turn a brief into small tickets, across as many repositories as it needs. You read
+              them before any are created.
+            </p>
+          </div>
+          <div>
+            <h3>
+              <a href="https://github.com/steview/ash/blob/main/docs/control-plane.md"
+                >Leave it running</a
+              >
+            </h3>
+            <p>
+              <code>ash serve</code> picks up tickets you have approved and runs them side by side,
+              on your machine or a server.
+            </p>
+          </div>
+          <div>
+            <h3>
+              <a href="https://github.com/steview/ash/blob/main/docs/pull-requests.md"
+                >Comment as you would for a person</a
+              >
+            </h3>
+            <p>
+              Comment on the pull request and add the label again. Ash works through the comments
+              and replies to each.
+            </p>
+          </div>
+          <div>
+            <h3>
+              <a href="https://github.com/steview/ash/blob/main/docs/learning-from-reviews.md"
+                >Teach it your rules</a
+              >
+            </h3>
+            <p>Ash looks at what your reviews corrected, and proposes rules for next time.</p>
+          </div>
+          <div>
+            <h3>
+              <a href="https://github.com/steview/ash/blob/main/docs/control-plane.md#usage-guard"
+                >Keep some usage for yourself</a
+              >
+            </h3>
+            <p>
+              On a Claude subscription, Ash stops starting tickets once 90% of the week's limit is
+              spent. You can change the figure.
+            </p>
+          </div>
+          <div>
+            <h3>
+              <a href="https://github.com/steview/ash/blob/main/docs/screenshots.md"
+                >See what changed</a
+              >
+            </h3>
+            <p>
+              Give Ash a script that takes screenshots, and the pull request shows the ones that
+              changed, before and after.
+            </p>
+          </div>
+        </div>
+      </section>
+    </main>
+    <footer class="band">
+      <div class="pair">
+        <div>
+          <p>
+            Ash is inspired by <a href="https://github.com/andypike/bishop">Bishop</a>, Andy Pike's
+            ticket-driven workflow for Claude Code. It is a separate project and contains none of
+            Bishop's code or text.
+          </p>
+          <p>
+            It has nothing to do with the
+            <a href="https://hexdocs.pm/ash/readme.html">Ash framework for Elixir</a>.
+          </p>
+        </div>
+        <div>
+          <ul>
+            <li>
+              <a href="https://github.com/steview/ash/blob/main/docs/README.md">Documentation</a>
+            </li>
+            <li><a href="https://github.com/steview/ash">GitHub</a></li>
+            <li><a href="https://www.npmjs.com/package/@steview/ash">npm</a></li>
+            <li>
+              <a href="https://github.com/steview/ash/blob/main/LICENSE">Apache 2.0 licence</a>
+            </li>
+          </ul>
+          <p class="small">This page sets no cookies and has no tracking.</p>
+        </div>
+      </div>
+    </footer>
+    <span id="said" class="skip" role="status"></span>
+    <script type="module" src="page.js"></script>
+  </body>
+</html>
