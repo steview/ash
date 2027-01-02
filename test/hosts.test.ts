@@ -40,7 +40,7 @@ describe("naming projects and tickets", () => {
     expect(parseProject("a/b@jira:x").tickets).toEqual({ kind: "jira", key: "X" });
     expect(projectName(parseProject("a/b@jira:x"))).toBe("a/b@jira:X");
     expect(() => parseProject("a/b@trello:X")).toThrow(
-      /@linear:TEAM, @jira:PROJECT or @files:folder/,
+      /@linear:TEAM, @jira:PROJECT, @azure:organisation\/project or @files:folder/,
     );
   });
 

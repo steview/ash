@@ -48,7 +48,7 @@ export interface DoctorInput {
    */
   app?: { bot: string; permissions?: Record<string, string> };
   /**
-   * A project on GitLab or Bitbucket, or with tickets in Linear or Jira, signed in, or the reason
+   * A project on GitLab, Bitbucket or Azure DevOps, or with tickets in Linear or Jira, signed in, or the reason
    * it couldn't be. GitHub projects are checked through `gh` and `repo`.
    */
   hosts?: Hosts | Error;
@@ -326,13 +326,13 @@ async function checkEndpoint(
   }
 }
 
-/** Reads from a GitLab, Bitbucket, Linear or Jira project, as a run would, to show the sign-in works. */
+/** Reads from a project that isn't all on GitHub, as a run would, to show the sign-in works. */
 async function checkHosts(hosts: Hosts | Error, add: (f: Finding) => void): Promise<void> {
   if (hosts instanceof Error) {
     add({
       status: "fail",
       what: hosts.message,
-      fix: "set GITLAB_TOKEN for GitLab, BITBUCKET_TOKEN for Bitbucket, LINEAR_API_KEY for Linear, and JIRA_URL, JIRA_EMAIL and JIRA_API_TOKEN for Jira. Tickets in files need none",
+      fix: "set GITLAB_TOKEN for GitLab, BITBUCKET_TOKEN for Bitbucket, AZURE_DEVOPS_TOKEN for Azure DevOps, LINEAR_API_KEY for Linear, and JIRA_URL, JIRA_EMAIL and JIRA_API_TOKEN for Jira. Tickets in files need none",
     });
     return;
   }

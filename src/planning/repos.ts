@@ -37,11 +37,13 @@ export interface Found {
 
 /** A folder for each repository: its own name, or its whole path where two share a name. */
 export function foldersFor(projects: readonly ProjectSpec[]): string[] {
+  // Azure DevOps allows spaces in names.
+  const plain = (path: string): string => path.replace(/%[\da-f]{2}/gi, "-");
   const name = (p: ProjectSpec): string => splitPath(p.path).repo.toLowerCase();
   return projects.map((p) =>
     projects.filter((q) => name(q) === name(p)).length > 1
-      ? `${p.forge}-${p.path.replaceAll("/", "-")}`
-      : splitPath(p.path).repo,
+      ? `${p.forge}-${plain(p.path).replaceAll("/", "-")}`
+      : plain(splitPath(p.path).repo),
   );
 }
 

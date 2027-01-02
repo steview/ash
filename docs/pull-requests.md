@@ -2,11 +2,13 @@
 
 Everything Ash opens shows which ticket it is for. For ticket 12, "Add serving sizes":
 
-|             | GitHub or GitLab issues                            | Linear or Jira                 |
-| ----------- | -------------------------------------------------- | ------------------------------ |
-| Branch      | `ash/12-add-serving-sizes`                         | `ash/ash-12-add-serving-sizes` |
-| Title       | `(#12) Add serving sizes`                          | `(ASH-12) Add serving sizes`   |
-| Description | starts with a line that closes the ticket on merge | the same                       |
+|             | GitHub or GitLab issues, or Azure DevOps with its code | Linear or Jira                 |
+| ----------- | ------------------------------------------------------ | ------------------------------ |
+| Branch      | `ash/12-add-serving-sizes`                             | `ash/ash-12-add-serving-sizes` |
+| Title       | `(#12) Add serving sizes`                              | `(ASH-12) Add serving sizes`   |
+| Description | starts with a line that closes the ticket on merge     | the same                       |
+
+A work item in Azure Boards for code on another host is `AB#12`, and its branch `ash/ab-12-add-serving-sizes`.
 
 To follow your project's own rules, set any of these under `pulls` in `.ash/config.yml`, on the branch Ash works from. `ash init` asks about the first two, and `ash doctor` shows an example of each.
 
@@ -54,6 +56,7 @@ If the project has its own pull request template, the builder fills it in as its
 - **GitHub:** `pull_request_template.md` (or `.txt`) in `.github/`, the root or `docs/`.
 - **GitLab:** `.gitlab/merge_request_templates/Default.md`.
 - **Bitbucket:** `.bitbucket/pull_request_template.md`.
+- **Azure Repos:** `pull_request_template.md` (or `.txt`) in `.azuredevops/`, `.vsts/`, `docs/` or the root. Ash doesn't read templates for one branch, or the additional ones people can pick.
 
 Name another file with `template`, or turn this off with `template: false`. Ash reads the template from the base branch, so a change can't rewrite the form it is described by.
 
@@ -76,9 +79,9 @@ pulls:
 
 ## When the project's CI fails
 
-**Partly proven.** Ash has read real results from GitHub, with their logs. It hasn't yet fixed CI on a real pull request, or read it on a real GitLab or Bitbucket project.
+**Partly proven.** Ash has read real results from GitHub, with their logs. It hasn't yet fixed CI on a real pull request, or read it on a real GitLab or Bitbucket project, or in Azure Repos.
 
-`ash serve` follows the project's own CI on the latest commit of each pull request it opened: GitHub's checks and commit statuses, GitLab's pipelines, and Bitbucket's builds. When a job fails, the builder gets its name and the useful part of its log, and fixes the cause on the same branch. The change goes through the same checks and reviews as any other, and Ash replies on the pull request with what it did.
+`ash serve` follows the project's own CI on the latest commit of each pull request it opened: GitHub's checks and commit statuses, GitLab's pipelines, Bitbucket's builds, and Azure Pipelines with what other services report to Azure Repos. When a job fails, the builder gets its name and the useful part of its log, and fixes the cause on the same branch. The change goes through the same checks and reviews as any other, and Ash replies on the pull request with what it did.
 
 - **Once for each commit.** Ash first waits for the other jobs to finish, for up to half an hour. It tries each commit once, and each pull request three times. After that it labels the ticket `ash:needs-human` and says there which jobs fail. If the builder finds nothing to change, such as when a service was down, Ash asks at once. Adding `ash:go` to the ticket starts the count again.
 - **Only what the change broke.** A job that also fails on the base branch is left alone, and so is one that is allowed to fail.
@@ -102,6 +105,7 @@ Ash's sign-in needs to read CI results and logs. `ash doctor` warns if it can't:
 | GitHub App                      | Read access to Checks, Actions and Commit statuses, and the Check suite webhook event |
 | GitLab                          | The `api` scope, which Ash needs anyway                                               |
 | Bitbucket                       | The `read:pipeline:bitbucket` scope. Without it, the builder gets no logs             |
+| Azure DevOps                    | The Build (Read) scope                                                                |
 
 ## Good to know
 

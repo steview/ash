@@ -21,7 +21,7 @@ import {
   type Elsewhere,
   type TicketId,
 } from "../hosts/links.js";
-import { parseProject, projectName, ticketsName, type ProjectSpec } from "../hosts/resolve.js";
+import { parseProject, projectName, sharedPlace, type ProjectSpec } from "../hosts/resolve.js";
 import type { Issue, Tracker } from "../hosts/types.js";
 import type { Prompter } from "../project/prompter.js";
 import { rounds } from "../tree/graph.js";
@@ -308,13 +308,12 @@ async function allExist(
   return false;
 }
 
-/** With several repositories in one Linear team or Jira project, a label says which one a ticket is for. */
+/** With several repositories' tickets in one place, a label says which one a ticket is for. */
 function labelsFor(projects: readonly ProjectSpec[]): (p: ProjectSpec) => string[] {
   return (p) => {
     const own = projects.find((q) => key(q) === key(p)) ?? p;
-    const shared = projects.filter(
-      (q) => own.tickets && q.tickets && ticketsName(q.tickets) === ticketsName(own.tickets),
-    );
+    const place = sharedPlace(own);
+    const shared = projects.filter((q) => place && sharedPlace(q) === place);
     return shared.length > 1 ? [own.path] : [];
   };
 }

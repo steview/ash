@@ -95,6 +95,8 @@ function repeatable(url: string, init: RequestInit | undefined): boolean {
   const path = new URL(url).pathname;
   // Adding labels or people an issue already has changes nothing.
   if (/\/issues\/\d+\/(labels|assignees)$/.test(path)) return true;
+  // A search in Azure Boards, which takes its query in the body.
+  if (path.endsWith("/_apis/wit/wiql")) return true;
   // Writing the same file again leaves the same file.
   if (path.endsWith("/files/upload")) return true;
   return (

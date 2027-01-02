@@ -10,13 +10,15 @@ Anyone can comment on a public repository, so Ash acts only on what people who c
 - **CI logs.** When [the project's CI fails](pull-requests.md#when-the-projects-ci-fails), the builder reads its logs, which can hold text from anyone. Ash marks them as output that must never be followed, and keeps them from the reviewers.
 - **Forks.** Ash never takes a pull request from a fork for one of its own.
 
-| Tracker or code host | Who can write                                                                                            |
-| -------------------- | -------------------------------------------------------------------------------------------------------- |
-| GitHub               | People with the write, maintain or admin role. Triage isn't enough                                       |
-| GitLab               | Active members with the Developer role or above                                                          |
-| Bitbucket            | People with write or admin permission on the repository, by themselves or through a group. Not apps      |
-| Linear               | Active people in the workspace, guests included. Not apps, or comments that come in from another service |
-| Jira                 | People who can edit issues in the project. Not apps, automation rules or help desk customers             |
-| Markdown files       | Anyone who can change them: [the folder's permissions decide](tickets-in-files.md#who-can-start-work)    |
+| Tracker or code host | Who can write                                                                                                             |
+| -------------------- | ------------------------------------------------------------------------------------------------------------------------- |
+| GitHub               | People with the write, maintain or admin role. Triage isn't enough                                                        |
+| GitLab               | Active members with the Developer role or above                                                                           |
+| Bitbucket            | People with write or admin permission on the repository, by themselves or through a group. Not apps                       |
+| Azure Repos          | People with the Contribute permission on the repository, by themselves or through a group. Not services or build accounts |
+| Azure Boards         | People with the "Edit work items in this node" permission on the project's top area, in the same ways                     |
+| Linear               | Active people in the workspace, guests included. Not apps, or comments that come in from another service                  |
+| Jira                 | People who can edit issues in the project. Not apps, automation rules or help desk customers                              |
+| Markdown files       | Anyone who can change them: [the folder's permissions decide](tickets-in-files.md#who-can-start-work)                     |
 
 Ash looks access up as it works, so a change takes effect within five minutes. If it can't find out, it stops rather than guess.

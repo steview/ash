@@ -3,6 +3,7 @@ import { join, resolve } from "node:path";
 import { isMap, parseDocument } from "yaml";
 import { openCodeModelProblem } from "../agents/opencode.js";
 import { runtimeFor } from "../docker/docker.js";
+import { azureRepositoryAt } from "../azure/address.js";
 import { parseProject, projectName, type ProjectSpec } from "../hosts/resolve.js";
 import type { Exec } from "../util/exec.js";
 import { readOptional, resolveConfig, type Config } from "./config.js";
@@ -118,6 +119,8 @@ export function projectFromRemote(url: string, gitlabUrl?: string): ProjectSpec 
   if (scp?.[1] && scp[2]) [host, path] = [scp[1], scp[2]];
   else if (URL.canParse(url)) ({ hostname: host, pathname: path } = new URL(url));
   else return undefined;
+  const azure = azureRepositoryAt(url);
+  if (azure) return { forge: "azure", path: azure };
   path = path.replace(/^\/+|\/+$/g, "").replace(/\.git$/, "");
   const own = gitlabUrl && URL.canParse(gitlabUrl) ? new URL(gitlabUrl).hostname : undefined;
   const forge =
@@ -311,19 +314,29 @@ export async function planSetup(
   let project = flags.repo ? parseProject(flags.repo) : facts.project;
   if (ask && !flags.repo) {
     const name = await text("Which project is this? Leave it empty if it isn't on a host yet", {
-      placeholder: "owner/name, gitlab:group/name or bitbucket:workspace/name",
+      placeholder:
+        "owner/name, gitlab:group/name, bitbucket:workspace/name or azure:organisation/project/name",
       ...(project ? { initial: projectName(project) } : {}),
       validate: (v) => (v ? problemWith(() => parseProject(v)) : undefined),
     });
     project = name ? parseProject(name) : undefined;
     if (project && !project.tickets) {
-      const own = { github: "GitHub", gitlab: "GitLab", bitbucket: undefined }[project.forge];
+      const own = {
+        github: "GitHub issues",
+        gitlab: "GitLab issues",
+        bitbucket: undefined,
+        azure: "Azure Boards, in the same project",
+      }[project.forge];
       const where = await ask.select(
         "Where do its tickets live?",
         [
-          ...(own ? [{ value: "own", label: `${own} issues` }] : []),
+          ...(own ? [{ value: "own", label: own }] : []),
           { value: "linear", label: "Linear" },
           { value: "jira", label: "Jira" },
+          {
+            value: "azure",
+            label: project.forge === "azure" ? "Azure Boards, in another project" : "Azure Boards",
+          },
           { value: "files", label: "Markdown files on this machine" },
         ],
         own ? "own" : "jira",
@@ -334,13 +347,15 @@ export async function planSetup(
           {
             jira: "What is the Jira project's key?",
             linear: "What is the Linear team's key?",
+            azure: "Which project in Azure DevOps?",
             files: "Which folder is their backlog folder in?",
           }[where] ?? "",
           {
             placeholder:
-              where === "files"
-                ? "such as . or plans/online-orders"
-                : "the letters before a ticket's number, such as ABC",
+              {
+                azure: "organisation/project",
+                files: "such as . or plans/online-orders",
+              }[where] ?? "the letters before a ticket's number, such as ABC",
             validate: (v) => problemWith(() => parseProject(`${code}@${where}:${v}`)),
           },
         );

@@ -5,6 +5,7 @@ import { readFile, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { z } from "zod";
+import { azureProject } from "../azure/address.js";
 import { hash } from "../docker/images.js";
 import { parseProject, projectName, type ProjectSpec, type TicketsIn } from "../hosts/resolve.js";
 import type { AgentSettings, Config } from "../project/config.js";
@@ -43,7 +44,7 @@ export interface SuiteOptions {
   from: readonly string[];
   /** Repositories there are already. */
   repos: readonly string[];
-  /** Where new repositories go, such as `acme`, `gitlab:acme/shop` or `bitbucket:acme`. */
+  /** Where new repositories go, such as `acme`, `gitlab:acme/shop`, `bitbucket:acme` or `azure:acme/shop`. */
   owner?: string | undefined;
   /** Where tickets go for repositories that don't say yet, when that isn't with their code. */
   tickets?: TicketsIn;
@@ -150,11 +151,13 @@ const keyOf = (text: string): string => {
 
 /** Where new repositories go: `acme`, or `gitlab:acme/shop`. */
 export function parseOwner(text: string): { forge: ProjectSpec["forge"]; owner: string } {
+  const azure = azureProject(/^azure:(.+)$/.exec(text.trim())?.[1] ?? "");
+  if (azure) return { forge: "azure", owner: azure };
   const m = /^(?:(github|gitlab|bitbucket):)?([\w.-]+(?:\/[\w.-]+)*)$/.exec(text.trim());
   const forge = (m?.[1] ?? "github") as ProjectSpec["forge"];
   if (!m?.[2] || (forge !== "gitlab" && m[2].includes("/")))
     throw new Error(
-      `expected an account such as acme, gitlab:group or bitbucket:workspace, got "${text}"`,
+      `expected an account such as acme, gitlab:group, bitbucket:workspace or azure:organisation/project, got "${text}"`,
     );
   return { forge, owner: m[2] };
 }
@@ -386,7 +389,7 @@ async function complete(
     if (owners.length === 1) home = owners[0];
     else if (from.ask) {
       home = await from.ask.text("Which account or organisation will new repositories be in?", {
-        placeholder: "such as acme, gitlab:acme/shop or bitbucket:acme",
+        placeholder: "such as acme, gitlab:acme/shop, bitbucket:acme or azure:acme/shop",
         validate: (v) => {
           try {
             parseOwner(v);

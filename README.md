@@ -60,8 +60,8 @@ Run `ash help` to see everything Ash can do, and `ash help <command>` for a comm
 
 | Part         | Default       | Also                                                                                                                        |
 | ------------ | ------------- | --------------------------------------------------------------------------------------------------------------------------- |
-| Tickets      | GitHub Issues | [GitLab issues, Linear, Jira](docs/trackers-and-code-hosts.md), [Markdown files](docs/tickets-in-files.md)                  |
-| Code         | GitHub        | [GitLab, Bitbucket](docs/trackers-and-code-hosts.md)                                                                        |
+| Tickets      | GitHub Issues | [GitLab issues, Linear, Jira, Azure Boards](docs/trackers-and-code-hosts.md), [Markdown files](docs/tickets-in-files.md)    |
+| Code         | GitHub        | [GitLab, Bitbucket, Azure Repos](docs/trackers-and-code-hosts.md)                                                           |
 | Coding agent | Claude Code   | [OpenCode, with hosted models or your own model server](docs/coding-agents.md)                                              |
 | Sandbox      | Docker        | [Podman](docs/sandbox-and-network.md#runtimes), [Daytona](docs/daytona.md), [Claude cloud sessions](docs/cloud-sessions.md) |
 

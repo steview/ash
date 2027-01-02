@@ -1,9 +1,9 @@
 /**
  * Where Ash's work lives. A tracker holds tickets; a forge holds the code and
- * its pull requests. GitHub and GitLab are both. Linear and Jira are trackers
- * only, and Bitbucket is a forge only, so a team or project in Linear or Jira
- * pairs with a repository on GitHub, GitLab or Bitbucket. Tickets can also be
- * Markdown files in a folder on this machine, paired in the same way.
+ * its pull requests. GitHub, GitLab and Azure DevOps are both. Linear and Jira
+ * are trackers only, and Bitbucket is a forge only, so a team or project in
+ * Linear or Jira pairs with a repository on one of the forges. Tickets
+ * can also be Markdown files in a folder on this machine, paired in the same way.
  *
  * Every host maps its own records onto the shapes below, which follow
  * GitHub's, so the workflow reads one shape whatever the host.
@@ -110,8 +110,8 @@ export interface NewIssue {
 
 /** Where tickets live: read them, comment on them and label them. */
 export interface Tracker {
-  readonly kind: "github" | "gitlab" | "linear" | "jira" | "files";
-  /** How a person names the tracker, such as `steview/ash-sandbox`, `linear:ASH`, `jira:ASH` or `files:/home/ann/plans/orders`. */
+  readonly kind: "github" | "gitlab" | "linear" | "jira" | "azure" | "files";
+  /** How a person names the tracker, such as `steview/ash-sandbox`, `linear:ASH`, `jira:ASH`, `azure:acme/shop` or `files:/home/ann/plans/orders`. */
   readonly name: string;
   /** How a person names a ticket, such as `#12` or `ASH-12`. */
   ticketName(n: number): string;
@@ -200,8 +200,8 @@ export interface RepoMaker {
 
 /** Where the code lives: clone it, push to it and open pull requests on it. */
 export interface Forge {
-  readonly kind: "github" | "gitlab" | "bitbucket";
-  /** `owner/name`, `group/subgroup/name` on GitLab, or `workspace/name` on Bitbucket. */
+  readonly kind: "github" | "gitlab" | "bitbucket" | "azure";
+  /** `owner/name`, `group/subgroup/name` on GitLab, `workspace/name` on Bitbucket, or `organisation/project/name` on Azure DevOps. */
   readonly path: string;
   /** The HTTPS URL git clones and pushes. Credentials never go in it. */
   readonly cloneUrl: string;
@@ -235,7 +235,7 @@ export interface Forge {
   fileUrl(sha: string, path: string): string;
 }
 
-/** The tracker and forge for one project. They are the same host unless tickets live in Linear or Jira. */
+/** The tracker and forge for one project. They are the same host unless tickets live somewhere else. */
 export interface Hosts {
   tracker: Tracker;
   forge: Forge;

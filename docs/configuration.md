@@ -57,7 +57,7 @@ Ash leaves assignees alone unless you set `assign` in `.ash/config.yml`:
 assign: me
 ```
 
-Ash then assigns each ticket when it starts work on it, if nobody has it yet. It never replaces someone. `me` is whoever Ash signs in as, so when several people run Ash on a project, each ticket shows whose Ash is on it. To always use one person, give their name in the tracker instead: a GitHub or GitLab username, or a Linear display name or email. With a [GitHub App](control-plane.md#webhooks-and-a-github-app), Ash can't tell who is running it, so give a name. If someone can't be assigned, Ash logs why and carries on with the ticket.
+Ash then assigns each ticket when it starts work on it, if nobody has it yet. It never replaces someone. `me` is whoever Ash signs in as, so when several people run Ash on a project, each ticket shows whose Ash is on it. To always use one person, give their name in the tracker instead: a GitHub or GitLab username, a Linear display name or email, or the email address of an Azure DevOps account. With a [GitHub App](control-plane.md#webhooks-and-a-github-app), Ash can't tell who is running it, so give a name. If someone can't be assigned, Ash logs why and carries on with the ticket.
 
 ## Ticket statuses
 

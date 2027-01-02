@@ -53,6 +53,13 @@ export function missingSecrets(
       "BITBUCKET_TOKEN",
       "create an API token with scopes for Bitbucket, at id.atlassian.com/manage-profile/security/api-tokens: read and write for repositories and pull requests",
     );
+  if (project?.forge === "azure" || project?.tickets?.kind === "azure") {
+    const code = project.forge === "azure" ? "Code (Read & write), Build (Read), " : "";
+    need(
+      "AZURE_DEVOPS_TOKEN",
+      `create a personal access token for your organisation, in Azure DevOps' user settings, with the scopes ${code}Work Items (Read & write) and Identity (Read)`,
+    );
+  }
   if (project?.tickets?.kind === "linear")
     need("LINEAR_API_KEY", "create a personal API key, in Linear's settings");
   if (project?.tickets?.kind === "jira") {
@@ -68,7 +75,7 @@ export function missingSecrets(
 
 /** The start of the tokens and keys Ash's services give out. */
 const TOKENS =
-  /sk-ant-|sk-proj-|gh[pousr]_[A-Za-z0-9]{8}|github_pat_|glpat-|lin_api_|ATATT3|-----BEGIN|xox[abpr]-/;
+  /sk-ant-|[A-Za-z0-9]{50,}AZDO[A-Za-z0-9]{4}|sk-proj-|gh[pousr]_[A-Za-z0-9]{8}|github_pat_|glpat-|lin_api_|ATATT3|-----BEGIN|xox[abpr]-/;
 
 /** Whether text holds something that must not go in a file people commit. */
 export const looksSecret = (text: string): boolean => TOKENS.test(text);
