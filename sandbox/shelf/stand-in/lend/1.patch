@@ -1,0 +1,119 @@
+diff --git a/README.md b/README.md
+index 908c9e4..a6f0c83 100644
+--- a/README.md
++++ b/README.md
+@@ -7,6 +7,8 @@ A small service for a lending library: its books, over HTTP, kept in Postgres.
+ | `GET /books`      | Lists the books, by title                            |
+ | `POST /books`     | Adds one, from `{ "title": "...", "author": "..." }` |
+ | `GET /books/{id}` | Shows one                                            |
++| `POST /books/{id}/loans` | Lends it, from `{ "borrower": "...", "due": "2027-02-01" }` |
++| `DELETE /books/{id}/loans` | Takes it back |
+ 
+ ```sh
+ docker compose up --detach
+diff --git a/migrations/0002_create_loans.sql b/migrations/0002_create_loans.sql
+new file mode 100644
+index 0000000..43efc15
+--- /dev/null
++++ b/migrations/0002_create_loans.sql
+@@ -0,0 +1,7 @@
++CREATE TABLE loans (
++    id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
++    book_id BIGINT NOT NULL REFERENCES books,
++    borrower TEXT NOT NULL CHECK (borrower <> ''),
++    due DATE NOT NULL,
++    returned DATE
++);
+diff --git a/src/shelf/app.py b/src/shelf/app.py
+index 49ca35a..c01989a 100644
+--- a/src/shelf/app.py
++++ b/src/shelf/app.py
+@@ -2,6 +2,7 @@
+ 
+ from collections.abc import AsyncIterator
+ from contextlib import asynccontextmanager, contextmanager
++from datetime import date
+ from typing import Annotated
+ 
+ from fastapi import Depends, FastAPI, HTTPException
+@@ -22,6 +23,16 @@ class Book(NewBook):
+     id: int
+ 
+ 
++class NewLoan(BaseModel):
++    borrower: Text
++    due: date
++
++
++class Loan(NewLoan):
++    id: int
++    book_id: int
++
++
+ @asynccontextmanager
+ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
+     with contextmanager(connect)() as db:
+@@ -54,3 +65,26 @@ def show_book(book_id: int, db: Db) -> Book:
+     if not row:
+         raise HTTPException(404, "There is no such book")
+     return Book(**row)
++
++
++@app.post("/books/{book_id}/loans", status_code=201)
++def lend_book(book_id: int, loan: NewLoan, db: Db) -> Loan:
++    show_book(book_id, db)
++    row = db.execute(
++        "INSERT INTO loans (book_id, borrower, due) VALUES (%s, %s, %s)"
++        " RETURNING id, book_id, borrower, due",
++        [book_id, loan.borrower, loan.due],
++    ).fetchone()
++    assert row
++    return Loan(**row)
++
++
++@app.delete("/books/{book_id}/loans", status_code=204)
++def take_back(book_id: int, db: Db) -> None:
++    show_book(book_id, db)
++    ended = db.execute(
++        "UPDATE loans SET returned = current_date WHERE book_id = %s AND returned IS NULL",
++        [book_id],
++    )
++    if not ended.rowcount:
++        raise HTTPException(409, "The book isn't out")
+diff --git a/tests/test_loans.py b/tests/test_loans.py
+new file mode 100644
+index 0000000..71857d5
+--- /dev/null
++++ b/tests/test_loans.py
+@@ -0,0 +1,31 @@
++from fastapi.testclient import TestClient
++
++LOAN = {"borrower": "Ada", "due": "2027-02-01"}
++
++
++def add_book(client: TestClient) -> int:
++    return client.post("/books", json={"title": "Emma", "author": "Jane Austen"}).json()["id"]
++
++
++def test_lends_a_book_takes_it_back_and_lends_it_again(client: TestClient) -> None:
++    book = add_book(client)
++    lent = client.post(f"/books/{book}/loans", json=LOAN)
++    assert lent.status_code == 201
++    assert lent.json() == {"id": lent.json()["id"], "book_id": book, **LOAN}
++    assert client.delete(f"/books/{book}/loans").status_code == 204
++    assert client.post(f"/books/{book}/loans", json=LOAN).status_code == 201
++
++
++def test_a_book_is_lent_to_one_person_at_a_time(client: TestClient) -> None:
++    book = add_book(client)
++    client.post(f"/books/{book}/loans", json=LOAN)
++    assert client.post(f"/books/{book}/loans", json=LOAN).status_code == 409
++
++
++def test_only_a_book_that_is_out_comes_back(client: TestClient) -> None:
++    assert client.delete(f"/books/{add_book(client)}/loans").status_code == 409
++
++
++def test_an_unknown_book_cant_be_lent_or_taken_back(client: TestClient) -> None:
++    assert client.post("/books/1/loans", json=LOAN).status_code == 404
++    assert client.delete("/books/1/loans").status_code == 404

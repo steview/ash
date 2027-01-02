@@ -1,0 +1,110 @@
+diff --git a/apps/web/src/App.tsx b/apps/web/src/App.tsx
+index 4c4b963..e4421f0 100644
+--- a/apps/web/src/App.tsx
++++ b/apps/web/src/App.tsx
+@@ -1,12 +1,16 @@
+-import { format, parse, split } from "@tab/money";
++import { format, parse, roundUp, split } from "@tab/money";
+ import { useState } from "react";
+ 
+ export function App() {
+   const [bill, setBill] = useState("");
+   const [people, setPeople] = useState("2");
++  const [whole, setWhole] = useState(false);
+   const pence = parse(bill);
+   const count = /^[1-9]\d?$/.test(people) ? Number(people) : undefined;
+ 
++  const exact = pence === undefined || count === undefined ? undefined : split(pence, count);
++  const { shares, over } = exact && whole ? roundUp(exact) : { shares: exact };
++
+   return (
+     <main>
+       <h1>Split the bill</h1>
+@@ -18,14 +22,21 @@ export function App() {
+         People
+         <input inputMode="numeric" value={people} onChange={(e) => setPeople(e.target.value)} />
+       </label>
+-      {pence === undefined || count === undefined ? (
++      <label>
++        <input type="checkbox" checked={whole} onChange={(e) => setWhole(e.target.checked)} />
++        Round up to whole pounds
++      </label>
++      {shares === undefined ? (
+         <p>Type the bill, and how many of you there are, up to 99.</p>
+       ) : (
+-        <ol aria-label="Shares">
+-          {split(pence, count).map((share, i) => (
+-            <li key={i}>{format(share)}</li>
+-          ))}
+-        </ol>
++        <>
++          <ol aria-label="Shares">
++            {shares.map((share, i) => (
++              <li key={i}>{format(share)}</li>
++            ))}
++          </ol>
++          {over > 0 && <p>{format(over)} left over</p>}
++        </>
+       )}
+     </main>
+   );
+diff --git a/apps/web/test/app.test.tsx b/apps/web/test/app.test.tsx
+index 75680a9..0501e42 100644
+--- a/apps/web/test/app.test.tsx
++++ b/apps/web/test/app.test.tsx
+@@ -26,3 +26,17 @@ test("asks for what is missing", async () => {
+   expect(screen.queryByRole("list")).toBeNull();
+   expect(screen.getByText(/Type the bill/)).toBeDefined();
+ });
++
++test("rounds each share up to a whole pound", async () => {
++  render(<App />);
++  await fill("Bill in pounds", "10");
++  await fill("People", "3");
++  await userEvent.click(screen.getByLabelText("Round up to whole pounds"));
++  expect(shares()).toEqual(["£4.00", "£4.00", "£4.00"]);
++  expect(screen.getByText("£2.00 left over")).toBeDefined();
++
++  await fill("Bill in pounds", "12");
++  await fill("People", "4");
++  expect(shares()).toEqual(["£3.00", "£3.00", "£3.00", "£3.00"]);
++  expect(screen.queryByText(/left over/)).toBeNull();
++});
+diff --git a/packages/money/src/index.ts b/packages/money/src/index.ts
+index 259df97..3470c52 100644
+--- a/packages/money/src/index.ts
++++ b/packages/money/src/index.ts
+@@ -7,6 +7,13 @@ export function split(pence: number, people: number): number[] {
+   return Array.from({ length: people }, (_, i) => (i < extra ? least + 1 : least));
+ }
+ 
++/** Each share rounded up to a whole pound, and what that leaves over. */
++export function roundUp(shares: readonly number[]): { shares: number[]; over: number } {
++  const whole = shares.map((share) => Math.ceil(share / 100) * 100);
++  const sum = (all: readonly number[]): number => all.reduce((a, b) => a + b, 0);
++  return { shares: whole, over: sum(whole) - sum(shares) };
++}
++
+ /** Pence as people read them, such as £12.50. */
+ export const format = (pence: number): string => `£${(pence / 100).toFixed(2)}`;
+ 
+diff --git a/packages/money/test/money.test.ts b/packages/money/test/money.test.ts
+index 69691f9..2bc52e9 100644
+--- a/packages/money/test/money.test.ts
++++ b/packages/money/test/money.test.ts
+@@ -1,5 +1,5 @@
+ import { expect, test } from "vitest";
+-import { format, parse, split } from "../src/index";
++import { format, parse, roundUp, split } from "../src/index";
+ 
+ test("shares add up to the bill, and differ by a penny at most", () => {
+   expect(split(1000, 3)).toEqual([334, 333, 333]);
+@@ -22,3 +22,8 @@ test("only an amount can be typed", () => {
+   expect(parse(" 40 ")).toBe(4000);
+   for (const bad of ["", "-1", "1.234", "ten"]) expect(parse(bad)).toBeUndefined();
+ });
++
++test("rounding up goes to the next whole pound, and says what is left over", () => {
++  expect(roundUp([334, 333, 333])).toEqual({ shares: [400, 400, 400], over: 200 });
++  expect(roundUp([300, 300])).toEqual({ shares: [300, 300], over: 0 });
++});

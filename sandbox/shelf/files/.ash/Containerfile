@@ -1,0 +1,4 @@
+# The image Ash runs this project's tickets in: Python with uv.
+# Add the tools your check needs. Services such as databases go in services.yml.
+FROM docker.io/library/python:3.13-slim
+RUN pip install --no-cache-dir uv

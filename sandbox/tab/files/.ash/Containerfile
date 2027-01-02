@@ -1,0 +1,4 @@
+# The image Ash runs this project's tickets in: Node with corepack, so pnpm and Yarn work.
+# Add the tools your check needs. Services such as databases go in services.yml.
+FROM docker.io/library/node:22-bookworm-slim
+RUN corepack enable

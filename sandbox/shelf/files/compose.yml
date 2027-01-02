@@ -1,0 +1,8 @@
+services:
+  postgres:
+    image: docker.io/library/postgres:17
+    environment:
+      POSTGRES_USER: shelf
+      POSTGRES_PASSWORD: shelf
+    ports:
+      - "5432:5432"

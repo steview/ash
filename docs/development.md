@@ -8,9 +8,21 @@
 
 ## The rehearsal sandbox
 
-[`sandbox/pantry/scenario.yml`](../sandbox/pantry/scenario.yml) describes an epic and its tickets for [`steview/ash-sandbox`](https://github.com/steview/ash-sandbox), a rehearsal repository with a small Rust and Axum API. `ash sandbox reset` puts that repository back to its start: it closes pull requests and issues, resets `main` to the `baseline` tag, deletes every other branch, recreates the epic and tickets with their links, draws the tree, then checks the result.
+Ash rehearses on [`steview/ash-sandbox`](https://github.com/steview/ash-sandbox). Each folder in [`sandbox/`](../sandbox) is a scenario: a small project, with an epic and its tickets.
+
+| Scenario | The project                                                                                        |
+| -------- | -------------------------------------------------------------------------------------------------- |
+| `pantry` | An API in Rust and Axum, with a Postgres database. Its code is the sandbox's `baseline` tag        |
+| `tab`    | A web page in React, in a pnpm workspace with two packages. Its code is in the scenario's `files/` |
+| `shelf`  | A service in Python and FastAPI, with a Postgres database. Its code is in `files/` too             |
+
+`ash sandbox reset sandbox/tab/scenario.yml` puts the sandbox at the start of that scenario: it closes pull requests and issues, makes `main` the scenario's code, deletes every other branch, recreates the epic and tickets with their links, draws the tree, then checks the result. So the sandbox holds one scenario at a time.
 
 It only runs on a repository with the `ash-sandbox` topic, and only with `--yes`. `--tickets-only` recreates the issues and leaves the code alone.
+
+`test/rehearsal.test.ts` does a rehearsal without GitHub or a coding agent. It removes the `.ash` folder from `tab` and `shelf`, checks that `ash init` writes the same one again, and takes three tickets of each through the gate in real containers: one that goes well, one that needs a fix round and one that has a question first. A script takes the agent's place, and applies the patches in the scenario's `stand-in/`. CI runs it. To run it yourself, with Docker: `ASH_TEST_REAL_DOCKER=1 pnpm vitest run test/rehearsal.test.ts`. What it can't show is how a real agent does, so rehearse on the sandbox after a change to the prompts.
+
+When you change a scenario's files, its patches have to apply still.
 
 ## Releasing
 

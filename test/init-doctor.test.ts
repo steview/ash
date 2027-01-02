@@ -5,7 +5,7 @@ import { describe, expect, it } from "vitest";
 import { GitHubError, type GitHub } from "../src/github/client.js";
 import { LABEL_DEFINITIONS } from "../src/github/issues.js";
 import { doctor, renderDoctor } from "../src/project/doctor.js";
-import { detectStacks, initProject } from "../src/project/init.js";
+import { defaultCheck, detectStacks, initProject } from "../src/project/init.js";
 import type { Exec } from "../src/util/exec.js";
 
 const temp = (): Promise<string> => mkdtemp(join(tmpdir(), "ash-init-"));
@@ -22,7 +22,10 @@ describe("ash init", () => {
 
   it("writes an executable check that suits the package manager, and keeps existing files", async () => {
     const dir = await temp();
-    const files = new Set(["package.json", "pnpm-lock.yaml"]);
+    const files = new Map([
+      ["package.json", ""],
+      ["pnpm-lock.yaml", ""],
+    ]);
     const first = await initProject(dir, files);
     expect(first).toMatchObject({
       stack: "Node",
@@ -38,9 +41,76 @@ describe("ash init", () => {
     expect(await readFile(check, "utf8")).toContain("make test");
   });
 
+  const checkOf = (files: Record<string, string>): string => {
+    const at = new Map(Object.entries(files));
+    const stack = detectStacks(at)[0];
+    return stack ? defaultCheck(stack, at) : "";
+  };
+  const scripts = (...names: string[]): string =>
+    JSON.stringify({ scripts: Object.fromEntries(names.map((n) => [n, "x"])) });
+
+  it("checks a Node project with the scripts it has", () => {
+    const lock = { "pnpm-lock.yaml": "" };
+    expect(checkOf({ ...lock, "package.json": scripts("dev", "test", "build", "lint") })).toBe(
+      "pnpm install --frozen-lockfile && pnpm run lint && pnpm run build && pnpm test",
+    );
+    expect(checkOf({ "package-lock.json": "", "package.json": scripts("check", "test") })).toBe(
+      "npm ci && npm run check",
+    );
+    expect(checkOf({ "package.json": "{" })).toBe("npm install --no-package-lock && npm test");
+  });
+
+  it("tests a workspace's packages when nothing at its root does", () => {
+    const none = { test: 'echo "Error: no test specified" && exit 1' };
+    expect(
+      checkOf({
+        "package-lock.json": "",
+        "package.json": JSON.stringify({ scripts: none, workspaces: ["packages/*"] }),
+      }),
+    ).toBe("npm ci && npm test --workspaces --if-present");
+    expect(checkOf({ "pnpm-lock.yaml": "", "pnpm-workspace.yaml": "", "package.json": "{}" })).toBe(
+      "pnpm install --frozen-lockfile && pnpm --recursive test",
+    );
+  });
+
+  it("installs what a Python project's tests need", () => {
+    const pip = (what: string): string =>
+      `python -m pip install --quiet --user ${what} && python -m pytest`;
+    expect(checkOf({ "pyproject.toml": "", "uv.lock": "" })).toBe(
+      "uv sync --locked && uv run --locked pytest",
+    );
+    expect(checkOf({ "pyproject.toml": '[dependency-groups]\ndev = ["pytest"]\n' })).toBe(
+      pip("-e . --group dev"),
+    );
+    expect(
+      checkOf({
+        "pyproject.toml":
+          '[project]\ndev = 1\n[project.optional-dependencies]\ntest = [\n  "pytest",\n]\n',
+      }),
+    ).toBe(pip('-e ".[test]"'));
+    expect(checkOf({ "requirements.txt": "", "requirements-dev.txt": "" })).toBe(
+      pip("-r requirements.txt -r requirements-dev.txt"),
+    );
+  });
+
+  it("starts from the version a project names", () => {
+    const image = (files: Record<string, string>): string => {
+      const at = new Map(Object.entries(files));
+      return detectStacks(at)[0]?.containerfile(at) ?? "";
+    };
+    expect(image({ "package.json": "" })).toContain("node:22-bookworm-slim\nRUN corepack enable");
+    expect(image({ "package.json": "", ".nvmrc": "v26.1.0\n" })).toContain(
+      "node:26-bookworm-slim\nRUN npm install --global corepack && corepack enable",
+    );
+    expect(image({ "package.json": "", ".nvmrc": "lts/*" })).toContain("node:22-");
+    expect(image({ "pyproject.toml": "", ".python-version": "3.12.4\n" })).toContain(
+      "python:3.12-slim",
+    );
+  });
+
   it("leaves a placeholder check that fails when it can't tell the stack", async () => {
     const dir = await temp();
-    expect((await initProject(dir, new Set())).stack).toBe("unknown");
+    expect((await initProject(dir, new Map())).stack).toBe("unknown");
     expect(await readFile(join(dir, ".ash", "check"), "utf8")).toContain("exit 1");
   });
 });
@@ -74,7 +144,7 @@ describe("ash doctor", () => {
 
   async function project(): Promise<string> {
     const dir = await temp();
-    await initProject(dir, new Set(["go.mod"]));
+    await initProject(dir, new Map([["go.mod", ""]]));
     return dir;
   }
 

@@ -1,3 +1,5 @@
+import { parse } from "yaml";
+import { z } from "zod";
 import { connectOne } from "../hosts/connect.js";
 import { LABELS } from "../hosts/labels.js";
 import { projectName, type ProjectSpec } from "../hosts/resolve.js";
@@ -5,7 +7,7 @@ import { allowFiles, isShared } from "./shared.js";
 import type { Exec } from "../util/exec.js";
 import { diagnose } from "./diagnose.js";
 import { renderDoctor, type DoctorReport } from "./doctor.js";
-import { detectStacks, initProject } from "./init.js";
+import { COMPOSE_FILES, detectStacks, initProject, type RootFiles } from "./init.js";
 import { Cancelled, type Prompter } from "./prompter.js";
 import { createSecretsFile, missingSecrets, secretsFile } from "./secrets.js";
 import { planSetup, readFacts, type InitFlags, type Plan } from "./wizard.js";
@@ -21,6 +23,29 @@ export interface SetUpDeps {
   diagnose?: (dir: string, project?: ProjectSpec) => Promise<DoctorReport>;
 }
 
+/** What to do about the services a project's check needs, which Ash can't tell for itself. */
+function servicesStep(files: RootFiles): string {
+  for (const name of COMPOSE_FILES) {
+    const images = composeImages(files.get(name) ?? "");
+    if (images.length)
+      return `Ash doesn't read ${name}, which starts ${images.join(" and ")}: add what the check needs of it in .ash/services.yml, with the address the check looks for under worker_env.`;
+  }
+  return "If the check needs a database or another service, add it in .ash/services.yml.";
+}
+
+/** The ready-made images a compose file starts, by the name of each service. */
+function composeImages(text: string): string[] {
+  const shape = z.object({
+    services: z.record(z.string(), z.object({ image: z.string().optional() })),
+  });
+  try {
+    const { services } = shape.parse(parse(text));
+    return Object.entries(services).flatMap(([n, s]) => (s.image ? [`${n} (${s.image})`] : []));
+  } catch {
+    return [];
+  }
+}
+
 /**
  * `ash init`: works out the settings, writes `.ash/`, adds the labels, then
  * says what is left to do. False if it stopped, or couldn't add the labels.
@@ -32,7 +57,11 @@ export async function setUp(dir: string, flags: InitFlags, deps: SetUpDeps): Pro
   say(
     stack
       ? `Setting up Ash in ${facts.root}. Looks like a ${stack} project.${others.length ? ` Also found ${others.join(", ")}: add what it needs to .ash/Containerfile and .ash/check.` : ""}`
-      : `Setting up Ash in ${facts.root}. No stack recognised.`,
+      : `Setting up Ash in ${facts.root}. ${
+          facts.below.length
+            ? `Found ${facts.below.map((b) => `${b.stack} in ${b.folder}`).join(", ")}, and nothing at the root: .ash/Containerfile needs the tools for all of it, and .ash/check has to go into each folder.`
+            : "No stack recognised."
+        }`,
   );
   if (!facts.git)
     say(
@@ -126,7 +155,7 @@ export async function setUp(dir: string, flags: InitFlags, deps: SetUpDeps): Pro
   const name = project ? projectName(project) : "owner/name";
   const shared = [...new Set([...plan.shared, ...(isShared(image) ? [image] : [])])];
   const steps = [
-    `Read .ash/check and ${image}, and change what doesn't match your CI. If the check needs a database or another service, add it in .ash/services.yml.`,
+    `Read .ash/check and ${image}, and change what doesn't match your CI. ${servicesStep(facts.files)}`,
     ...(shared.length
       ? [
           `Keep ${shared.join(" and ")} on every machine that runs Ash, at the same path. Other projects can use ${shared.length > 1 ? "them" : "it"} too: a change there applies to all of them from their next run.`,

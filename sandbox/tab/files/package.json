@@ -1,0 +1,11 @@
+{
+  "name": "tab",
+  "private": true,
+  "packageManager": "pnpm@10.28.0",
+  "scripts": {
+    "dev": "pnpm --filter @tab/web dev",
+    "typecheck": "pnpm --recursive typecheck",
+    "build": "pnpm --recursive --if-present build",
+    "test": "pnpm --recursive test"
+  }
+}

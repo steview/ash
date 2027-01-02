@@ -1,4 +1,5 @@
 import { readFile } from "node:fs/promises";
+import { dirname, join } from "node:path";
 import { parse } from "yaml";
 import { z } from "zod";
 import { deriveStatus, validate, type Tree } from "../tree/graph.js";
@@ -10,12 +11,20 @@ const TicketSchema = z.object({
   blocked_by: z.array(z.string()).default([]),
 });
 
-const ScenarioSchema = z.object({
-  repo: z.string().regex(/^[\w.-]+\/[\w.-]+$/, "repo is owner/name"),
-  baseline: z.string().min(1),
-  epic: z.object({ title: z.string().min(1), body: z.string().min(1) }),
-  tickets: z.array(TicketSchema).min(1),
-});
+const ScenarioSchema = z
+  .object({
+    repo: z.string().regex(/^[\w.-]+\/[\w.-]+$/, "repo is owner/name"),
+    /** The tag in the repository that its code starts from. */
+    baseline: z.string().min(1).optional(),
+    /** The folder with the code to start from, beside the scenario file. */
+    files: z.string().min(1).optional(),
+    epic: z.object({ title: z.string().min(1), body: z.string().min(1) }),
+    tickets: z.array(TicketSchema).min(1),
+  })
+  .strict()
+  .refine((s) => (s.baseline === undefined) !== (s.files === undefined), {
+    error: "give either baseline or files",
+  });
 
 export type Scenario = z.infer<typeof ScenarioSchema>;
 export type ScenarioTicket = z.infer<typeof TicketSchema>;
@@ -24,7 +33,7 @@ export type ScenarioTicket = z.infer<typeof TicketSchema>;
 export async function loadScenario(path: string): Promise<Scenario> {
   const scenario = ScenarioSchema.parse(parse(await readFile(path, "utf8")));
   validate(scenarioTree(scenario));
-  return scenario;
+  return scenario.files ? { ...scenario, files: join(dirname(path), scenario.files) } : scenario;
 }
 
 /** The scenario's tickets as a dependency tree, before any work has started. */

@@ -1,0 +1,91 @@
+diff --git a/apps/web/src/App.tsx b/apps/web/src/App.tsx
+index 4c4b963..32d8a72 100644
+--- a/apps/web/src/App.tsx
++++ b/apps/web/src/App.tsx
+@@ -1,9 +1,10 @@
+-import { format, parse, split } from "@tab/money";
++import { CURRENCIES, type Currency, format, parse, split } from "@tab/money";
+ import { useState } from "react";
+ 
+ export function App() {
+   const [bill, setBill] = useState("");
+   const [people, setPeople] = useState("2");
++  const [currency, setCurrency] = useState<Currency>("pounds");
+   const pence = parse(bill);
+   const count = /^[1-9]\d?$/.test(people) ? Number(people) : undefined;
+ 
+@@ -11,7 +12,15 @@ export function App() {
+     <main>
+       <h1>Split the bill</h1>
+       <label>
+-        Bill in pounds
++        Currency
++        <select value={currency} onChange={(e) => setCurrency(e.target.value as Currency)}>
++          {Object.keys(CURRENCIES).map((name) => (
++            <option key={name}>{name}</option>
++          ))}
++        </select>
++      </label>
++      <label>
++        Bill in {currency}
+         <input inputMode="decimal" value={bill} onChange={(e) => setBill(e.target.value)} />
+       </label>
+       <label>
+@@ -23,7 +32,7 @@ export function App() {
+       ) : (
+         <ol aria-label="Shares">
+           {split(pence, count).map((share, i) => (
+-            <li key={i}>{format(share)}</li>
++            <li key={i}>{format(share, currency)}</li>
+           ))}
+         </ol>
+       )}
+diff --git a/apps/web/test/app.test.tsx b/apps/web/test/app.test.tsx
+index 75680a9..84229ef 100644
+--- a/apps/web/test/app.test.tsx
++++ b/apps/web/test/app.test.tsx
+@@ -26,3 +26,10 @@ test("asks for what is missing", async () => {
+   expect(screen.queryByRole("list")).toBeNull();
+   expect(screen.getByText(/Type the bill/)).toBeDefined();
+ });
++
++test("shows the shares in the currency people choose", async () => {
++  render(<App />);
++  await userEvent.selectOptions(screen.getByLabelText("Currency"), "euros");
++  await fill("Bill in euros", "10");
++  expect(shares()).toEqual(["€5.00", "€5.00"]);
++});
+diff --git a/packages/money/src/index.ts b/packages/money/src/index.ts
+index 259df97..de755aa 100644
+--- a/packages/money/src/index.ts
++++ b/packages/money/src/index.ts
+@@ -7,8 +7,12 @@ export function split(pence: number, people: number): number[] {
+   return Array.from({ length: people }, (_, i) => (i < extra ? least + 1 : least));
+ }
+ 
+-/** Pence as people read them, such as £12.50. */
+-export const format = (pence: number): string => `£${(pence / 100).toFixed(2)}`;
++export const CURRENCIES = { pounds: "£", euros: "€" } as const;
++export type Currency = keyof typeof CURRENCIES;
++
++/** Pence, or cents, as people read them, such as £12.50. */
++export const format = (pence: number, currency: Currency = "pounds"): string =>
++  `${CURRENCIES[currency]}${(pence / 100).toFixed(2)}`;
+ 
+ /** Reads an amount someone typed, such as 12.50, as pence. Undefined if it isn't one. */
+ export function parse(text: string): number | undefined {
+diff --git a/packages/money/test/money.test.ts b/packages/money/test/money.test.ts
+index 69691f9..c490e52 100644
+--- a/packages/money/test/money.test.ts
++++ b/packages/money/test/money.test.ts
+@@ -17,6 +17,10 @@ test("amounts are shown in pounds", () => {
+   expect(format(1250)).toBe("£12.50");
+ });
+ 
++test("amounts can be shown in euros", () => {
++  expect(format(1250, "euros")).toBe("€12.50");
++});
++
+ test("only an amount can be typed", () => {
+   expect(parse("12.5")).toBe(1250);
+   expect(parse(" 40 ")).toBe(4000);

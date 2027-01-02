@@ -1,0 +1,13 @@
+diff --git a/apps/web/src/App.tsx b/apps/web/src/App.tsx
+index e4421f0..764a16d 100644
+--- a/apps/web/src/App.tsx
++++ b/apps/web/src/App.tsx
+@@ -9,7 +9,7 @@ export function App() {
+   const count = /^[1-9]\d?$/.test(people) ? Number(people) : undefined;
+ 
+   const exact = pence === undefined || count === undefined ? undefined : split(pence, count);
+-  const { shares, over } = exact && whole ? roundUp(exact) : { shares: exact };
++  const { shares, over } = exact && whole ? roundUp(exact) : { shares: exact, over: 0 };
+ 
+   return (
+     <main>

@@ -1,0 +1,29 @@
+diff --git a/migrations/0002_create_loans.sql b/migrations/0002_create_loans.sql
+index 43efc15..e5d3df7 100644
+--- a/migrations/0002_create_loans.sql
++++ b/migrations/0002_create_loans.sql
+@@ -5,3 +5,6 @@ CREATE TABLE loans (
+     due DATE NOT NULL,
+     returned DATE
+ );
++
++-- A book can only be lent to one person at a time.
++CREATE UNIQUE INDEX one_open_loan ON loans (book_id) WHERE returned IS NULL;
+diff --git a/src/shelf/app.py b/src/shelf/app.py
+index c01989a..e5cbe12 100644
+--- a/src/shelf/app.py
++++ b/src/shelf/app.py
+@@ -72,10 +72,12 @@ def lend_book(book_id: int, loan: NewLoan, db: Db) -> Loan:
+     show_book(book_id, db)
+     row = db.execute(
+         "INSERT INTO loans (book_id, borrower, due) VALUES (%s, %s, %s)"
++        " ON CONFLICT (book_id) WHERE returned IS NULL DO NOTHING"
+         " RETURNING id, book_id, borrower, due",
+         [book_id, loan.borrower, loan.due],
+     ).fetchone()
+-    assert row
++    if not row:
++        raise HTTPException(409, "The book is out already")
+     return Loan(**row)
+ 
+ 

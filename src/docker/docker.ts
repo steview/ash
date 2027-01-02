@@ -258,7 +258,11 @@ export class Docker {
     return r.stdout + r.stderr;
   }
 
+  /** Removes a network, and first the containers still on it, such as those of a run that was cut off. */
   async removeNetwork(name: string): Promise<void> {
+    const on = ["ps", "--all", "--quiet", "--filter", `network=${name}`];
+    const ids = (await this.execFn(this.bin, on)).stdout.split("\n").filter(Boolean);
+    for (const id of ids) await this.remove(id);
     await this.execFn(this.bin, ["network", "rm", name]);
   }
 

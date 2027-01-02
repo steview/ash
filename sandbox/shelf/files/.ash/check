@@ -1,0 +1,6 @@
+#!/bin/sh
+# Ash runs this from the repository root to decide whether the project is healthy.
+# It must exit 0 on a healthy project. Keep it the same as your CI.
+set -eu
+uv sync --locked
+uv run --locked pytest
