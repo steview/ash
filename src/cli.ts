@@ -813,7 +813,10 @@ ${examples(
   )
   .action(async (dir: string, opts: { epics?: string; yes?: boolean }) => {
     await planning(() =>
-      applyPlan({ dir, ...(opts.epics ? { epics: opts.epics } : {}) }, planningDeps(opts)),
+      applyPlan(
+        { dir, yes: opts.yes ?? false, ...(opts.epics ? { epics: opts.epics } : {}) },
+        planningDeps(opts),
+      ),
     );
   });
 
