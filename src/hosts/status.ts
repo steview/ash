@@ -73,27 +73,51 @@ export function nextStatus(
   return to ? { to } : { why: "there is no status for work in progress it can move to" };
 }
 
-/** Moves a ticket to the status that shows where its work is. Never throws. */
+/** Moves a ticket to the status that shows where its work is, and says whether it did. Never throws. */
 export async function showStep(
   tracker: Tracker,
   n: number,
   step: Showing,
   names: StatusNames | undefined,
   log: (line: string) => void,
-): Promise<void> {
-  if (names === false) return;
+): Promise<boolean> {
+  if (names === false) return false;
   const name = tracker.ticketName(n);
   try {
     const status = await tracker.status(n);
-    if (!status) return;
+    if (!status) return false;
     const { to, why } = nextStatus(status, step, names);
     if (why) log(`${name} stays in ${status.now ? `"${status.now.name}"` : "no status"}: ${why}`);
-    if (!to) return;
+    if (!to) return false;
     await status.move(to);
     log(`Moved ${name} to "${to.name}"`);
+    return true;
   } catch (err) {
     log(
       `Could not update the status of ${name}: ${err instanceof Error ? err.message : String(err)}`,
     );
+    return false;
+  }
+}
+
+/** How long after a ticket goes to review Ash looks at it again, in milliseconds, one after the other. */
+const LOOK_AGAIN_MS = [5_000, 10_000, 15_000];
+
+/**
+ * Trackers that link pull requests from another service, such as Linear, can
+ * have a rule that moves a ticket to In progress when one opens. It runs a few
+ * seconds after Ash's own change, so Ash looks again and puts the ticket back
+ * once. After that, the tracker and its people decide.
+ */
+export async function keepInReview(
+  tracker: Tracker,
+  n: number,
+  names: StatusNames | undefined,
+  log: (line: string) => void,
+  waits: readonly number[] = LOOK_AGAIN_MS,
+): Promise<void> {
+  for (const ms of waits) {
+    await new Promise((r) => setTimeout(r, ms));
+    if (await showStep(tracker, n, "review", names, log)) return;
   }
 }

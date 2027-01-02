@@ -32,7 +32,7 @@ import {
 import { Docker, runtimeFor, type ContainerSpec, type Mount } from "../docker/docker.js";
 import { epicText } from "../hosts/epic.js";
 import { LABELS } from "../hosts/labels.js";
-import { showStep, type Showing } from "../hosts/status.js";
+import { keepInReview, showStep, type Showing } from "../hosts/status.js";
 import {
   isTicketBranch,
   openPullFor,
@@ -178,6 +178,8 @@ export interface RunOptions {
   verbose?: boolean;
   /** For cloud runs: how often to look for a session's results. Default 20 seconds. */
   cloudPollMs?: number;
+  /** How long to wait before each look at whether a ticket is still in review. */
+  lookAgainMs?: readonly number[];
   /** Called after each agent that reports what it used, even if the run then fails. */
   onUsage?: (usage: AgentUsage) => void;
   env?: NodeJS.ProcessEnv;
@@ -418,7 +420,8 @@ export async function runTicket(
   );
   const labels = phase.kind === "plan" ? [LABELS.planning] : [LABELS.running];
   let interrupted = false;
-  const show = (step: Showing): Promise<void> =>
+  let wentToReview = false;
+  const show = (step: Showing): Promise<boolean> =>
     showStep(tracker, ticket.number, step, config.statuses, log);
   try {
     if (opts.publish) {
@@ -464,7 +467,8 @@ export async function runTicket(
     if (opts.publish && !interrupted) {
       await tracker.setLabels(ticket.number, { remove: labels }).catch(() => undefined);
       // A draft still needs work, or a person to say that it doesn't.
-      if (record.outcome === "pr-opened" || (pull && !pull.draft)) await show("review");
+      if (record.outcome === "pr-opened" || (pull && !pull.draft))
+        wentToReview = await show("review");
     }
     await run.tearDown();
     record.endedAt = new Date().toISOString();
@@ -486,6 +490,9 @@ export async function runTicket(
       );
       for (const line of lines) log(line);
     }
+    // Only a tracker apart from the code host hears about pull requests later than Ash.
+    if (wentToReview && tracker.kind !== forge.kind)
+      await keepInReview(tracker, ticket.number, config.statuses, log, opts.lookAgainMs);
   }
   return record;
 }

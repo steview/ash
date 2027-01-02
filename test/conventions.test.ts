@@ -213,6 +213,7 @@ describe("a project's conventions in a run", () => {
     [opened, bodies, pulls, labels] = [[], [], [], ["bug"]];
     status = "Todo";
     moves.length = 0;
+    kind = "github";
   });
 
   let assignees: { login: string }[] = [];
@@ -220,6 +221,9 @@ describe("a project's conventions in a run", () => {
   /** The ticket's own status, and every one it is moved to. */
   let status = "Todo";
   const moves: string[] = [];
+  /** Where the tracker puts the ticket by itself, just after each time it is asked for. */
+  const meddling: string[] = [];
+  let kind = "github";
 
   const go = (build: string): Promise<RunRecord> => {
     const runtime: Exec = async (cmd, args, opts) => {
@@ -239,6 +243,9 @@ describe("a project's conventions in a run", () => {
     const hosts = {
       tracker: {
         name: "o/r",
+        get kind() {
+          return kind;
+        },
         ticketName: (n: number) => `#${String(n)}`,
         getIssue: () =>
           Promise.resolve({
@@ -262,6 +269,7 @@ describe("a project's conventions in a run", () => {
             move: (to: { name: string }) => {
               if (to.name === "Coding") return Promise.reject(new Error("not allowed"));
               moves.push((status = to.name));
+              if (to.name === "In review") status = meddling.shift() ?? status;
               return Promise.resolve();
             },
           });
@@ -309,6 +317,7 @@ describe("a project's conventions in a run", () => {
         publish: true,
         skipPlan: true,
         byHand: true,
+        lookAgainMs: [0, 0, 0],
         env: {},
         agentOverride: {
           provider: "script",
@@ -383,6 +392,18 @@ describe("a project's conventions in a run", () => {
     pulls = [{ ...pull, draft: true }];
     await go(":");
     expect(moves).toEqual(["In progress"]);
+  });
+
+  it("puts a ticket back in review once, when its tracker moves it as the pull request opens", async () => {
+    await configure("");
+    kind = "linear";
+    meddling.push("In progress", "In progress");
+    await go("echo new > home");
+    expect(moves.splice(0)).toEqual(["In progress", "In review", "In review"]);
+    expect(status).toBe("In progress");
+    meddling.push("In progress");
+    await go("echo newer > home");
+    expect(status).toBe("In review");
   });
 
   it("leaves the status alone when told to, and never fails over it", async () => {
