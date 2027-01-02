@@ -36,7 +36,7 @@ export async function setUp(dir: string, flags: InitFlags, deps: SetUpDeps): Pro
   );
   if (!facts.git)
     say(
-      "This isn't a git repository yet. Ash needs one, on GitHub, GitLab or Bitbucket, before it can work.",
+      "This isn't a git repository yet. Ash needs one, on GitHub, GitLab, Bitbucket or Azure DevOps, before it can work.",
     );
 
   let plan: Plan;

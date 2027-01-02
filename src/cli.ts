@@ -75,7 +75,7 @@ program
   )
   .argument(
     "<epic>",
-    "an epic, as owner/name#number, gitlab:group/name#number linear:TEAM-number or jira:PROJECT-number with --repo, or a scenario file with --file",
+    "an epic, as owner/name#number, gitlab:group/name#number, azure:organisation/project/name#number, linear:TEAM-number or jira:PROJECT-number with --repo, or a scenario file with --file",
   )
   .option(
     "--repo <project>",
@@ -118,11 +118,11 @@ program
   )
   .argument(
     "<ticket>",
-    "the ticket, as owner/name#number, gitlab:group/name#number, linear:TEAM-number or jira:PROJECT-number with --repo",
+    "the ticket, as owner/name#number, gitlab:group/name#number, azure:organisation/project/name#number, linear:TEAM-number or jira:PROJECT-number with --repo",
   )
   .option(
     "--repo <project>",
-    "for a ticket in Linear or Jira: the project its code is in, such as owner/name, gitlab:group/name or bitbucket:workspace/name",
+    "for a ticket in Linear or Jira: the project its code is in, such as owner/name, gitlab:group/name, bitbucket:workspace/name or azure:organisation/project/name",
   )
   .option(
     "--no-pr",
@@ -199,7 +199,7 @@ program
   )
   .argument(
     "<project>",
-    "the project, such as owner/name, gitlab:group/name, bitbucket:workspace/name@jira:PROJECT, owner/name@linear:TEAM or owner/name@jira:PROJECT",
+    "the project, such as owner/name, gitlab:group/name, bitbucket:workspace/name@jira:PROJECT, azure:organisation/project/name, owner/name@linear:TEAM, owner/name@jira:PROJECT or owner/name@azure:organisation/project",
   )
   .argument("<pull>", "the number of the merged or closed pull request")
   .option("--no-pr", "don't propose anything: leave the rules on this machine")
@@ -356,7 +356,7 @@ program
   )
   .requiredOption(
     "--repo <project...>",
-    "projects to watch, such as owner/name, gitlab:group/name, bitbucket:workspace/name@jira:PROJECT, owner/name@linear:TEAM or owner/name@jira:PROJECT (repeat or list several)",
+    "projects to watch, such as owner/name, gitlab:group/name, bitbucket:workspace/name@jira:PROJECT, azure:organisation/project/name, owner/name@linear:TEAM, owner/name@jira:PROJECT or owner/name@azure:organisation/project (repeat or list several)",
   )
   .option("--max-runs <n>", "most runs at once, across all repositories", "2")
   .option(
@@ -637,11 +637,11 @@ planningOptions(
     .option("--from <document...>", "Markdown or plain text to work from")
     .option(
       "--repo <project...>",
-      "repositories you have, such as owner/name, gitlab:group/name, bitbucket:workspace/name@jira:PROJECT, owner/name@linear:TEAM or owner/name@jira:PROJECT",
+      "repositories you have, such as owner/name, gitlab:group/name, bitbucket:workspace/name@jira:PROJECT, azure:organisation/project/name, owner/name@linear:TEAM, owner/name@jira:PROJECT or owner/name@azure:organisation/project",
     )
     .option(
       "--owner <account>",
-      "where new repositories would go, such as acme, gitlab:acme/shop or bitbucket:acme",
+      "where new repositories would go, such as acme, gitlab:acme/shop, bitbucket:acme or azure:acme/shop",
     )
     .option("--linear-team <key>", "the Linear team for repositories that don't name one")
     .option("--jira-project <key>", "the same, for a project in Jira"),
@@ -822,7 +822,7 @@ program
   )
   .option(
     "--repo <project>",
-    "the project, such as owner/name, gitlab:group/name, bitbucket:workspace/name@jira:PROJECT, owner/name@linear:TEAM or owner/name@jira:PROJECT (default: from the origin remote)",
+    "the project, such as owner/name, gitlab:group/name, bitbucket:workspace/name@jira:PROJECT, azure:organisation/project/name, owner/name@linear:TEAM, owner/name@jira:PROJECT or owner/name@azure:organisation/project (default: from the origin remote)",
   )
   .option(
     "--config <path>",
@@ -884,7 +884,7 @@ program
   .option("--dir <dir>", "the project's checkout", ".")
   .option(
     "--repo <project>",
-    "the project Ash will work on, such as owner/name, gitlab:group/name, bitbucket:workspace/name@jira:PROJECT, owner/name@linear:TEAM or owner/name@jira:PROJECT",
+    "the project Ash will work on, such as owner/name, gitlab:group/name, bitbucket:workspace/name@jira:PROJECT, azure:organisation/project/name, owner/name@linear:TEAM, owner/name@jira:PROJECT or owner/name@azure:organisation/project",
   )
   .action(async (opts: { dir: string; repo?: string }) => {
     const project = opts.repo ? parseProject(opts.repo) : undefined;

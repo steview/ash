@@ -12,11 +12,12 @@
  *
  * and an epic lists its own under `## Tickets`.
  */
+import { azureProject } from "../azure/address.js";
 import type { Issue, Tracker } from "./types.js";
 
 /** A ticket, wherever it is. */
 export interface TicketId {
-  /** Its tracker, as `Tracker.name` gives it: `owner/name`, `gitlab:group/name`, `linear:TEAM` or `jira:PROJECT`. */
+  /** Its tracker, as `Tracker.name` gives it: `owner/name`, `gitlab:group/name`, `linear:TEAM`, `jira:PROJECT` or `azure:organisation/project`. */
   tracker: string;
   number: number;
 }
@@ -64,6 +65,11 @@ export function nameFrom(from: Tracker, t: TicketId): string {
   return `${own}#${String(t.number)}`;
 }
 
+const inAzure = (path = ""): string | undefined => {
+  const project = azureProject(path);
+  return project && `azure:${project}`;
+};
+
 const PATH = String.raw`[\w.-]+(?:\/[\w.-]+)+`;
 /** Each way to write a ticket, at the start of some text. */
 const SHAPES: readonly [
@@ -93,6 +99,18 @@ const SHAPES: readonly [
     },
   ],
   [
+    /^https:\/\/dev\.azure\.com\/([^/\s)>\]]+\/[^/\s)>\]]+)\/_workitems\/edit\/(\d+)[^\s)>\]]*/i,
+    (m) => inAzure(m[1]),
+  ],
+  [
+    /^https:\/\/([\w-]+\.visualstudio\.com\/(?:DefaultCollection\/)?[^/\s)>\]]+)\/_workitems\/edit\/(\d+)[^\s)>\]]*/i,
+    (m) => inAzure(m[1]?.replace(/\.visualstudio\.com(\/DefaultCollection(?=\/))?/i, "")),
+  ],
+  // With a repository's name or without: work items belong to the project.
+  [/^azure:([^/\s#@]+\/[^/\s#@]+)(?:\/[^/\s#@]+)?#(\d+)\b/i, (m) => inAzure(m[1])],
+  // How GitHub, where Azure Boards is connected to it, names a work item.
+  [/^AB(#)(\d+)\b/i, (_m, home) => (home.kind === "azure" ? home.name : undefined)],
+  [
     /^((?:linear|jira):[a-z][a-z0-9_]*)-(\d+)\b/i,
     (m) =>
       (m[1] ?? "").replace(
@@ -116,7 +134,9 @@ const SHAPES: readonly [
 
 /** How to write a ticket in another's description: short where the tracker links it, else its address. */
 export function refFrom(from: Tracker, t: TicketId, url: string): string {
-  const kind = /^(linear|jira|gitlab):/i.exec(t.tracker)?.[1]?.toLowerCase() ?? "github";
+  const kind = /^(linear|jira|gitlab|azure):/i.exec(t.tracker)?.[1]?.toLowerCase() ?? "github";
+  // Azure DevOps has no short way to write a work item of another project.
+  if (kind === "azure" && !sameTracker(from.name, t.tracker)) return url;
   return kind === from.kind ? nameFrom(from, t) : url;
 }
 

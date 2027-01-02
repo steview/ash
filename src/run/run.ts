@@ -549,7 +549,7 @@ async function learnOne(
 ): Promise<RunRecord> {
   const { tracker, forge } = hosts;
   const log = opts.log ?? (() => undefined);
-  const name = `${forge.path}${forge.kind === "gitlab" ? "!" : "#"}${String(n)}`;
+  const name = `${forge.path}${pullSign(forge)}${String(n)}`;
   const pull = await forge.getPull(n);
   const number = ticketOfPull(pull);
   if (number === undefined) throw new Error(`Ash didn't open ${name}: there's no ticket behind it`);
@@ -650,6 +650,10 @@ async function bringCommit(execFn: Exec, mirror: string, sha: string): Promise<v
   const have = await execFn("git", ["-C", mirror, "cat-file", "-e", `${sha}^{commit}`]);
   if (have.code !== 0) await execFn("git", ["-C", mirror, "fetch", "origin", sha]);
 }
+
+/** What goes before a pull request's number, where the code is. */
+const pullSign = (forge: Forge): string =>
+  forge.kind === "gitlab" || forge.kind === "azure" ? "!" : "#";
 
 /** The most of a diff an agent is given to learn from, in characters. */
 const DIFF_LIMIT = 100_000;
@@ -1670,7 +1674,7 @@ class TicketRun {
       this.record.outcome = "nothing-learnt";
       return;
     }
-    const sign = this.forge.kind === "gitlab" ? "!" : "#";
+    const sign = pullSign(this.forge);
     const link = `[${sign}${String(source.number)}](${source.html_url})`;
     const rules = finishRules(before, written, link);
     for (const rule of rulesChange(before, rules).added) this.log(`New rule: ${rule}`);

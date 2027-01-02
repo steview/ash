@@ -8,18 +8,25 @@
  *   owner/name@jira:ASH         code on GitHub, tickets in Jira project ASH
  *   bitbucket:space/name@jira:ASH
  *                               code on Bitbucket, which has no tickets of its own
+ *   azure:org/project/name      Azure DevOps, for code and tickets. The name can
+ *                               be left out when it is the project's
+ *   owner/name@azure:org/project
+ *                               code on GitHub, tickets in Azure Boards
  *
- * A ticket adds `#<number>`: `owner/name#12`, `gitlab:group/name#12`. A
+ * A ticket adds `#<number>`: `owner/name#12`, `gitlab:group/name#12`,
+ * `azure:org/project/name#12`, `owner/name@azure:org/project#12`. A
  * ticket in Linear or Jira can also be named as they name it, `linear:ASH-12`
  * or `jira:ASH-12`, with the code's project given separately.
  */
 
-export type ForgeKind = "github" | "gitlab" | "bitbucket";
+import { azureProject, azureRepository } from "../azure/address.js";
 
-/** A tracker that holds only tickets, and the team or project in it. */
+export type ForgeKind = "github" | "gitlab" | "bitbucket" | "azure";
+
+/** Where tickets are when that isn't with the code, and the team or project there. */
 export interface TicketsIn {
-  kind: "linear" | "jira";
-  /** The letters before its tickets' numbers, such as `ASH`. */
+  kind: "linear" | "jira" | "azure";
+  /** The letters before its tickets' numbers, such as `ASH`, or `organisation/project` in Azure DevOps. */
   key: string;
 }
 
@@ -33,8 +40,13 @@ export interface ProjectSpec {
 
 const PATH = /^[\w.-]+(?:\/[\w.-]+)+$/;
 
-/** Reads `linear:TEAM` or `jira:PROJECT`. */
+/** Reads `linear:TEAM`, `jira:PROJECT` or `azure:organisation/project`. */
 export function parseTicketsIn(text: string): TicketsIn | undefined {
+  const azure = /^azure:(.+)$/.exec(text)?.[1];
+  if (azure) {
+    const project = azureProject(azure);
+    return project ? { kind: "azure", key: project } : undefined;
+  }
   const m = /^(linear|jira):([A-Za-z][A-Za-z0-9_]*)$/.exec(text);
   return m?.[1] && m[2] ? { kind: m[1] as TicketsIn["kind"], key: m[2].toUpperCase() } : undefined;
 }
@@ -42,19 +54,30 @@ export function parseTicketsIn(text: string): TicketsIn | undefined {
 /** What such a tracker is called: `linear:ASH`. */
 export const ticketsName = (t: TicketsIn): string => `${t.kind}:${t.key}`;
 
+/**
+ * The place a project's tickets are in, where several repositories can share
+ * one. Undefined where each repository has tickets of its own.
+ */
+export function sharedPlace(spec: ProjectSpec): string | undefined {
+  if (spec.tickets) return ticketsName(spec.tickets).toLowerCase();
+  return spec.forge === "azure" ? `azure:${splitPath(spec.path).owner}`.toLowerCase() : undefined;
+}
+
 export function parseProject(text: string): ProjectSpec {
   const [code = "", tracker] = text.split("@");
   if (text.split("@").length > 2) throw new Error(`expected one @ at most in "${text}"`);
   let forge: ForgeKind = "github";
   let path = code;
-  const m = /^(github|gitlab|bitbucket):(.*)$/.exec(code);
+  const m = /^(github|gitlab|bitbucket|azure):(.*)$/.exec(code);
   if (m?.[1] && m[2] !== undefined) {
     forge = m[1] as ForgeKind;
     path = m[2];
   }
-  if (!PATH.test(path) || (forge !== "gitlab" && path.split("/").length !== 2)) {
+  if (forge === "azure") path = azureRepository(path) ?? "";
+  else if (forge !== "gitlab" && path.split("/").length !== 2) path = "";
+  if (forge === "azure" ? !path : !PATH.test(path)) {
     throw new Error(
-      `expected owner/name, gitlab:group/name or bitbucket:workspace/name, which @linear:TEAM or @jira:PROJECT can follow, got "${text}"`,
+      `expected owner/name, gitlab:group/name, bitbucket:workspace/name or azure:organisation/project/name, which @linear:TEAM, @jira:PROJECT or @azure:organisation/project can follow, got "${text}"`,
     );
   }
   const spec: ProjectSpec = { forge, path };
@@ -62,7 +85,7 @@ export function parseProject(text: string): ProjectSpec {
     const tickets = parseTicketsIn(tracker);
     if (!tickets) {
       throw new Error(
-        `expected @linear:TEAM or @jira:PROJECT after the project, got "@${tracker}"`,
+        `expected @linear:TEAM, @jira:PROJECT or @azure:organisation/project after the project, got "@${tracker}"`,
       );
     }
     spec.tickets = tickets;
@@ -88,7 +111,7 @@ export function projectName(spec: ProjectSpec): string {
 export function parseTicket(text: string, repo?: string): { project: ProjectSpec; number: number } {
   const [, place = "", digits] = /^(.+)-(\d+)$/.exec(text) ?? [];
   const tickets = parseTicketsIn(place);
-  if (tickets && digits) {
+  if (tickets && tickets.kind !== "azure" && digits) {
     const what = tickets.kind === "linear" ? "Linear" : "Jira";
     if (!repo) throw new Error(`a ${what} ticket needs --repo, the project its code is in`);
     const project = parseProject(repo);
@@ -102,7 +125,7 @@ export function parseTicket(text: string, repo?: string): { project: ProjectSpec
   const m = /^(.+)#(\d+)$/.exec(text);
   if (!m?.[1] || !m[2]) {
     throw new Error(
-      `expected owner/name#number, gitlab:group/name#number, linear:TEAM-number or jira:PROJECT-number, got "${text}"`,
+      `expected owner/name#number, gitlab:group/name#number, azure:organisation/project/name#number, linear:TEAM-number or jira:PROJECT-number, got "${text}"`,
     );
   }
   if (repo) throw new Error("--repo is only for a ticket in Linear or Jira, such as linear:ASH-12");

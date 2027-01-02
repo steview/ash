@@ -6,13 +6,20 @@
  */
 
 import { Document, isMap, isScalar, parseAllDocuments, YAMLMap } from "yaml";
+import { AZURE_URL, azureRepositoryAt } from "../azure/address.js";
 import { BITBUCKET_URL } from "../bitbucket/host.js";
-import { parseProject, projectName, ticketsName, type ProjectSpec } from "../hosts/resolve.js";
+import {
+  parseProject,
+  projectName,
+  splitPath,
+  ticketsName,
+  type ProjectSpec,
+} from "../hosts/resolve.js";
 
 export interface SuiteRepo {
   /** The component's name, which other components' `dependsOn` use. */
   name: string;
-  /** Where its code is, and the Linear team or Jira project that holds its tickets, if one does. */
+  /** Where its code is, and where its tickets are if that isn't with the code. */
   project: ProjectSpec;
   description: string;
   type: string;
@@ -58,6 +65,10 @@ const gitlabOf = (env: NodeJS.ProcessEnv): string =>
 
 /** The web address of a project's repository. */
 export function repoUrl(p: ProjectSpec, env: NodeJS.ProcessEnv = process.env): string {
+  if (p.forge === "azure") {
+    const { owner, repo } = splitPath(p.path);
+    return `${AZURE_URL}/${owner}/_git/${repo}/`;
+  }
   const site = { github: "https://github.com", gitlab: gitlabOf(env), bitbucket: BITBUCKET_URL };
   return `${site[p.forge]}/${p.path}/`;
 }
@@ -65,6 +76,8 @@ export function repoUrl(p: ProjectSpec, env: NodeJS.ProcessEnv = process.env): s
 /** The project that a source location points into, or undefined if Ash can't use its host. */
 function projectAt(location: string, env: NodeJS.ProcessEnv): ProjectSpec | undefined {
   const url = location.replace(/^url:/, "");
+  const azure = azureRepositoryAt(url);
+  if (azure) return { forge: "azure", path: azure };
   for (const [forge, base] of [
     ["github", "https://github.com"],
     ["gitlab", gitlabOf(env)],
@@ -135,7 +148,7 @@ function readComponent(d: Entity, env: NodeJS.ProcessEnv): SuiteRepo {
   if (!found) {
     throw new CatalogError(
       at
-        ? `${name} is at ${at}, which isn't a GitHub, GitLab or Bitbucket address Ash can use`
+        ? `${name} is at ${at}, which isn't a GitHub, GitLab, Bitbucket or Azure DevOps address Ash can use`
         : `${name} doesn't say where its code is: add the annotation ${SOURCE}, such as url:https://github.com/owner/${name}/`,
     );
   }
@@ -146,7 +159,7 @@ function readComponent(d: Entity, env: NodeJS.ProcessEnv): SuiteRepo {
       project = parseProject(`${projectName(found)}@${tickets}`);
     } catch {
       throw new CatalogError(
-        `${name}'s ${TICKETS} is "${tickets}": write linear:TEAM or jira:PROJECT`,
+        `${name}'s ${TICKETS} is "${tickets}": write linear:TEAM, jira:PROJECT or azure:organisation/project`,
       );
     }
   }

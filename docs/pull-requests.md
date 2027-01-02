@@ -2,11 +2,13 @@
 
 Everything Ash opens shows which ticket it is for. For ticket 12, "Add serving sizes":
 
-|             | GitHub or GitLab issues                            | Linear or Jira                 |
-| ----------- | -------------------------------------------------- | ------------------------------ |
-| Branch      | `ash/12-add-serving-sizes`                         | `ash/ash-12-add-serving-sizes` |
-| Title       | `(#12) Add serving sizes`                          | `(ASH-12) Add serving sizes`   |
-| Description | starts with a line that closes the ticket on merge | the same                       |
+|             | GitHub or GitLab issues, or Azure DevOps with its code | Linear or Jira                 |
+| ----------- | ------------------------------------------------------ | ------------------------------ |
+| Branch      | `ash/12-add-serving-sizes`                             | `ash/ash-12-add-serving-sizes` |
+| Title       | `(#12) Add serving sizes`                              | `(ASH-12) Add serving sizes`   |
+| Description | starts with a line that closes the ticket on merge     | the same                       |
+
+A work item in Azure Boards for code on another host is `AB#12`, and its branch `ash/ab-12-add-serving-sizes`.
 
 To follow your project's own rules, set any of these under `pulls` in `.ash/config.yml`, on the branch Ash works from. `ash init` asks about the first two, and `ash doctor` shows an example of each.
 
@@ -54,6 +56,7 @@ If the project has its own pull request template, the builder fills it in as its
 - **GitHub:** `pull_request_template.md` (or `.txt`) in `.github/`, the root or `docs/`.
 - **GitLab:** `.gitlab/merge_request_templates/Default.md`.
 - **Bitbucket:** `.bitbucket/pull_request_template.md`.
+- **Azure Repos:** `pull_request_template.md` (or `.txt`) in `.azuredevops/`, `.vsts/`, `docs/` or the root. Ash doesn't read templates for one branch, or the additional ones people can pick.
 
 Name another file with `template`, or turn this off with `template: false`. Ash reads the template from the base branch, so a change can't rewrite the form it is described by.
 

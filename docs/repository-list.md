@@ -48,13 +48,13 @@ spec:
 Planning uses the descriptions and `dependsOn` to decide where work belongs and in what order, so those are worth getting right. Two annotations are Ash's own:
 
 - `ash-epics`, on the System: the repository that epics go in. Without it, the first one.
-- `ash-tickets`, on a Component: the Linear team or Jira project that holds the repository's tickets, as `linear:SHOP` or `jira:SHOP`. Without it, they go in the repository's own issues. A Bitbucket repository has none, so it needs this.
+- `ash-tickets`, on a Component: where the repository's tickets are when that isn't with its code: a Linear team, a Jira project or a project in Azure DevOps, as `linear:SHOP`, `jira:SHOP` or `azure:acme/shop`. Without it, they go in the repository's own issues, or for Azure DevOps in its project's work items. A Bitbucket repository has none, so it needs this.
 
 If a repository has a `catalog-info.yaml` of its own, Ash starts from that. It leaves comments and fields it doesn't use as they are.
 
 ## Repositories that don't exist yet
 
-Ash lists the ones it recommends, with what each is for and why it is separate. `--owner acme`, `--owner gitlab:acme/shop` or `--owner bitbucket:acme` says where they would go; otherwise Ash asks.
+Ash lists the ones it recommends, with what each is for and why it is separate. `--owner acme`, `--owner gitlab:acme/shop`, `--owner bitbucket:acme` or `--owner azure:acme/shop` says where they would go; otherwise Ash asks.
 
 **If Ash seems able to create them, it offers**, one at a time. The suggested answer is no, and a new repository is private unless you choose public. `--yes` never creates one.
 

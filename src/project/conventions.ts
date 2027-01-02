@@ -114,7 +114,7 @@ export function branchFor(c: Conventions, t: TicketNames): string {
         .replace(/^\/|\/$/g, "");
   return put(template, {
     key: t.key,
-    ticket: t.ticket.replace(/^#/, ""),
+    ticket: t.ticket.replace("#", ""),
     slug: title,
     type: ticketType(c.types, t.labels),
   });
@@ -149,7 +149,7 @@ export function fillBody(template: string, values: Readonly<Record<string, strin
   return put(present, values).trim();
 }
 
-/** Where GitHub, GitLab and Bitbucket look for a project's own pull request template, in lower case. */
+/** Where each code host looks for a project's own pull request template, in lower case. */
 const TEMPLATE_PLACES = {
   github: [
     ".github/pull_request_template.md",
@@ -161,6 +161,10 @@ const TEMPLATE_PLACES = {
   ],
   gitlab: [".gitlab/merge_request_templates/default.md"],
   bitbucket: [".bitbucket/pull_request_template.md"],
+  azure: [".azuredevops/", ".vsts/", "docs/", ""].flatMap((folder) => [
+    `${folder}pull_request_template.md`,
+    `${folder}pull_request_template.txt`,
+  ]),
 } as const;
 
 /** The folders those places are in, for `git ls-tree`. */
@@ -169,6 +173,8 @@ export const TEMPLATE_FOLDERS = [
   "docs/",
   ".gitlab/merge_request_templates/",
   ".bitbucket/",
+  ".azuredevops/",
+  ".vsts/",
 ] as const;
 
 /** The project's own template among its files, as the forge would pick it. */
