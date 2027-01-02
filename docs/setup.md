@@ -39,4 +39,4 @@ ash init --yes --repo owner/name --check "make test" --commit-name "Your Name" -
 
 ## Checking the set-up
 
-`ash doctor --repo owner/name` checks Node, git, Docker, the GitHub token and its access (or that a GitLab, Bitbucket, Azure DevOps, Linear or Jira project can be read with its token), the labels, the agent's credentials (by name only) and the `.ash/` folder, says how to fix each problem, and prints every setting in effect. It changes nothing.
+`ash doctor --repo owner/name` checks Node, git, Docker, the GitHub token and its access (or that a GitLab, Bitbucket, Azure DevOps, Linear or Jira project can be read with its token, or a folder of tickets read and changed), the labels, the agent's credentials (by name only) and the `.ash/` folder, says how to fix each problem, and prints every setting in effect. It changes nothing.

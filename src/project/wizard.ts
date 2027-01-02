@@ -337,22 +337,25 @@ export async function planSetup(
             value: "azure",
             label: project.forge === "azure" ? "Azure Boards, in another project" : "Azure Boards",
           },
+          { value: "files", label: "Markdown files on this machine" },
         ],
         own ? "own" : "jira",
       );
       if (where !== "own") {
         const code = projectName(project);
         const team = await text(
-          where === "azure"
-            ? "Which project in Azure DevOps?"
-            : where === "jira"
-              ? "What is the Jira project's key?"
-              : "What is the Linear team's key?",
+          {
+            jira: "What is the Jira project's key?",
+            linear: "What is the Linear team's key?",
+            azure: "Which project in Azure DevOps?",
+            files: "Which folder is their backlog folder in?",
+          }[where] ?? "",
           {
             placeholder:
-              where === "azure"
-                ? "organisation/project"
-                : "the letters before a ticket's number, such as ABC",
+              {
+                azure: "organisation/project",
+                files: "such as . or plans/online-orders",
+              }[where] ?? "the letters before a ticket's number, such as ABC",
             validate: (v) => problemWith(() => parseProject(`${code}@${where}:${v}`)),
           },
         );
@@ -718,6 +721,8 @@ export async function planSetup(
   if (flags.labels && !project) throw new Error("--labels needs --repo, to know where to add them");
   const labels =
     project !== undefined &&
+    // In files, a label is only a word.
+    project.tickets?.kind !== "files" &&
     (flags.labels ??
       (ask
         ? await ask.confirm(

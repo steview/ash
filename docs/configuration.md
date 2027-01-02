@@ -71,7 +71,7 @@ statuses:
   review: Peer review
 ```
 
-`statuses: false` leaves statuses alone. Ash never closes or reopens a ticket, and if a status can't be changed, it logs why and carries on. The `ash:` labels stay, because they steer the work. [Each tracker](trackers-and-code-hosts.md#ticket-statuses) has its own conditions.
+`statuses: false` leaves statuses alone. Ash never closes or reopens a ticket, except to mark [one in a file](tickets-in-files.md) done when its pull request is merged, and if a status can't be changed, it logs why and carries on. The `ash:` labels stay, because they steer the work. [Each tracker](trackers-and-code-hosts.md#ticket-statuses) has its own conditions.
 
 ## Project board
 

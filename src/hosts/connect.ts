@@ -13,6 +13,7 @@ import { AzureBoards } from "../azure/boards.js";
 import { AzureDevOps } from "../azure/client.js";
 import { AzureRepos } from "../azure/host.js";
 import { AzureRepoMaker } from "../azure/repos.js";
+import { FilesTracker } from "../files/tracker.js";
 import { GitHub, resolveToken } from "../github/client.js";
 import { GitHubHost } from "../github/host.js";
 import { GitHubRepoMaker } from "../github/repos.js";
@@ -29,6 +30,7 @@ import { retryingFetch, withRetries } from "../util/retry.js";
 import { sameTracker, type Elsewhere } from "./links.js";
 import {
   parseTicketsIn,
+  projectName,
   sharedPlace,
   splitPath,
   whyNoTickets,
@@ -61,6 +63,7 @@ export interface Connected {
  * - Azure DevOps Services: AZURE_DEVOPS_TOKEN, a personal access token.
  * - Linear: LINEAR_API_KEY.
  * - Jira Cloud: JIRA_EMAIL and JIRA_API_TOKEN, on the site at JIRA_URL.
+ * - Markdown files: nothing, as they are on this machine.
  * - A project board: ASH_BOARD_TOKEN, else the sign-in for the tool it is in.
  */
 export async function connect(
@@ -121,11 +124,18 @@ export async function connect(
   const ticketsIn = ({ kind, key }: TicketsIn, sharing?: Sharing, code?: string): Tracker => {
     if (kind === "linear") return new LinearTracker((ln ??= linear()), key, log, sharing);
     if (kind === "jira") return new JiraTracker((jr ??= jira()), key, log, sharing);
+    if (kind === "files") return new FilesTracker(key, { log });
     return new AzureBoards(azure(key), key, {
       codeHere: sameOrganisation(key, code),
       log,
       sharing,
     });
+  };
+  /** Files say which project each ticket is for, so they need its name even when it is the only one. */
+  const filesFor = (spec: ProjectSpec, key: string): Tracker => {
+    const code = ({ forge, path }: ProjectSpec): string => projectName({ forge, path });
+    const all = specs.filter((s) => s.tickets?.kind === "files" && s.tickets.key === key).map(code);
+    return new FilesTracker(key, { project: code(spec), all: [...new Set(all)], log });
   };
 
   const github = specs.filter((s) => s.forge === "github");
@@ -239,7 +249,9 @@ export async function connect(
       throw new Error(`no ${spec.forge} sign-in for ${spec.path}`);
     }
     const tracker = spec.tickets
-      ? ticketsIn(spec.tickets, sharing(spec), spec.forge === "azure" ? spec.path : undefined)
+      ? spec.tickets.kind === "files"
+        ? filesFor(spec, spec.tickets.key)
+        : ticketsIn(spec.tickets, sharing(spec), spec.forge === "azure" ? spec.path : undefined)
       : own;
     repos.push(repo);
     return {

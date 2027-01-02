@@ -332,7 +332,7 @@ async function checkHosts(hosts: Hosts | Error, add: (f: Finding) => void): Prom
     add({
       status: "fail",
       what: hosts.message,
-      fix: "set GITLAB_TOKEN for GitLab, BITBUCKET_TOKEN for Bitbucket, AZURE_DEVOPS_TOKEN for Azure DevOps, LINEAR_API_KEY for Linear, and JIRA_URL, JIRA_EMAIL and JIRA_API_TOKEN for Jira",
+      fix: "set GITLAB_TOKEN for GitLab, BITBUCKET_TOKEN for Bitbucket, AZURE_DEVOPS_TOKEN for Azure DevOps, LINEAR_API_KEY for Linear, and JIRA_URL, JIRA_EMAIL and JIRA_API_TOKEN for Jira. Tickets in files need none",
     });
     return;
   }
@@ -349,7 +349,7 @@ async function checkHosts(hosts: Hosts | Error, add: (f: Finding) => void): Prom
       add({
         status: "fail",
         what: `${what} can't be read: ${message(err)}`,
-        fix: "check the name, and that the token or key can see it",
+        fix: "check the name, and that the token or key can see it, or that the folder is there",
       });
       return;
     }
@@ -361,7 +361,12 @@ async function checkHosts(hosts: Hosts | Error, add: (f: Finding) => void): Prom
     if (!host.checkAccess) continue;
     try {
       await host.checkAccess();
-      add({ status: "ok", what: `${name}: Ash's sign-in can do what a run needs` });
+      add({
+        status: "ok",
+        what: name.startsWith("files:")
+          ? `${name}: Ash can read and change every ticket`
+          : `${name}: Ash's sign-in can do what a run needs`,
+      });
     } catch (err) {
       add({ status: "fail", what: message(err), fix: "change it there, then try again" });
     }

@@ -28,6 +28,7 @@ import { rounds } from "../tree/graph.js";
 import { readInside } from "../util/files.js";
 import type { Suite } from "./catalog.js";
 import {
+  begun,
   EPIC,
   planProblems,
   planTree,
@@ -125,6 +126,11 @@ export async function applyPlan(opts: ApplyOptions, deps: PlanningDeps): Promise
   const { say, ask, env } = deps;
   const { dir } = opts;
   const plan = await readPlan(dir);
+  const started = begun(plan);
+  if (started.length && !plan.tickets.some((t) => t.ticket))
+    throw new Error(
+      `work on ${started.join(", ")} has started from the files in ${dir}, so creating tickets too would do it twice`,
+    );
   const listed = await readInside(dir, CATALOG);
   const suite = listed?.trim() ? readSuite(listed, join(dir, CATALOG), env) : undefined;
   const problems = planProblems(plan, plan.tickets.map((t) => t.repo).filter(Boolean));

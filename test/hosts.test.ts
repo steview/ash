@@ -39,7 +39,9 @@ describe("naming projects and tickets", () => {
     expect(() => parseProject("a/b/c")).toThrow(/owner\/name/);
     expect(parseProject("a/b@jira:x").tickets).toEqual({ kind: "jira", key: "X" });
     expect(projectName(parseProject("a/b@jira:x"))).toBe("a/b@jira:X");
-    expect(() => parseProject("a/b@trello:X")).toThrow(/@linear:TEAM, @jira:PROJECT or @azure/);
+    expect(() => parseProject("a/b@trello:X")).toThrow(
+      /@linear:TEAM, @jira:PROJECT, @azure:organisation\/project or @files:folder/,
+    );
   });
 
   it("reads tickets, including Linear's own names", () => {
@@ -56,7 +58,9 @@ describe("naming projects and tickets", () => {
     expect(() => parseTicket("linear:ASH-1", "o/r@linear:ENG")).toThrow(/names linear:ENG/);
     expect(parseTicket("jira:ASH-3", "o/r").project.tickets).toEqual({ kind: "jira", key: "ASH" });
     expect(() => parseTicket("jira:ASH-1", "o/r@linear:ASH")).toThrow(/names linear:ASH/);
-    expect(() => parseTicket("o/r#1", "o/r")).toThrow(/only for a ticket in Linear or Jira/);
+    expect(() => parseTicket("o/r#1", "o/r")).toThrow(
+      /only for a ticket in Linear, Jira or a file/,
+    );
     expect(splitPath("g/s/a")).toEqual({ owner: "g/s", repo: "a" });
   });
 });

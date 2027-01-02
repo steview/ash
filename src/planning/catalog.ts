@@ -157,6 +157,8 @@ function readComponent(d: Entity, env: NodeJS.ProcessEnv): SuiteRepo {
   if (tickets) {
     try {
       project = parseProject(`${projectName(found)}@${tickets}`);
+      // A folder on one machine means nothing on another.
+      if (project.tickets?.kind === "files") throw new Error("files");
     } catch {
       throw new CatalogError(
         `${name}'s ${TICKETS} is "${tickets}": write linear:TEAM, jira:PROJECT or azure:organisation/project`,

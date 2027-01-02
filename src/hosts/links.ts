@@ -39,6 +39,9 @@ export interface Elsewhere extends Sites {
 /** Trackers that name their tickets `KEY-12`. */
 const KEYED = /^(linear|jira):(.+)$/i;
 const isKeyed = (home: Tracker): boolean => home.kind === "linear" || home.kind === "jira";
+/** Whether `TASK-12` is one of the tickets in a folder of files. */
+const isIn = (home: Tracker, prefix: string): boolean =>
+  home.kind === "files" && home.ticketName(1).toLowerCase() === `${prefix}-1`.toLowerCase();
 
 const within = (url: string, site: string): string | undefined => {
   const base = `${site.replace(/\/+$/, "")}/`;
@@ -125,10 +128,15 @@ const SHAPES: readonly [
     // As the tracker itself reads it: GitLab links group/name#12 to GitLab.
     (m, home) => (home.kind === "gitlab" ? `gitlab:${m[1] ?? ""}` : m[1]),
   ],
-  [/^()#(\d+)\b/, (_m, home) => (isKeyed(home) ? undefined : home.name)],
+  [/^()#(\d+)\b/, (_m, home) => (isKeyed(home) || home.kind === "files" ? undefined : home.name)],
   [
     /^([a-z][a-z0-9_]*)-(\d+)\b/i,
-    (m, home) => (isKeyed(home) ? `${home.kind}:${(m[1] ?? "").toUpperCase()}` : undefined),
+    (m, home) =>
+      isIn(home, m[1] ?? "")
+        ? home.name
+        : isKeyed(home)
+          ? `${home.kind}:${(m[1] ?? "").toUpperCase()}`
+          : undefined,
   ],
 ];
 
