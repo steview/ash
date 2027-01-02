@@ -51,6 +51,13 @@ export interface LimitReading extends UsageLimit {
   readAt: string;
 }
 
+/** A try at fixing the CI of a ticket's pull request, at one commit. */
+export interface CiAttempt {
+  ticket: string;
+  pull: number;
+  sha: string;
+}
+
 interface Row {
   id: number;
   ticket: string;
@@ -125,6 +132,13 @@ export class Store {
         exhausted INTEGER NOT NULL,
         resets_at TEXT NOT NULL,
         read_at TEXT NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS ci_attempts (
+        ticket TEXT NOT NULL,
+        pull INTEGER NOT NULL,
+        sha TEXT NOT NULL,
+        run INTEGER NOT NULL,
+        PRIMARY KEY (ticket, pull, sha, run)
       );
     `);
     // Columns added since the first release, for ledgers made before them.
@@ -312,6 +326,42 @@ export class Store {
       )
       .get(ticket) as unknown as { n: number };
     return row.n;
+  }
+
+  /** Notes that a run was given a pull request's failed CI to fix, at a commit. */
+  addCiAttempt(a: CiAttempt, run: number): void {
+    this.db
+      .prepare("INSERT OR IGNORE INTO ci_attempts (ticket, pull, sha, run) VALUES (?, ?, ?, ?)")
+      .run(a.ticket, a.pull, a.sha, run);
+  }
+
+  /** Whether a run has tried to fix CI at this very commit. One that Ash was stopped in doesn't count. */
+  triedCi(a: CiAttempt): boolean {
+    return (
+      this.db
+        .prepare(
+          `SELECT 1 FROM ci_attempts a JOIN runs r ON r.id = a.run
+             WHERE a.ticket = ? AND a.pull = ? AND a.sha = ?
+               AND coalesce(r.outcome, '') NOT IN ('abandoned', 'cancelled')`,
+        )
+        .get(a.ticket, a.pull, a.sha) !== undefined
+    );
+  }
+
+  /** How many runs have tried to fix a pull request's CI, since a person last released its ticket. An interrupted one counts once it is carried on. */
+  ciAttempts(a: Pick<CiAttempt, "ticket" | "pull">): number {
+    const row = this.db
+      .prepare(
+        `SELECT count(*) AS n FROM ci_attempts a JOIN runs r ON r.id = a.run
+           WHERE a.ticket = ? AND a.pull = ? AND coalesce(r.outcome, '') NOT IN ('cancelled', 'interrupted')`,
+      )
+      .get(a.ticket, a.pull) as unknown as { n: number };
+    return row.n;
+  }
+
+  /** A person has had their say on a ticket, so Ash may try its CI again. */
+  forgetCiAttempts(ticket: string): void {
+    this.db.prepare("DELETE FROM ci_attempts WHERE ticket = ?").run(ticket);
   }
 
   active(): LedgerRow[] {

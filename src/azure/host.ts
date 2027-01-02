@@ -1,3 +1,4 @@
+import type { CiJob } from "../hosts/ci.js";
 import { onlyWriters, once } from "../hosts/trust.js";
 import {
   ticketKeyOf,
@@ -11,6 +12,7 @@ import {
 import { createOnce, sameComment } from "../util/retry.js";
 import { AzureAccess } from "./access.js";
 import { AZURE_URL } from "./address.js";
+import { branchJobs, pullJobs, type BuildsOf } from "./ci.js";
 import { AzureError, nameOf, type AzureDevOps, type AzureUser } from "./client.js";
 import { joinDescription, MORE, splitDescription } from "./markdown.js";
 
@@ -77,6 +79,7 @@ export class AzureRepos implements Forge {
   readonly cloneUrl: string;
   private readonly repo: string;
   private readonly access: AzureAccess;
+  private readonly builds: BuildsOf;
 
   constructor(
     private readonly api: AzureDevOps,
@@ -91,10 +94,16 @@ export class AzureRepos implements Forge {
     const [organisation = "", project = "", name = ""] = path.split("/");
     this.cloneUrl = `${AZURE_URL}/${organisation}/${project}/_git/${name}`;
     this.repo = `/${project}/_apis/git/repositories/${name}`;
+    const ids = once(() => api.get<{ id: string; project: { id: string } }>(this.repo));
+    this.builds = {
+      api,
+      repo: this.repo,
+      project,
+      web: `${AZURE_URL}/${organisation}/${project}`,
+      id: async () => (await ids()).id,
+    };
     const tokens = once(async () => {
-      const { id, project: in_ } = await api.get<{ id: string; project: { id: string } }>(
-        this.repo,
-      );
+      const { id, project: in_ } = await ids();
       return [`repoV2/${in_.id}/${id}`, `repoV2/${in_.id}`, "repoV2"];
     });
     this.access = new AzureAccess(api, {
@@ -314,6 +323,18 @@ export class AzureRepos implements Forge {
   async labelPull(n: number, labels: readonly string[]): Promise<void> {
     for (const name of labels)
       await this.api.request("POST", `${this.pullPath(n)}/labels`, { name });
+  }
+
+  pullCi(pull: PullRequest): Promise<CiJob[]> {
+    return pullJobs(this.builds, pull);
+  }
+
+  async branchCi(branch: string): Promise<CiJob[]> {
+    return branchJobs(this.builds, branch, await this.tip(branch));
+  }
+
+  async checkCi(branch: string): Promise<void> {
+    await this.branchCi(branch);
   }
 
   async readFile(path: string): Promise<string | undefined> {

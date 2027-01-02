@@ -19,7 +19,7 @@ import { readLinks, refFrom } from "../src/hosts/links.js";
 import { parseProject, parseTicket, projectName } from "../src/hosts/resolve.js";
 import type { Sharing } from "../src/hosts/sharing.js";
 import { whyNotReleased } from "../src/hosts/trust.js";
-import { ticketMarker, type Tracker } from "../src/hosts/types.js";
+import { ticketMarker, type PullRequest, type Tracker } from "../src/hosts/types.js";
 import { parseCatalog, repoUrl } from "../src/planning/catalog.js";
 import { foldersFor } from "../src/planning/repos.js";
 import { parseOwner } from "../src/planning/suite.js";
@@ -45,7 +45,7 @@ interface Call {
   body: unknown;
   headers: Record<string, string>;
 }
-type Answer = object | number | ((call: Call) => object | number);
+type Answer = object | number | string | ((call: Call) => object | number);
 
 const person = (id: string) => ({ id, displayName: id.toUpperCase(), uniqueName: `${id}@a.test` });
 const list = (...value: unknown[]) => ({ count: value.length, value });
@@ -123,6 +123,7 @@ function azure(answers: Record<string, Answer>) {
     };
     calls.push(call);
     const found = all[`${call.method} ${call.path}`] ?? 404;
+    if (typeof found === "string") return Promise.resolve(new Response(found));
     const answer =
       typeof found === "function" ? (found as (c: Call) => object | number)(call) : found;
     return Promise.resolve(
@@ -804,6 +805,183 @@ describe("Azure Repos", () => {
   });
 });
 
+describe("CI in Azure DevOps", () => {
+  const BUILDS = "/shop/_apis/build/builds";
+  const request = {
+    number: 4,
+    head: { ref: "ash/12-thing", sha: SHA.head },
+    base: { ref: "main", sha: SHA.base },
+  } as PullRequest;
+  const build = (id: number, pipeline: string, over: object = {}) => ({
+    id,
+    status: "completed",
+    result: "succeeded",
+    sourceBranch: "x",
+    sourceVersion: SHA.head,
+    definition: { id: pipeline.length, name: pipeline },
+    ...over,
+  });
+  const record = (id: string, type: string, parentId: string | null, over: object = {}) => ({
+    id,
+    type,
+    name: id,
+    parentId,
+    result: "succeeded",
+    ...over,
+  });
+  const failed = { result: "failed" };
+  const quiet = {
+    [`GET ${REPO}/commits/${SHA.head}/statuses`]: list(),
+    [`GET ${PULLS}/4/statuses`]: list(),
+  };
+  const on =
+    (branches: Record<string, object[]>) =>
+    ({ query }: Call) =>
+      list(...(branches[query.get("branchName") ?? ""] ?? []));
+
+  it("reads the builds of the latest commit, and the log of the step that failed", async () => {
+    const merge = "e".repeat(40);
+    const old = "f".repeat(40);
+    const { repos, calls } = azure({
+      ...quiet,
+      [`GET ${BUILDS}`]: on({
+        "refs/pull/4/merge": [
+          build(9, "ci", { ...failed, sourceVersion: merge }),
+          build(8, "ci", { sourceVersion: merge }),
+          build(7, "lint", { ...failed, sourceVersion: old }),
+          build(6, "docs", { ...failed, sourceVersion: "gone" }),
+          build(5, "other", { ...failed, triggerInfo: { "pr.sourceSha": old } }),
+        ],
+        "refs/heads/ash/12-thing": [
+          build(4, "nightly", { status: "inProgress", result: undefined }),
+          build(3, "package", { sourceVersion: old }),
+        ],
+      }),
+      [`GET ${REPO}/commits/${merge}`]: { parents: [SHA.base, SHA.head] },
+      [`GET ${REPO}/commits/${old}`]: { parents: [SHA.base, SHA.pushed] },
+      [`GET ${BUILDS}/9/timeline`]: {
+        records: [
+          record("Build", "Stage", null, failed),
+          record("Ship", "Stage", null, { result: "skipped" }),
+          record("phase", "Phase", "Build", failed),
+          record("linux", "Job", "phase", { ...failed, log: { id: 1 } }),
+          record("mac", "Job", "phase", { log: { id: 2 } }),
+          record("late", "Task", "linux", { ...failed, order: 3, log: { id: 4 } }),
+          record("test", "Task", "linux", { ...failed, order: 2, log: { id: 3 } }),
+        ],
+      },
+      [`GET ${BUILDS}/9/logs/3`]: "one",
+      [`GET ${BUILDS}/9/logs/4`]: "two",
+    });
+    const jobs = await repos.pullCi(request);
+    const url = "https://dev.azure.com/acme/shop/_build/results?buildId=9";
+    expect(jobs).toMatchObject([
+      { name: "Build / linux", group: "ci", state: "failed", url },
+      { name: "Build / mac", group: "ci", state: "passed" },
+      { name: "build", group: "nightly", state: "running" },
+    ]);
+    expect(await jobs[0]?.log?.()).toBe("one\ntwo");
+    expect(calls.at(-1)?.headers.accept).toBe("text/plain");
+    expect(calls.find((c) => c.path === BUILDS)?.query.get("repositoryId")).toBe("r1");
+  });
+
+  it("says what failed where no job did", async () => {
+    const { repos } = azure({
+      ...quiet,
+      [`GET ${BUILDS}`]: on({
+        "refs/heads/ash/12-thing": [
+          build(9, "slow", failed),
+          build(8, "wrong", {
+            ...failed,
+            validationResults: [{ result: "error", message: "bad YAML" }],
+          }),
+          build(7, "stopped", { result: "canceled" }),
+        ],
+      }),
+      [`GET ${BUILDS}/9/timeline`]: {
+        records: [
+          record("phase", "Phase", null, { ...failed, log: { id: 1 } }),
+          record("job", "Job", "phase", { result: "canceled" }),
+        ],
+      },
+      [`GET ${BUILDS}/9/logs/1`]: "ran out of time",
+      [`GET ${BUILDS}/8/timeline`]: {},
+    });
+    const jobs = await repos.pullCi(request);
+    expect(jobs.map((j) => [j.group, j.name, j.state])).toEqual([
+      ["slow", "job", "passed"],
+      ["slow", "phase", "failed"],
+      ["wrong", "build", "failed"],
+      ["stopped", "build", "passed"],
+    ]);
+    expect(await jobs[1]?.log?.()).toBe("ran out of time");
+    expect(await jobs[2]?.log?.()).toBe("bad YAML");
+  });
+
+  it("reads what other services said since the latest push", async () => {
+    const said = (id: number, name: string, state: string, over: object = {}) => ({
+      id,
+      state,
+      description: `${name} ${state}`,
+      context: { name, genre: "svc" },
+      targetUrl: `https://svc.test/${name}`,
+      creationDate: "2027-01-02T12:00:00Z",
+      ...over,
+    });
+    const { repos } = azure({
+      [`GET ${BUILDS}`]: on({ "refs/heads/ash/12-thing": [build(9, "ci")] }),
+      [`GET ${REPO}/commits/${SHA.head}/statuses`]: list(
+        said(2, "scan", "failed"),
+        said(1, "scan", "pending"),
+        // The same build, which Azure Pipelines reports as well.
+        said(3, "ci", "failed", {
+          targetUrl: "https://dev.azure.com/acme/p/_build/results?buildId=9",
+        }),
+      ),
+      [`GET ${PULLS}/4/statuses`]: list(
+        said(4, "cover", "pending", { iterationId: 2 }),
+        said(5, "cover", "failed", { iterationId: 1 }),
+        said(6, "old", "failed", { creationDate: "2027-01-02T10:00:00Z" }),
+        said(7, "new", "succeeded"),
+      ),
+      [`GET ${PULLS}/4/iterations`]: list(
+        {
+          id: 1,
+          createdDate: "2027-01-02T09:00:00Z",
+          sourceRefCommit: { commitId: SHA.pushed },
+        },
+        { id: 2, createdDate: "2027-01-02T11:00:00Z", sourceRefCommit: { commitId: SHA.head } },
+      ),
+    });
+    const jobs = await repos.pullCi(request);
+    expect(jobs.map((j) => [j.name, j.state])).toEqual([
+      ["build", "passed"],
+      ["scan", "failed"],
+      ["cover", "running"],
+      ["new", "passed"],
+    ]);
+    expect(await jobs[1]?.log?.()).toBe("scan failed");
+  });
+
+  it("reads the base branch, and says which scope is missing", async () => {
+    const refs = list({ name: "refs/heads/main", objectId: SHA.base });
+    const answers = {
+      [`GET ${REPO}/refs`]: refs,
+      [`GET ${REPO}/commits/${SHA.base}/statuses`]: list(),
+    };
+    const { repos } = azure({
+      ...answers,
+      [`GET ${BUILDS}`]: on({ "refs/heads/main": [build(9, "ci", { sourceVersion: "older" })] }),
+    });
+    expect(await repos.branchCi("main")).toMatchObject([{ group: "ci", state: "passed" }]);
+    await repos.checkCi("main");
+    for (const status of [401, 403])
+      await expect(
+        azure({ ...answers, [`GET ${BUILDS}`]: status }).repos.checkCi("main"),
+      ).rejects.toThrow(/Build \(Read\)/);
+  });
+});
+
 describe("signing in to Azure DevOps", () => {
   const exec: Exec = () => Promise.reject(new Error("not used"));
   const env = { AZURE_DEVOPS_TOKEN: "t", GITHUB_TOKEN: "g" };
@@ -853,7 +1031,7 @@ describe("signing in to Azure DevOps", () => {
       missingSecrets(ConfigSchema.parse({}), parseProject(name), { ANTHROPIC_API_KEY: "k" }).find(
         (s) => s.name === "AZURE_DEVOPS_TOKEN",
       )?.how;
-    expect(need("azure:acme/shop")).toContain("Code (Read & write)");
+    expect(need("azure:acme/shop")).toContain("Code (Read & write), Build (Read)");
     expect(need("o/r@azure:acme/shop")).toContain("Work Items");
     expect(need("o/r@azure:acme/shop")).not.toContain("Code");
     expect(need("o/r")).toBeUndefined();

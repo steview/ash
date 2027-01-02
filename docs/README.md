@@ -16,7 +16,7 @@ The [README](../README.md) says what Ash is for and how to start. These pages ha
 **Choose how it works**
 
 - [Configuration](configuration.md): the `.ash/` folder, sharing settings between projects, who commits are from, and notifications
-- [Branches and pull requests](pull-requests.md): how Ash names them, and following your own rules and template
+- [Branches and pull requests](pull-requests.md): how Ash names them, following your own rules and template, and fixing what the project's CI fails
 - [Trackers and code hosts](trackers-and-code-hosts.md): GitHub, GitLab, Bitbucket, Azure DevOps, Linear and Jira, how to name a project, and signing in
 - [Coding agents](coding-agents.md): Claude Code, OpenCode and your own model server
 - [Sandbox and network](sandbox-and-network.md): Docker, Podman, and what workers can reach

@@ -66,6 +66,7 @@ Ash works with Bitbucket Cloud, not Bitbucket Data Center. Bitbucket's own issue
 
 - `read:repository:bitbucket` and `write:repository:bitbucket`
 - `read:pullrequest:bitbucket` and `write:pullrequest:bitbucket`
+- `read:pipeline:bitbucket`, for the builder to read the logs when [Bitbucket Pipelines fails](pull-requests.md#when-the-projects-ci-fails)
 - `read:workspace:bitbucket` and `admin:repository:bitbucket`, only if [planning](repository-list.md#repositories-that-dont-exist-yet) should offer to create repositories. Bitbucket puts them in the workspace's oldest project, so a new workspace needs a project first
 
 It is a different token from Jira's, which has no scopes. The account needs the **Admin** permission on the repository, because Bitbucket tells only administrators who else can push, and Ash [listens only to them](who-ash-listens-to.md). `ash doctor --repo bitbucket:workspace/name@jira:ASH` checks this.
@@ -87,6 +88,7 @@ Ash works with Azure DevOps Services, at dev.azure.com, not Azure DevOps Server.
 
 - **Work Items**: Read & write
 - **Code**: Read & write, if the code is there
+- **Build**: Read, if the code is there, to follow [the project's pipelines](pull-requests.md#when-the-projects-ci-fails)
 - **Identity**: Read, which Ash needs to tell [who can write](who-ash-listens-to.md)
 
 Only if [planning](repository-list.md#repositories-that-dont-exist-yet) should offer to create repositories, make that **Code**: Read, write & manage, and add **Project and Team**: Read.

@@ -65,12 +65,23 @@ export class AzureDevOps {
   }
 
   /** `path` starts after the organisation, and can name an API version other than 7.1. */
-  async request<T>(
+  async request<T>(method: string, path: string, body?: unknown, site?: string): Promise<T> {
+    const text = await this.send(method, path, body, site);
+    return (text ? JSON.parse(text) : undefined) as T;
+  }
+
+  /** What a path answers as plain text, such as a build's log. */
+  text(path: string): Promise<string> {
+    return this.send("GET", path, undefined, undefined, "text/plain");
+  }
+
+  private async send(
     method: string,
     path: string,
     body?: unknown,
     site: string = AZURE_URL,
-  ): Promise<T> {
+    accept = "application/json",
+  ): Promise<string> {
     const version = path.includes("api-version=")
       ? ""
       : `${path.includes("?") ? "&" : "?"}api-version=7.1`;
@@ -78,7 +89,7 @@ export class AzureDevOps {
       method,
       headers: {
         authorization: this.auth,
-        accept: "application/json",
+        accept,
         "user-agent": "ash",
         ...(body === undefined
           ? {}
@@ -99,7 +110,7 @@ export class AzureDevOps {
         `Azure DevOps ${method} ${path.replace(/\?.*$/, "")} failed with ${String(res.status)}: ${reasonIn(text)}`,
       );
     }
-    return (text ? JSON.parse(text) : undefined) as T;
+    return text;
   }
 
   get<T>(path: string): Promise<T> {

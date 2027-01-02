@@ -54,7 +54,7 @@ export function missingSecrets(
       "create an API token with scopes for Bitbucket, at id.atlassian.com/manage-profile/security/api-tokens: read and write for repositories and pull requests",
     );
   if (project?.forge === "azure" || project?.tickets?.kind === "azure") {
-    const code = project.forge === "azure" ? "Code (Read & write), " : "";
+    const code = project.forge === "azure" ? "Code (Read & write), Build (Read), " : "";
     need(
       "AZURE_DEVOPS_TOKEN",
       `create a personal access token for your organisation, in Azure DevOps' user settings, with the scopes ${code}Work Items (Read & write) and Identity (Read)`,

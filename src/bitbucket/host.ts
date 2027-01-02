@@ -1,3 +1,4 @@
+import type { CiJob } from "../hosts/ci.js";
 import { onlyWriters, WriteAccess } from "../hosts/trust.js";
 import type {
   Comment,
@@ -8,6 +9,7 @@ import type {
   ReviewComment,
 } from "../hosts/types.js";
 import { createOnce, HostError, sameComment } from "../util/retry.js";
+import { branchBuilds, checkPipelines, commitBuilds } from "./ci.js";
 import { fromBitbucket, toBitbucket } from "./markdown.js";
 
 export class BitbucketError extends HostError {
@@ -355,6 +357,19 @@ export class BitbucketHost implements Forge {
   /** Bitbucket's pull requests have no labels. What Ash would say with one is in the description too. */
   labelPull(): Promise<void> {
     return Promise.resolve();
+  }
+
+  pullCi(pull: PullRequest): Promise<CiJob[]> {
+    return commitBuilds(this.bb, this.repo, pull.head.sha);
+  }
+
+  branchCi(branch: string): Promise<CiJob[]> {
+    return branchBuilds(this.bb, this.repo, branch);
+  }
+
+  async checkCi(branch: string): Promise<void> {
+    await this.branchCi(branch);
+    await checkPipelines(this.bb, this.repo);
   }
 
   async readFile(path: string): Promise<string | undefined> {
