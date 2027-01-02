@@ -543,6 +543,40 @@ esac
     expect(fake.secrets.size).toBe(0);
   });
 
+  it("clears up and carries on after Ash was killed in the middle of a fix", async () => {
+    verdicts = ["changes"];
+    const never = new Promise<never>(() => undefined);
+    const killed = new Promise<void>((resolve) => {
+      let dead = false;
+      vi.stubGlobal("fetch", (async (input, init) => {
+        const res = dead ? never : await fake.fetch(input, init);
+        // The fix is running there, and from here on nothing in this run gets any further.
+        if (did.includes("fix")) {
+          dead = true;
+          setTimeout(resolve, 20);
+          return never;
+        }
+        return res;
+      }) satisfies typeof fetch);
+    });
+    void go({ comesBack: true });
+    await killed;
+    vi.stubGlobal("fetch", fake.fetch);
+    expect(fake.boxes.map((b) => b.status)).toEqual(["running"]);
+    expect(fake.secrets.size).toBe(1);
+
+    verdicts = [];
+    did = [];
+    const record = await go({ comesBack: true, carryOn: true });
+    expect(record.outcome).toBe("pr-opened");
+    expect(did[0]).toBe("fix");
+    expect(did).not.toContain("build");
+    expect(await inOrigin("show", "ash/5-add-a:a.txt")).toBe("a\nb");
+    expect(opened).toHaveLength(1);
+    expect(fake.boxes.map((b) => b.status)).toEqual(["deleted", "deleted"]);
+    expect(fake.secrets.size).toBe(0);
+  });
+
   it("keeps unpublished work in Ash's own repository", async () => {
     const record = await go({ publish: false });
     expect(record.outcome).toBe("tried");

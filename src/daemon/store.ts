@@ -51,6 +51,17 @@ export interface LimitReading extends UsageLimit {
   readAt: string;
 }
 
+/** How many times Ash starts something again that it was cut off in, in a row. */
+export const MAX_CUT_OFFS = 3;
+
+export interface Setbacks {
+  all: number;
+  /** A code host or tracker couldn't be reached. */
+  interrupted: number;
+  /** Ash itself stopped or crashed. */
+  cutOff: number;
+}
+
 /** A try at fixing the CI of a ticket's pull request, at one commit. */
 export interface CiAttempt {
   ticket: string;
@@ -201,14 +212,18 @@ export class Store {
     return (row as unknown as { since: string }).since;
   }
 
-  /** Whether something has been run, or is about to be. A run Ash was stopped in the middle of doesn't count. */
+  /**
+   * Whether something has been run, or is about to be. A run Ash was stopped in
+   * the middle of doesn't count, unless that keeps happening.
+   */
   hasRun(ticket: string): boolean {
     return (
       this.db
         .prepare(
-          "SELECT 1 FROM runs WHERE ticket = ? AND (outcome IS NULL OR outcome != 'abandoned')",
+          `SELECT 1 FROM runs WHERE ticket = ?1 AND (outcome IS NULL OR outcome != 'abandoned'
+             OR (SELECT count(*) FROM runs WHERE ticket = ?1) >= ?2)`,
         )
-        .get(ticket) !== undefined
+        .get(ticket, MAX_CUT_OFFS) !== undefined
     );
   }
 
@@ -290,42 +305,52 @@ export class Store {
 
   /**
    * After a restart, runs that were running belonged to a process that is gone.
-   * Marks them abandoned and returns their tickets so their labels can be tidied.
+   * Marks tickets' runs `cut-off`, for Ash to carry on with, and learning from a
+   * pull request `abandoned`, because that starts again. Returns their keys, so
+   * that what they left on this machine can be removed.
    */
-  abandonRunning(now: Date): string[] {
+  cutOffRunning(now: Date): string[] {
     const rows = this.db
       .prepare("SELECT ticket FROM runs WHERE state = 'running'")
       .all() as unknown as { ticket: string }[];
     this.db
       .prepare(
-        "UPDATE runs SET state = 'done', ended_at = ?, outcome = 'abandoned', error = 'Ash stopped while this was running' WHERE state = 'running'",
+        `UPDATE runs SET state = 'done', ended_at = ?, error = 'Ash stopped while this was running',
+           outcome = CASE WHEN ticket GLOB '*#*' THEN 'cut-off' ELSE 'abandoned' END
+         WHERE state = 'running'`,
       )
       .run(now.toISOString());
     return rows.map((r) => r.ticket);
   }
 
-  /** Each run that was interrupted and hasn't been picked up again since: it is its ticket's latest. */
+  /** Each run that was interrupted or cut off and hasn't been picked up again since: it is its ticket's latest. */
   interrupted(): LedgerRow[] {
     return (
       this.db
         .prepare(
           `SELECT * FROM runs WHERE id IN (SELECT max(id) FROM runs GROUP BY ticket)
-             AND outcome = 'interrupted' ORDER BY id`,
+             AND outcome IN ('interrupted', 'cut-off') ORDER BY id`,
         )
         .all() as unknown as Row[]
     ).map(toLedger);
   }
 
-  /** How many times in a row a ticket's finished runs were interrupted, up to now. */
-  interruptions(ticket: string): number {
+  /** How many of a ticket's latest runs in a row were cut short, up to now, and by what. */
+  setbacks(ticket: string): Setbacks {
     const row = this.db
       .prepare(
-        `SELECT count(*) AS n FROM runs WHERE ticket = ?1 AND outcome = 'interrupted' AND id >
-           (SELECT coalesce(max(id), 0) FROM runs
-              WHERE ticket = ?1 AND state = 'done' AND outcome != 'interrupted')`,
+        `SELECT count(*) AS n, coalesce(sum(outcome = 'cut-off'), 0) AS cut FROM runs
+           WHERE ticket = ?1 AND state = 'done' AND id >
+             (SELECT coalesce(max(id), 0) FROM runs WHERE ticket = ?1 AND state = 'done'
+                AND outcome NOT IN ('interrupted', 'cut-off'))`,
       )
-      .get(ticket) as unknown as { n: number };
-    return row.n;
+      .get(ticket) as unknown as { n: number; cut: number };
+    return { all: row.n, interrupted: row.n - row.cut, cutOff: row.cut };
+  }
+
+  /** Counts a run that was cut off as failed, so that Ash doesn't carry on with it. */
+  giveUp(id: number, error: string): void {
+    this.db.prepare("UPDATE runs SET outcome = 'failed', error = ? WHERE id = ?").run(error, id);
   }
 
   /** Notes that a run was given a pull request's failed CI to fix, at a commit. */
@@ -348,12 +373,12 @@ export class Store {
     );
   }
 
-  /** How many runs have tried to fix a pull request's CI, since a person last released its ticket. An interrupted one counts once it is carried on. */
+  /** How many runs have tried to fix a pull request's CI, since a person last released its ticket. One that was cut short counts once it is carried on. */
   ciAttempts(a: Pick<CiAttempt, "ticket" | "pull">): number {
     const row = this.db
       .prepare(
         `SELECT count(*) AS n FROM ci_attempts a JOIN runs r ON r.id = a.run
-           WHERE a.ticket = ? AND a.pull = ? AND coalesce(r.outcome, '') NOT IN ('cancelled', 'interrupted')`,
+           WHERE a.ticket = ? AND a.pull = ? AND coalesce(r.outcome, '') NOT IN ('cancelled', 'interrupted', 'cut-off')`,
       )
       .get(a.ticket, a.pull) as unknown as { n: number };
     return row.n;

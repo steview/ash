@@ -1,12 +1,12 @@
 /**
  * What a run has finished, kept in its folder as it goes. If the code host
- * can't be reached, the next run of the ticket goes the same way through the
- * workflow, but takes each finished step's result from here instead of doing
- * it again. Workers can't see the file.
+ * can't be reached, or Ash itself is cut off, the next run of the ticket goes
+ * the same way through the workflow, but takes each finished step's result from
+ * here instead of doing it again. Workers can't see the file.
  */
 
 import { createHash } from "node:crypto";
-import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { mkdir, open, readFile, rename, rm } from "node:fs/promises";
 import { join } from "node:path";
 import type { CiFailure } from "../hosts/ci.js";
 import type { Comment } from "../hosts/types.js";
@@ -44,6 +44,29 @@ export interface Step {
   waiting?: WaitingSession;
 }
 
+/**
+ * A step that has begun, noted before anything comes of it. It is only found
+ * in the file if Ash was cut off in the middle of the step: then nobody knows
+ * how far it got.
+ */
+export interface Begun {
+  label: string;
+  /** How many steps were finished before it. */
+  after: number;
+  /** When it began, in milliseconds. */
+  at: number;
+  /** People may see its result on the code host or tracker. */
+  public?: boolean;
+  /** What it comes to, where that is known beforehand, such as the commit it pushes. */
+  value?: unknown;
+}
+
+/** A failure that the ticket may not say yet. */
+export interface Failed {
+  error: string;
+  at: number;
+}
+
 /** What the work was started from. */
 export interface Start {
   phase: "plan" | "build" | "respond";
@@ -66,31 +89,38 @@ export interface Kept extends Start {
   base: string;
   start: string;
   steps: Step[];
-  /** A code host or tracker stopped the run, so the next one may carry on from here. */
-  interrupted?: boolean;
+  begun?: Begun;
+  failed?: Failed;
+  /** For cloud runs: every branch made for sessions, to delete in the end. */
+  branches?: string[];
 }
 
 export const basisOf = (...parts: unknown[]): string =>
   createHash("sha256").update(JSON.stringify(parts)).digest("hex");
 
 /** Whether any of it can be seen on the code host or tracker, so it has to be finished as it was. */
-export const isPublic = (kept: Kept): boolean => kept.steps.some((s) => s.public);
+export const isPublic = (kept: Kept): boolean =>
+  kept.begun?.public === true || kept.steps.some((s) => s.public);
 
 /** Where the pull request's branch may be: where it started, or where the kept work pushed it. */
 export const pushedTo = (kept: Kept): unknown =>
-  kept.steps.find((s) => s.label === "push")?.value ?? kept.pull?.head;
+  [...kept.steps, kept.begun].find((s) => s?.label === "push")?.value ?? kept.pull?.head;
 
 const fileIn = (folder: string): string => join(folder, "progress.json");
 
 export class Progress {
   private at = 0;
+  /** The step an earlier run was cut off in. */
+  private readonly cut: Begun | undefined;
 
   private constructor(
     private readonly folder: string | undefined,
     readonly kept: Kept,
     /** The run carries on from an earlier one's steps. */
     readonly resumed: boolean,
-  ) {}
+  ) {
+    this.cut = kept.begun;
+  }
 
   /** What an earlier run in this folder left, or undefined. */
   static async read(folder: string): Promise<Kept | undefined> {
@@ -103,13 +133,24 @@ export class Progress {
   }
 
   static resume(folder: string, kept: Kept): Progress {
-    return new Progress(folder, { ...kept, interrupted: false }, true);
+    const p = new Progress(folder, { ...kept }, true);
+    // What failed then is behind this run.
+    delete p.kept.failed;
+    return p;
   }
 
-  static async start(folder: string, start: Start): Promise<Progress> {
+  /** Starts from the beginning. What an earlier run left is only looked at for its branches. */
+  static async start(folder: string, start: Start, left?: Kept): Promise<Progress> {
     const p = new Progress(
       folder,
-      { ...start, version: VERSION, base: "", start: "", steps: [] },
+      {
+        ...start,
+        version: VERSION,
+        base: "",
+        start: "",
+        steps: [],
+        ...(left?.branches ? { branches: left.branches } : {}),
+      },
       false,
     );
     await p.write();
@@ -168,8 +209,21 @@ export class Progress {
     return step;
   }
 
+  /** Notes that a step begins, for a later run to find if Ash is cut off before `add`. */
+  async begin(step: Pick<Begun, "label" | "public" | "value">): Promise<void> {
+    if (!this.keeps) return;
+    this.kept.begun = { ...step, after: this.at, at: Date.now() };
+    await this.write();
+  }
+
+  /** The step that is next, if an earlier run was cut off in the middle of it. */
+  cutOffIn(label: string): Begun | undefined {
+    return this.cut?.label === label && this.cut.after === this.at ? this.cut : undefined;
+  }
+
   async add(step: Step): Promise<void> {
     if (!this.keeps) return;
+    delete this.kept.begun;
     this.kept.steps.length = this.at;
     this.kept.steps.push(step);
     if (!step.waiting) this.at += 1;
@@ -183,14 +237,36 @@ export class Progress {
     await this.write();
   }
 
-  async interrupt(): Promise<void> {
-    this.kept.interrupted = true;
+  /** Notes a branch before it is made. */
+  async addBranches(...names: string[]): Promise<void> {
+    this.kept.branches = [...new Set([...(this.kept.branches ?? []), ...names])];
     await this.write();
   }
 
-  async clear(): Promise<void> {
+  /**
+   * The run failed, and Ash saw how, so no step is left in doubt. `failed` is
+   * what the ticket has to be told, if Ash isn't about to try again by itself.
+   */
+  async stop(keep: boolean, failed?: Failed): Promise<void> {
+    if (!keep) this.forget();
+    delete this.kept.begun;
+    if (failed) this.kept.failed = failed;
+    await this.write();
+  }
+
+  /** The ticket has been told of the failure. */
+  async told(): Promise<void> {
+    delete this.kept.failed;
+    await this.write();
+  }
+
+  private forget(): void {
     this.kept.steps.length = 0;
     this.at = 0;
+  }
+
+  async clear(): Promise<void> {
+    this.forget();
     if (this.folder) await rm(fileIn(this.folder), { force: true });
   }
 
@@ -198,7 +274,14 @@ export class Progress {
     if (!this.folder) return;
     await mkdir(this.folder, { recursive: true });
     const file = fileIn(this.folder);
-    await writeFile(`${file}.new`, JSON.stringify(this.kept));
+    // On the disk before it takes the old one's place, so that a power cut leaves one or the other.
+    const next = await open(`${file}.new`, "w");
+    try {
+      await next.writeFile(JSON.stringify(this.kept));
+      await next.sync();
+    } finally {
+      await next.close();
+    }
     await rename(`${file}.new`, file);
   }
 }

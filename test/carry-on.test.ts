@@ -1,10 +1,13 @@
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { GitHubError } from "../src/github/client.js";
 import type { CiJob } from "../src/hosts/ci.js";
 import type { Comment, Hosts, LabelChange, NewPull, PullRequest } from "../src/hosts/types.js";
+import { updateMirror } from "../src/run/machine.js";
+import { Progress } from "../src/run/progress.js";
+import type { TicketHistory } from "../src/hosts/trust.js";
 import { runTicket, type RunOptions, type RunRecord } from "../src/run/run.js";
 import { exec, run, type Exec } from "../src/util/exec.js";
 import { parseRun, runLocally } from "./fake-container.js";
@@ -19,6 +22,7 @@ describe("carrying on after the code host stopped a run", { timeout: 30_000 }, (
   let work: string;
   let labels: string[];
   let comments: Comment[];
+  let written: TicketHistory["written"];
   let onPull: Comment[];
   let opened: NewPull[];
   let bodies: string[];
@@ -61,6 +65,7 @@ describe("carrying on after the code host stopped a run", { timeout: 30_000 }, (
     await git("checkout", "--quiet", "-B", "main");
     labels = [];
     comments = [];
+    written = [];
     onPull = [];
     opened = [];
     bodies = [];
@@ -119,7 +124,7 @@ describe("carrying on after the code host stopped a run", { timeout: 30_000 }, (
         listComments: call("listComments", () => [...comments]),
         history: call("history", () => ({
           released: [{ at: "2026-12-28T09:00:00Z", by: "ada", canWrite: true }],
-          written: [],
+          written,
         })),
         ensureLabels: call("ensureLabels", () => undefined),
         setLabels: call("setLabels", (_n: number, c: LabelChange) => {
@@ -294,6 +299,81 @@ describe("carrying on after the code host stopped a run", { timeout: 30_000 }, (
     expect(did).toEqual(all);
   });
 
+  it.each([false, true])(
+    "says that it failed if it was cut off as it did (comment there already: %s)",
+    async (there) => {
+      await start();
+      labels = ["ash:working"];
+      const folder = join(dir, "home", "runs", "o-r-5");
+      const at = Date.parse("2026-12-28T10:00:00Z");
+      const left = { phase: "build", branch: "x", basis: "", feedback: "", answers: "" } as const;
+      await (
+        await Progress.start(folder, { ...left, pullFeedback: "" })
+      ).stop(false, { error: "disk full", at });
+      if (there) comment(comments, "<!-- ash:note -->\nAsh failed: disk full");
+      const record = await go(again);
+      expect(record.outcome).toBe("failed");
+      expect(comments).toHaveLength(1);
+      expect(comments[0]?.body).toContain("disk full");
+      expect(labels).toEqual(["ash:needs-human"]);
+      expect(did).toEqual([]);
+      await expect(readFile(join(folder, "progress.json"))).rejects.toThrow("ENOENT");
+    },
+  );
+
+  it("asks for a plan's approval again rather than drop a ticket whose progress is lost", async () => {
+    await start();
+    comment(comments, "<!-- ash:plan -->\nThe plan");
+    labels = ["ash:working"];
+    expect((await go({ ...again, skipPlan: false })).outcome).toBe("waiting");
+    expect(labels).toEqual(["ash:plan-review"]);
+  });
+
+  it("says so when it can't carry on because someone else changed the ticket", async () => {
+    await start();
+    labels = ["ash:go"];
+    fails = { "git push": 1 };
+    await expect(go(serve)).rejects.toThrow("Failed to connect");
+    written = [{ at: "2026-12-28T12:00:00Z", by: "visitor", canWrite: false }];
+    did = [];
+    for (let n = 0; n < 2; n += 1) {
+      labels = ["ash:working"];
+      expect((await go(again)).outcome).toBe("waiting");
+      expect(labels).toEqual(["ash:needs-human"]);
+    }
+    expect(comments).toHaveLength(1);
+    expect(comments[0]?.body).toContain("visitor");
+    expect(did).toEqual([]);
+  });
+
+  it("gets past what a git that was cut off left behind", async () => {
+    await start();
+    fails = { "git push": 1 };
+    await expect(go(serve)).rejects.toThrow("Failed to connect");
+    const store = join(dir, "home", "runs", "o-r-5", "commits.git");
+    const mirror = join(dir, "home", "mirrors", "o", "r.git");
+    const step = (await readdir(join(store, "refs", "ash", "steps")))[0] ?? "";
+    await writeFile(join(store, "refs", "ash", "steps", `${step}.lock`), "");
+    await writeFile(join(store, "packed-refs.lock"), "");
+    // Halfway through its first clone, a mirror has no settings yet.
+    await writeFile(join(mirror, "config"), "[core]\n\tbare = true\n");
+    expect((await go(again)).outcome).toBe("pr-opened");
+    expect(await readdir(store)).not.toContain("packed-refs.lock");
+    expect(await run(exec, "git", ["-C", mirror, "remote"])).toBe("origin");
+  });
+
+  it("keeps the mirror it has when the code host can't be reached", async () => {
+    await start();
+    const forge = { kind: "github", path: "o/r", cloneUrl: origin } as const;
+    const mirror = await updateMirror(exec, join(dir, "home"), forge);
+    const away: Exec = (cmd, args, opts) =>
+      args.includes("fetch")
+        ? Promise.resolve({ code: 128, stdout: "", stderr: TIMED_OUT, timedOut: false })
+        : exec(cmd, args, opts);
+    await expect(updateMirror(away, join(dir, "home"), forge)).rejects.toThrow("Failed to connect");
+    expect(await run(exec, "git", ["-C", mirror, "rev-parse", "main"])).toHaveLength(40);
+  });
+
   it("posts a plan it couldn't post, and never takes that for its approval", async () => {
     await start();
     labels = ["ash:go"];
@@ -433,7 +513,8 @@ describe("carrying on after the code host stopped a run", { timeout: 30_000 }, (
 describe("carrying on with a cloud session", () => {
   afterEach(() => vi.unstubAllGlobals());
 
-  it("reads the results of a session that finished while the forge was away", async () => {
+  /** A project whose sessions are fresh clones here, and Ash's runs of its ticket. */
+  const project = async () => {
     const dir = await mkdtemp(join(tmpdir(), "ash-carry-on-cloud-"));
     const origin = join(dir, "origin.git");
     const work = join(dir, "work");
@@ -464,6 +545,9 @@ describe("carrying on with a cloud session", () => {
 
     const fired: string[] = [];
     let away = false;
+    /** As if Ash was killed: whatever it asks for from then on, it never hears back. */
+    const state = { dies: "", dead: false };
+    const never = new Promise<never>(() => undefined);
     // Each session is a fresh clone that runs the payload's two commands around a stand-in agent.
     vi.stubGlobal("fetch", async (_url: string, init: { body: string }) => {
       const { text } = JSON.parse(init.body) as { text: string };
@@ -495,13 +579,22 @@ describe("carrying on with a cloud session", () => {
           "VERDICT: approve\n## Evidence\n- a.txt:1\n",
         );
       await run(exec, "bash", [join(`${box}-ash`, "finish.sh")], { cwd: box, env });
-      if (step.endsWith("code-review") && fired.length === 2) away = true;
+      if (step.endsWith("code-review") && fired.length === 2) {
+        if (!state.dies) away = true;
+        if (state.dies === "before it knew") {
+          state.dead = true;
+          return never;
+        }
+        if (state.dies === "as it waited") state.dead = true;
+      }
       return new Response('{"claude_code_session_id":"s","claude_code_session_url":"https://s"}');
     });
-    const flaky: Exec = (cmd, args, opts) =>
-      away && cmd === "git" && ["fetch", "push"].some((a) => args.includes(a))
+    const flaky: Exec = (cmd, args, opts) => {
+      if (state.dead) return never;
+      return away && cmd === "git" && ["fetch", "push"].some((a) => args.includes(a))
         ? Promise.resolve({ code: 128, stdout: "", stderr: TIMED_OUT, timedOut: false })
         : exec(cmd, args, opts);
+    };
     const opened: NewPull[] = [];
     const hosts = {
       tracker: {
@@ -527,9 +620,6 @@ describe("carrying on with a cloud session", () => {
         },
       },
     } as unknown as Hosts;
-    // As if the wait for the session was over: Ash's own clock jumps once the forge is away.
-    const realNow = Date.now.bind(Date);
-    vi.spyOn(Date, "now").mockImplementation(() => realNow() + (away ? 100 * 3_600_000 : 0));
     const go = (carryOn: boolean) =>
       runTicket(
         hosts,
@@ -545,9 +635,27 @@ describe("carrying on with a cloud session", () => {
           env: { ASH_ROUTINE_TOKEN: "t" },
         },
       );
+    return {
+      dir,
+      origin,
+      git,
+      fired,
+      opened,
+      state,
+      go,
+      isAway: () => away,
+      back: () => (away = false),
+    };
+  };
+
+  it("reads the results of a session that finished while the forge was away", async () => {
+    const { dir, origin, git, fired, go, isAway, back } = await project();
+    // As if the wait for the session was over: Ash's own clock jumps once the forge is away.
+    const realNow = Date.now.bind(Date);
+    vi.spyOn(Date, "now").mockImplementation(() => realNow() + (isAway() ? 100 * 3_600_000 : 0));
     await expect(go(false)).rejects.toThrow("Failed to connect");
     vi.restoreAllMocks();
-    away = false;
+    back();
     expect(fired).toEqual(["1-build", "2-code-review"]);
 
     const record = await go(true);
@@ -557,4 +665,31 @@ describe("carrying on with a cloud session", () => {
     expect(await git(origin, "for-each-ref", "refs/heads/claude")).toBe("");
     await rm(dir, { recursive: true, force: true });
   }, 60_000);
+
+  it.each([
+    ["as it waited", ["3-correctness-review"]],
+    // Nobody can tell whether that session started, so its step is done again, apart from it.
+    ["before it knew", ["1-code-review", "2-correctness-review"]],
+  ])(
+    "carries on after Ash was killed %s for a session",
+    async (dies, after) => {
+      const { dir, origin, git, fired, opened, state, go } = await project();
+      state.dies = dies;
+      void go(false);
+      await vi.waitUntil(() => state.dead, { timeout: 30_000 });
+      await new Promise((r) => setTimeout(r, 50));
+      state.dead = false;
+      state.dies = "never";
+      expect(await git(origin, "for-each-ref", "refs/heads/claude")).not.toBe("");
+
+      expect((await go(true)).outcome).toBe("pr-opened");
+      expect(fired).toEqual(["1-build", "2-code-review", ...after]);
+      expect(opened).toHaveLength(1);
+      expect(await git(origin, "show", "ash/5-add-a:a.txt")).toBe("a");
+      // With those of the run that was killed.
+      expect(await git(origin, "for-each-ref", "refs/heads/claude")).toBe("");
+      await rm(dir, { recursive: true, force: true });
+    },
+    60_000,
+  );
 });

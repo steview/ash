@@ -1,10 +1,11 @@
 /** What a run needs from the machine it is on: whose files, mirrors of repositories, and their settings. */
 
-import { mkdir, rm, writeFile } from "node:fs/promises";
+import { mkdir, rename, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { Forge } from "../hosts/types.js";
 import { loadConfig, type Config } from "../project/config.js";
 import { run, type Exec } from "../util/exec.js";
+import { isTemporary } from "../util/retry.js";
 
 /**
  * The user the worker runs as: the host user, so files in the bind-mounted
@@ -31,11 +32,21 @@ export async function updateMirror(
   const url = forge.cloneUrl;
   const exists = (await execFn("git", ["-C", mirror, "rev-parse", "--git-dir"])).code === 0;
   if (exists) {
-    await run(execFn, "git", ["-C", mirror, "fetch", "--prune", "origin"]);
-  } else {
-    await mkdir(join(mirror, ".."), { recursive: true });
-    await run(execFn, "git", ["clone", "--mirror", url, mirror]);
+    try {
+      await run(execFn, "git", ["-C", mirror, "fetch", "--prune", "origin"]);
+      return mirror;
+    } catch (err) {
+      // Otherwise it may be the mirror: a fetch that was cut off can leave it locked or broken.
+      if (isTemporary(err)) throw err;
+    }
   }
+  // Beside it first, so that a clone that is cut off is never taken for a mirror.
+  const fresh = `${mirror}.new`;
+  await rm(fresh, { recursive: true, force: true });
+  await mkdir(join(mirror, ".."), { recursive: true });
+  await run(execFn, "git", ["clone", "--mirror", url, fresh]);
+  await rm(mirror, { recursive: true, force: true });
+  await rename(fresh, mirror);
   return mirror;
 }
 

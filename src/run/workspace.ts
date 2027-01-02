@@ -8,7 +8,7 @@
  * Ash must never run git on this machine in the workspace.
  */
 
-import { lstat, rm } from "node:fs/promises";
+import { lstat, readdir, rm } from "node:fs/promises";
 import { join } from "node:path";
 import type { Docker } from "../docker/docker.js";
 import { run, type Exec, type ExecResult } from "../util/exec.js";
@@ -63,14 +63,24 @@ export class Workspace {
    */
   async setUp(mirror: string, known: readonly string[], resume = false): Promise<void> {
     if (resume) {
+      await this.unlock();
       const steps = `+${STEPS}*:${STEPS}*`;
       const fetch = ["fetch", "--quiet", "--no-tags", this.store, steps];
       await run(this.execFn, "git", ["-C", this.opts.dir, ...fetch]);
     } else {
       await rm(this.store, { recursive: true, force: true });
-      await run(this.execFn, "git", ["clone", "--quiet", "--bare", mirror, this.store]);
+      // A step counts as finished once its commits are here, so they have to survive a power cut.
+      const safe = ["--config", "core.fsync=all"];
+      await run(this.execFn, "git", ["clone", "--quiet", "--bare", ...safe, mirror, this.store]);
     }
     this.known = [...new Set(known)];
+  }
+
+  /** Removes the locks of a git that was cut off in Ash's own repository. Nothing else uses it. */
+  private async unlock(): Promise<void> {
+    const refs = await readdir(join(this.store, "refs"), { recursive: true });
+    const files = [...(await readdir(this.store)), ...refs.map((f) => join("refs", f))];
+    for (const f of files) if (f.endsWith(".lock")) await rm(join(this.store, f), { force: true });
   }
 
   /** Runs git in the workspace, and returns how it ended. */

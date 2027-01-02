@@ -98,6 +98,7 @@ import {
   planComment,
   isAshComment,
   planProblems,
+  saidSince,
   renderFeedback,
   renderPullFeedback,
   ticketAnswers,
@@ -111,6 +112,7 @@ import {
   isPublic,
   Progress,
   pushedTo,
+  type Failed,
   type Kept,
   type Step,
   type WaitingSession,
@@ -168,7 +170,7 @@ export interface RunOptions {
   skipPlan?: boolean;
   /** A person named this ticket to Ash themselves, which releases it as `ash:go` would. */
   byHand?: boolean;
-  /** An earlier run of this ticket was interrupted: carry on without waiting for `ash:go`. */
+  /** An earlier run of this ticket was interrupted or cut off: carry on without waiting for `ash:go`. */
   carryOn?: boolean;
   /** The caller runs the ticket again by itself if the code host can't be reached. */
   comesBack?: boolean;
@@ -349,10 +351,20 @@ export async function runTicket(
   const left = await Progress.read(folder);
   const released =
     go || ((opts.carryOn === true || opts.byHand === true) && !labelled(LABELS.needsHuman));
+  if (left?.failed && opts.publish && opts.carryOn && released && !go) {
+    // Ash was cut off between failing and saying so.
+    await reportFailure(tracker, ticket.number, left.failed, left.steps.length > 0, true);
+    const progress = Progress.resume(folder, left);
+    await (left.steps.length ? progress.told() : progress.clear());
+    record.phase = left.phase;
+    record.error = left.failed.error;
+    record.endedAt = new Date().toISOString();
+    return record;
+  }
   const kept =
     left && released && (await stillFits(execFn, folder, left, basis, pull)) ? left : undefined;
   let phase = decidePhase({
-    // The run that was interrupted took ash:go off. A plan still needs its own approval.
+    // The run that was cut short took ash:go off. A plan still needs its own approval.
     issue:
       left && left.phase !== "plan" && opts.carryOn && released && !go
         ? { ...issue, labels: [...issue.labels, { name: LABELS.go }] }
@@ -379,6 +391,26 @@ export async function runTicket(
         : whyNotReleased(await tracker.history(ticket.number), go);
   if (phase.kind === "wait" || held) {
     log(`Nothing to do yet: ${held ?? ""}`);
+    if (phase.kind === "wait" && opts.carryOn && opts.publish) {
+      // The run before this one was cut off after its work, but before it had tidied up.
+      const nobodyAsked = !inReview && !labelled(LABELS.needsHuman);
+      await tracker.setLabels(ticket.number, {
+        remove: [LABELS.running, LABELS.planning],
+        add: nobodyAsked && !labelled(LABELS.planReview) ? [LABELS.planReview] : [],
+      });
+      if (pull && !pull.draft)
+        await showStep(tracker, ticket.number, "review", config.statuses, log);
+    }
+    if (phase.kind !== "wait" && held && opts.carryOn && opts.publish && !go) {
+      // Nobody is waiting for this ticket to need them: it was being worked on.
+      const note = `${MARKERS.note}\nAsh was cut short while working on this, and doesn't carry on by itself: ${held}.`;
+      if (!(latest(comments, MARKERS.note)?.body ?? "").includes(held))
+        await tracker.addComment(ticket.number, note);
+      await tracker.setLabels(ticket.number, {
+        remove: [LABELS.running, LABELS.planning],
+        add: [LABELS.needsHuman],
+      });
+    }
     record.outcome = "waiting";
     record.endedAt = new Date().toISOString();
     return record;
@@ -395,17 +427,21 @@ export async function runTicket(
     latest(conversation?.comments ?? [], MARKERS.prReply)?.created_at ?? pull?.created_at ?? "";
   const progress = kept
     ? Progress.resume(folder, kept)
-    : await Progress.start(folder, {
-        phase: phase.kind,
-        branch: record.branch,
-        basis,
-        ...("plan" in phase && phase.plan ? { plan: phase.plan } : {}),
-        feedback: renderFeedback(feedbackSince(comments)),
-        answers: ticketAnswers(comments),
-        pullFeedback: conversation ? renderPullFeedback(conversation, since) : "",
-        ...(pull ? { pull: { number: pull.number, head: pull.head.sha } } : {}),
-        ...(pull && ci?.failed.length ? { ci: await describeFailure(pull, ci) } : {}),
-      });
+    : await Progress.start(
+        folder,
+        {
+          phase: phase.kind,
+          branch: record.branch,
+          basis,
+          ...("plan" in phase && phase.plan ? { plan: phase.plan } : {}),
+          feedback: renderFeedback(feedbackSince(comments)),
+          answers: ticketAnswers(comments),
+          pullFeedback: conversation ? renderPullFeedback(conversation, since) : "",
+          ...(pull ? { pull: { number: pull.number, head: pull.head.sha } } : {}),
+          ...(pull && ci?.failed.length ? { ci: await describeFailure(pull, ci) } : {}),
+        },
+        left,
+      );
   const { feedback, answers, pullFeedback, ci: failure } = progress.kept;
   if (failure) record.ci = { pull: failure.pull, sha: failure.sha };
 
@@ -461,14 +497,22 @@ export async function runTicket(
     await progress.clear();
   } catch (err) {
     record.error = err instanceof Error ? err.message : String(err);
-    // Any other failure can come from what the steps so far did, so that starts again.
-    if (isHostFailure(err)) await progress.interrupt();
-    else await progress.clear();
     interrupted = opts.comesBack === true && isTemporary(err);
     record.outcome = interrupted ? "interrupted" : "failed";
+    const failed = { error: record.error, at: Date.now() };
+    const tell = opts.publish && !interrupted;
+    // Any other failure can come from what the steps so far did, so that starts again.
+    const carries = isHostFailure(err);
+    await progress.stop(carries, tell ? failed : undefined);
     const keeps = progress.kept.steps.length > 0;
     if (keeps) log("The work so far is kept: the next run of this ticket carries on from it");
-    if (opts.publish && !interrupted) await run.reportFailure(keeps).catch(() => undefined);
+    if (tell) {
+      await reportFailure(tracker, ticket.number, failed, keeps).then(
+        () => progress.told(),
+        () => undefined,
+      );
+    }
+    if (!carries) await progress.clear();
     throw err;
   } finally {
     // An interrupted ticket is still being worked on.
@@ -533,7 +577,7 @@ async function stillFits(
   basis: string,
   pull: PullRequest | undefined,
 ): Promise<boolean> {
-  if (!left.interrupted || !left.base || !left.steps.length) return false;
+  if (!left.base || !left.steps.length) return false;
   // Once people can see some of it, finish it: what they said since is for the next run.
   if (left.basis !== basis && !isPublic(left)) return false;
   if (left.phase === "respond") {
@@ -993,6 +1037,7 @@ class TicketRun {
     const id = `${runId(this.ticket)}-${stamp}`;
     this.workBranch = `claude/ash-work/${id}`;
     this.results = new ResultsBranch(this.execFn, dir, `claude/ash-results/${id}`);
+    await this.progress.addBranches(this.results.branch, this.workBranch);
     await this.results.create(this.forge.cloneUrl);
     this.log(`Cloud sessions: results come back on ${this.results.branch}`);
   }
@@ -1181,15 +1226,12 @@ class TicketRun {
     if (this.cloud) {
       // A session may still be sending its results there.
       if (this.results && !this.progress.waiting) {
-        await this.results.remove().catch(() => undefined);
-        await this.execFn("git", [
-          "-C",
-          this.dirs.workspace,
-          "push",
-          "--quiet",
-          "origin",
-          `:refs/heads/${this.workBranch}`,
-        ]);
+        // With those of runs before this one that were cut off.
+        const old = this.progress.kept.branches ?? [];
+        for (const branch of new Set([this.results.branch, this.workBranch, ...old])) {
+          const args = ["push", "--quiet", "origin", `:refs/heads/${branch}`];
+          await this.execFn("git", ["-C", this.dirs.workspace, ...args]);
+        }
       }
       return;
     }
@@ -1248,7 +1290,7 @@ class TicketRun {
       const comment = await this.kept(
         "post-plan",
         () => this.tracker.addComment(this.ticket.number, planComment(plan, model)),
-        "public",
+        this.onTicket(planComment(plan, model)),
       );
       await this.tracker.setLabels(this.ticket.number, { add: [LABELS.planReview] });
       this.record.comment = comment.html_url;
@@ -1633,7 +1675,8 @@ class TicketRun {
           this.record.branch,
           `--force-with-lease=refs/heads/${this.record.branch}:${pull.head.sha}`,
         ),
-      "public",
+      // Pushing the same commit again changes nothing.
+      { value: await this.workspace.bring() },
     );
     const summary = (await this.readOutput("summary.md")).trim();
     const describe = (): Promise<void> =>
@@ -1652,11 +1695,15 @@ class TicketRun {
           layout: this.config.pulls.body,
           ticketName: this.tracker.ticketName(this.ticket.number),
           ticketUrl: this.issue.html_url,
-          pushes: [...parsePushes(pull.body), { from: pull.head.sha, to: pushed }],
+          pushes: [
+            // Without this one, which is there already if Ash was cut off just after it wrote this.
+            ...parsePushes(pull.body).filter((p) => p.to !== pushed),
+            { from: pull.head.sha, to: pushed },
+          ],
           screenshots: screenshotSection(this.record.gate.screenshots, this.forge),
         }),
       );
-    await this.kept("body", describe, "public");
+    await this.kept("body", describe, {});
     const approved = gateMet(this.record, gate.reviews);
     this.record.outcome = "pr-updated";
     if (this.record.gate.unverified) {
@@ -1800,7 +1847,10 @@ class TicketRun {
       "",
       gateLine,
     ].join("\n");
-    const c = await this.kept("reply", () => this.forge.commentOnPull(pull.number, body), "public");
+    const c = await this.kept("reply", () => this.forge.commentOnPull(pull.number, body), {
+      find: async (since) =>
+        saidSince((await this.forge.conversation(pull.number)).comments, body, since),
+    });
     this.record.comment = c.html_url;
   }
 
@@ -1827,7 +1877,7 @@ class TicketRun {
     const pushed = await this.kept(
       "push",
       () => this.push(branch, own ? "--force" : `--force-with-lease=refs/heads/${branch}:`),
-      "public",
+      { value: await this.workspace.bring() },
     );
     const summary = (await this.readOutput("summary.md")).trim();
     const open = (): Promise<PullRequest> =>
@@ -1853,7 +1903,17 @@ class TicketRun {
           screenshots: screenshotSection(this.record.gate.screenshots, this.forge),
         }),
       });
-    const pr = await this.kept("pull", open, "public");
+    const pr = await this.kept("pull", open, {
+      find: async (since) => {
+        const ours = (p: PullRequest): boolean => p.head.ref === branch;
+        // Someone may have merged or closed it in the meantime.
+        const recent = (p: PullRequest): boolean => Date.parse(p.created_at) > since - 60_000;
+        return (
+          (await this.forge.openPulls()).find(ours) ??
+          (await this.forge.closedPulls()).find((p) => ours(p) && recent(p))
+        );
+      },
+    });
     this.record.pullRequest = pr.html_url;
     await this.tracker.setLabels(this.ticket.number, { add: [LABELS.review] });
     if (this.record.gate.unverified) {
@@ -2203,15 +2263,18 @@ class TicketRun {
     const { settings, agent } = this.agent(role);
     const image = await this.imageFor(agent);
     const promptFile = `prompt-${label}.md`;
-    if (session && this.hosted) {
-      if (session.resume && !this.sessionsThere.has(session.id)) {
-        // An earlier machine had it, and that is gone. The work is all there, but not the talk.
+    if (session) {
+      // An earlier machine had it, and that is gone. The work is all there, but not the talk.
+      const gone = this.hosted !== undefined && !this.sessionsThere.has(session.id);
+      // Or it was cut off in this very turn, and remembers changes that Ash has taken back.
+      if (session.resume && (gone || this.progress.cutOffIn(label))) {
         session.id = randomUUID();
         session.resume = false;
         prompt = `${NEW_SESSION}\n\n${prompt}`;
       }
       this.sessionsThere.add(session.id);
     }
+    await this.progress.begin({ label });
     await this.writeInput(promptFile, prompt);
     const credentials = agent.credentials(this.env);
     const name = `${names.worker(this.ticket)}-${label.replace(/_/g, "-")}`;
@@ -2573,15 +2636,37 @@ class TicketRun {
     if (turn) await this.keep({ ...turn, ...(discarded ? { discarded } : {}) });
   }
 
-  /** Does a step, or takes its result from the run this one carries on from. */
-  private async kept<T>(label: string, work: () => Promise<T>, visible?: "public"): Promise<T> {
+  /**
+   * Does a step, or takes its result from the run this one carries on from.
+   * `visible` is for what people can see on the code host or tracker.
+   */
+  private async kept<T>(label: string, work: () => Promise<T>, visible?: Visible<T>): Promise<T> {
     const done = await this.replay(label);
     if (done) return done.value as T;
-    const value = await work();
+    if (!visible) {
+      const value = await work();
+      await this.keep({ label, value });
+      return value;
+    }
+    // If Ash was cut off in the middle of this, it may be there already.
+    const cut = this.progress.cutOffIn(label);
+    let value = cut && (await visible.find?.(cut.at));
+    if (value === undefined) {
+      const known = visible.value === undefined ? {} : { value: visible.value };
+      await this.progress.begin({ label, public: true, ...known });
+      value = await work();
+    }
     // What Ash writes to a host changes nothing in the workspace.
-    if (visible) await this.progress.add({ label, value, public: true });
-    else await this.keep({ label, value });
+    await this.progress.add({ label, value, public: true });
     return value;
+  }
+
+  /** For a comment of Ash's on the ticket: how to find it there. */
+  private onTicket(body: string): Visible<Comment> {
+    return {
+      find: async (since) =>
+        saidSince(await this.tracker.listComments(this.ticket.number), body, since),
+    };
   }
 
   /** Keeps a finished step, with where it left the workspace and the output folder. */
@@ -2653,28 +2738,50 @@ class TicketRun {
     if (setOutcome) this.record.outcome = "stopped";
     this.log(`Stopped (${stop.kind}): ${stop.text.split("\n")[0] ?? ""}`);
     if (!this.opts.publish) return;
+    const body = stopComment(stop, phase);
     const comment = await this.kept(
       "stop",
-      () => this.tracker.addComment(this.ticket.number, stopComment(stop, phase)),
-      "public",
+      () => this.tracker.addComment(this.ticket.number, body),
+      this.onTicket(body),
     );
     await this.tracker.setLabels(this.ticket.number, { add: [LABELS.needsHuman] });
     this.record.comment = comment.html_url;
   }
+}
 
-  /** After a crash: tell the ticket, so it doesn't look like Ash is still working. */
-  async reportFailure(keeps: boolean): Promise<void> {
-    await this.tracker.addComment(
-      this.ticket.number,
-      `<!-- ash:note -->\nAsh failed while working on this: ${this.record.error ?? "unknown error"}\n\n` +
-        `_The run folder on the machine that ran it has the logs. ${
-          keeps
-            ? `Ash kept what it finished: add \`${LABELS.go}\` to carry on from there. To start again instead, comment here first with what to do differently._`
-            : `Add \`${LABELS.go}\` to try again._`
-        }`,
-    );
-    await this.tracker.setLabels(this.ticket.number, { add: [LABELS.needsHuman] });
-  }
+/** Something people can see once it is done, so that it mustn't be done twice. */
+interface Visible<T> {
+  /**
+   * Looks for it on the host, if Ash was cut off as it asked for it at that
+   * time. Left out where asking twice comes to the same as once.
+   */
+  find?: (since: number) => Promise<T | undefined>;
+  /** What it comes to, where that is known beforehand. */
+  value?: T;
+}
+
+/** After a failure: tell the ticket, so it doesn't look like Ash is still working. */
+async function reportFailure(
+  tracker: Tracker,
+  n: number,
+  failed: Failed,
+  keeps: boolean,
+  /** Ash was cut off as it did this, so the comment may be there already. */
+  again = false,
+): Promise<void> {
+  const body =
+    `<!-- ash:note -->\nAsh failed while working on this: ${failed.error}\n\n` +
+    `_The run folder on the machine that ran it has the logs. ${
+      keeps
+        ? `Ash kept what it finished: add \`${LABELS.go}\` to carry on from there. To start again instead, comment here first with what to do differently._`
+        : `Add \`${LABELS.go}\` to try again._`
+    }`;
+  if (!again || !saidSince(await tracker.listComments(n), body, failed.at))
+    await tracker.addComment(n, body);
+  await tracker.setLabels(n, {
+    add: [LABELS.needsHuman],
+    ...(again ? { remove: [LABELS.running, LABELS.planning] } : {}),
+  });
 }
 
 /** What the builder is told when the project's own CI failed. */

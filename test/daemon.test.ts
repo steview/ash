@@ -12,6 +12,7 @@ import { Store } from "../src/daemon/store.js";
 import type { GitHub } from "../src/github/client.js";
 import type { AgentUsage } from "../src/agents/usage.js";
 import type { CiJob } from "../src/hosts/ci.js";
+import type { Comment } from "../src/hosts/types.js";
 import type { RunSummary } from "../src/notify/notify.js";
 import type { RunRecord } from "../src/run/run.js";
 import { HostError } from "../src/util/retry.js";
@@ -42,14 +43,14 @@ describe("store", () => {
     expect(s.startUpTo(2, t0).map((r) => r.ticket)).toEqual(["o/r#2"]);
   });
 
-  it("marks runs from a stopped process abandoned", () => {
+  it("marks runs from a stopped process cut off", () => {
     const s = new Store(":memory:");
     s.claim("o/r#1", t0);
     s.claim("o/r#2", t0);
     s.startUpTo(1, t0);
-    expect(s.abandonRunning(later(9))).toEqual(["o/r#1"]);
+    expect(s.cutOffRunning(later(9))).toEqual(["o/r#1"]);
     expect(s.ledger().map((r) => [r.ticket, r.state, r.outcome])).toEqual([
-      ["o/r#1", "done", "abandoned"],
+      ["o/r#1", "done", "cut-off"],
       ["o/r#2", "queued", null],
     ]);
   });
@@ -734,6 +735,115 @@ describe("control plane", () => {
     next.recover();
     await next.poll();
     expect(started).toEqual([{ carryOn: true, comesBack: true }]);
+  });
+
+  describe("when Ash itself was cut off", () => {
+    /** Ends Ash in the middle of its runs, and starts it again on the same ledger. */
+    const restart = (t: ReturnType<typeof setup>) => {
+      const started: Attempt[] = [];
+      const told: RunSummary[] = [];
+      const comments: Comment[] = [];
+      const host = t.hosts.tracker;
+      host.listComments = () => Promise.resolve([...comments]);
+      host.addComment = (_n, body) => {
+        const c = { id: 1, body, created_at: new Date().toISOString(), html_url: "", user: null };
+        comments.push(c);
+        return Promise.resolve(c);
+      };
+      const daemon = new Daemon({
+        store: t.store,
+        projects: [t.hosts],
+        maxRuns: 1,
+        now: () => t.clock.now,
+        notify: (_p, what) => {
+          told.push(what);
+          return Promise.resolve();
+        },
+        runTicket: (_t, _h, _u, attempt) => {
+          started.push(attempt);
+          return new Promise(() => undefined);
+        },
+      });
+      daemon.recover();
+      return { daemon, started, told, comments };
+    };
+    const cutOff = async (times: number) => {
+      const t = setup(1);
+      t.gh.add(5, ["ash:go"]);
+      await t.daemon.poll();
+      let next = restart(t);
+      for (let n = 1; n < times; n += 1) {
+        await next.daemon.poll();
+        expect(next.started).toEqual([{ carryOn: true, comesBack: true }]);
+        next = restart(t);
+      }
+      return { ...t, next };
+    };
+
+    it("carries on at once, and keeps the ticket's label", async () => {
+      const { gh, store, next } = await cutOff(1);
+      expect(next.daemon.status().held[0]?.why).toContain("Cut off when Ash stopped");
+      await next.daemon.poll();
+      expect(next.started).toEqual([{ carryOn: true, comesBack: true }]);
+      expect(gh.labels(5)).toEqual(["ash:working"]);
+      expect(store.ledger().map((r) => r.outcome)).toEqual(["cut-off", null]);
+    });
+
+    it("leaves runs alone that an older Ash marked abandoned", async () => {
+      const t = setup(1);
+      t.gh.add(5, []);
+      const id = t.store.claim("o/r#5", t0) ?? 0;
+      t.store.finish(id, t0, { outcome: "abandoned" });
+      await t.daemon.poll();
+      expect(t.started).toEqual([]);
+    });
+
+    it("asks a person the third time in a row, once, and starts again when they say so", async () => {
+      const { gh, store, next, clock } = await cutOff(3);
+      // As if Ash was cut off once more, between saying so and noting that it had.
+      const giveUp = store.giveUp.bind(store);
+      store.giveUp = () => {
+        throw new Error("cut off");
+      };
+      await next.daemon.poll();
+      store.giveUp = giveUp;
+      await next.daemon.poll();
+      expect(next.comments).toHaveLength(1);
+      expect(next.comments[0]?.body).toContain("cut off 3 times in a row");
+      expect(next.told.map((w) => w.outcome)).toEqual(["failed"]);
+      expect(new Set(gh.labels(5))).toEqual(new Set(["ash:needs-human"]));
+      await next.daemon.poll();
+      expect(next.started).toEqual([]);
+
+      clock.now = new Date(clock.now.getTime() + minutes(1));
+      gh.setLabels(5, ["ash:needs-human", "ash:go"]);
+      await next.daemon.poll();
+      expect(next.started).toEqual([{ carryOn: false, comesBack: true }]);
+    });
+
+    it("goes on without asking when a person has added ash:go since", async () => {
+      const t = await cutOff(3);
+      t.hosts.tracker.history = () =>
+        Promise.resolve({
+          released: [{ at: new Date(Date.now() + 1000).toISOString(), by: "o", canWrite: true }],
+          written: [],
+        });
+      t.gh.setLabels(5, ["ash:working", "ash:go"]);
+      await t.next.daemon.poll();
+      expect(t.next.comments).toEqual([]);
+      expect(t.next.started).toHaveLength(1);
+    });
+
+    it("stops learning from a pull request that cuts it off each time", () => {
+      const s = new Store(":memory:");
+      for (let n = 0; n < 3; n += 1) {
+        expect(s.hasRun("o/r!1")).toBe(false);
+        s.claim("o/r!1", t0);
+        s.startUpTo(1, t0);
+        s.cutOffRunning(t0);
+      }
+      expect(s.hasRun("o/r!1")).toBe(true);
+    });
   });
 
   it("tidies labels that don't match what is running", async () => {

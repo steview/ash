@@ -6,6 +6,7 @@ import { blockersOf, epicOf, whyWaiting } from "../hosts/links.js";
 import {
   isTicketPull,
   ticketOfPull,
+  type Comment,
   type Hosts,
   type Issue,
   type PullRequest,
@@ -15,12 +16,12 @@ import { RULES_BRANCH } from "../learn/rules.js";
 import { learnKey, type TicketRef } from "../naming.js";
 import type { AgentUsage } from "../agents/usage.js";
 import type { RunSummary } from "../notify/notify.js";
-import { stopComment } from "../run/phase.js";
+import { cutOffComment, saidSince, stopComment } from "../run/phase.js";
 import { ticketLabel, type RunRecord } from "../run/run.js";
 import { CiWatch, type CiSettings } from "./ci.js";
 import { clock, pauseFor, type Pause } from "./guard.js";
 import { isTemporary } from "../util/retry.js";
-import type { LedgerRow, Store } from "./store.js";
+import { MAX_CUT_OFFS, type LedgerRow, type Store } from "./store.js";
 
 export interface DaemonOptions {
   store: Store;
@@ -53,9 +54,9 @@ export interface DaemonOptions {
   log?: (line: string) => void;
 }
 
-/** Where a run stands among those that a code host or tracker cut short. */
+/** Where a run stands among those of its ticket that were cut short. */
 export interface Attempt {
-  /** The one before was interrupted, so this one carries on from it. */
+  /** The one before was interrupted or cut off, so this one carries on from it. */
   carryOn: boolean;
   /** The ticket is run again by itself if this one is interrupted too. */
   comesBack: boolean;
@@ -171,13 +172,11 @@ export class Daemon {
     this.ci?.lookAgain();
   }
 
-  /** Call once at start: runs a previous process left running are marked abandoned. */
+  /** Call once at start: finds the runs that a previous process left running, for `poll` to carry on with. */
   recover(): string[] {
-    const abandoned = this.opts.store.abandonRunning(this.now());
-    for (const ticket of abandoned) {
-      this.log(`${ticket}: was running when Ash last stopped; marked abandoned`);
-    }
-    return abandoned;
+    const cut = this.opts.store.cutOffRunning(this.now());
+    for (const key of cut) this.log(`${key}: was cut off when Ash last stopped`);
+    return cut;
   }
 
   /** Stop claiming and starting work. Runs in progress carry on. */
@@ -210,7 +209,10 @@ export class Daemon {
           key: r.ticket,
           title: r.title ?? r.ticket,
           url: r.url ?? "",
-          why: `Interrupted: a code host or tracker didn't answer. Ash carries on by itself after ${clock(this.carriesOnAt(r))}`,
+          why:
+            r.outcome === "cut-off"
+              ? "Cut off when Ash stopped. Ash carries on by itself as soon as it can reach the project"
+              : `Interrupted: a code host or tracker didn't answer. Ash carries on by itself after ${clock(this.carriesOnAt(r))}`,
         })),
       ],
       ci: idle([...this.inCi.values()].flat()),
@@ -297,7 +299,7 @@ export class Daemon {
   private async claimReleased(repo: Hosts): Promise<void> {
     const released = await repo.tracker.issuesWithLabel(LABELS.go);
     const releasedKeys = new Set(released.map((i) => ticketKey(repo, i.number)));
-    const interrupted = this.carryOn(repo);
+    const interrupted = await this.carryOn(repo);
     for (const key of await this.claimPulls(repo)) releasedKeys.add(key);
     const active = new Set(this.opts.store.active().map((r) => r.ticket));
     for (const issue of released) {
@@ -324,7 +326,7 @@ export class Daemon {
     // A person took ash:go off a ticket that hadn't started yet: drop it from the queue.
     for (const run of this.opts.store.active()) {
       if (run.state !== "queued" || !run.ticket.startsWith(`${repo.forge.path}#`)) continue;
-      if (!releasedKeys.has(run.ticket) && !this.opts.store.interruptions(run.ticket)) {
+      if (!releasedKeys.has(run.ticket) && !this.opts.store.setbacks(run.ticket).all) {
         const why = this.forPull.delete(run.id)
           ? "its pull request no longer needs it"
           : "ash:go was removed";
@@ -335,25 +337,81 @@ export class Daemon {
   }
 
   private carriesOnAt(run: LedgerRow): Date {
-    const tries = this.opts.store.interruptions(run.ticket);
-    const minutes = CARRY_ON_AFTER[tries - 1] ?? 0;
+    const tries = this.opts.store.setbacks(run.ticket).interrupted;
+    // Nothing to wait for when it was Ash that stopped: it is back.
+    const minutes = run.outcome === "cut-off" ? 0 : (CARRY_ON_AFTER[tries - 1] ?? 0);
     return new Date(Date.parse(run.endedAt ?? run.queuedAt) + minutes * 60_000);
   }
 
-  /** Queues interrupted tickets whose wait is over, and returns the rest, by key. */
-  private carryOn(repo: Hosts): Map<string, LedgerRow> {
+  /** Queues tickets that were cut short and whose wait is over, and returns the rest, by key. */
+  private async carryOn(repo: Hosts): Promise<Map<string, LedgerRow>> {
     const waiting = new Map<string, LedgerRow>();
     for (const run of this.interruptedIn(repo)) {
+      const { cutOff } = this.opts.store.setbacks(run.ticket);
+      if (run.outcome === "cut-off" && cutOff >= MAX_CUT_OFFS) {
+        await this.giveUp(repo, run, cutOff);
+        continue;
+      }
       if (this.carriesOnAt(run) > this.now()) {
         waiting.set(run.ticket, run);
         continue;
       }
       const about = run.title === null ? undefined : { title: run.title, url: run.url ?? "" };
       if (this.opts.store.claim(run.ticket, this.now(), about) !== undefined) {
-        this.log(`${run.ticket}: queued: carrying on after it was interrupted`);
+        this.log(
+          `${run.ticket}: queued: carrying on after it was ${run.outcome === "cut-off" ? "cut off" : "interrupted"}`,
+        );
       }
     }
     return waiting;
+  }
+
+  /**
+   * Hands a ticket to a person once Ash has been cut off in it too often: its own
+   * run may be what stops Ash. Ash can be cut off in here as well.
+   */
+  private async giveUp(repo: Hosts, run: LedgerRow, times: number): Promise<void> {
+    const { number } = parseTicketKey(run.ticket);
+    const { tracker } = repo;
+    const error = `Ash was cut off ${String(times)} times in a row while working on this`;
+    let comment: Comment | undefined;
+    try {
+      const { released } = await tracker.history(number);
+      const started = Date.parse(run.startedAt ?? run.queuedAt);
+      // Someone has seen it already, and wants Ash to go on.
+      if (!released.some((a) => Date.parse(a.at) > started)) {
+        const body = cutOffComment(times);
+        comment =
+          saidSince(await tracker.listComments(number), body, Date.parse(run.endedAt ?? "")) ??
+          (await tracker.addComment(number, body));
+        await tracker.setLabels(number, {
+          remove: [LABELS.go, LABELS.running, LABELS.planning],
+          add: [LABELS.needsHuman],
+        });
+      }
+    } catch (err) {
+      if (isTemporary(err)) throw err;
+      this.log(`${run.ticket}: could not say that it was cut off: ${String(err)}`);
+    }
+    this.opts.store.giveUp(run.id, error);
+    this.log(`${run.ticket}: cut off ${String(times)} times in a row: not carrying on by itself`);
+    if (!comment) return;
+    await this.tell(repo, run.ticket, {
+      ticket: ticketLabel(repo, number),
+      title: run.title ?? run.ticket,
+      outcome: "failed",
+      pullRequest: run.pullRequest,
+      comment: comment.html_url,
+      error,
+      stop: null,
+    });
+  }
+
+  /** Tells people about something that happened outside a run, if they asked for that. */
+  private async tell(repo: Hosts, key: string, what: RunSummary): Promise<void> {
+    await this.opts.notify?.(repo, what).catch((err: unknown) => {
+      this.log(`${key}: could not notify anyone: ${String(err)}`);
+    });
   }
 
   private interruptedIn(repo: Hosts): LedgerRow[] {
@@ -532,19 +590,15 @@ export class Daemon {
     await repo.tracker.setLabels(issue.number, { add: [LABELS.needsHuman] });
     this.askedAboutCi.set(key, pull.head.sha);
     this.log(`${key}: CI still fails after ${String(tries)} tries: asked a person`);
-    await this.opts
-      .notify?.(repo, {
-        ticket: ticketLabel(repo, issue.number),
-        title: issue.title,
-        outcome: "stopped",
-        pullRequest: pull.html_url,
-        comment: comment.html_url,
-        error: null,
-        stop,
-      })
-      .catch((err: unknown) => {
-        this.log(`${key}: could not notify anyone: ${String(err)}`);
-      });
+    await this.tell(repo, key, {
+      ticket: ticketLabel(repo, issue.number),
+      title: issue.title,
+      outcome: "stopped",
+      pullRequest: pull.html_url,
+      comment: comment.html_url,
+      error: null,
+      stop,
+    });
   }
 
   /**
@@ -593,7 +647,7 @@ export class Daemon {
   }
 
   private async execute(id: number, key: string, ticket: TicketRef, repo: Hosts): Promise<void> {
-    const tries = this.opts.store.interruptions(key);
+    const { all, interrupted: tries } = this.opts.store.setbacks(key);
     const comesBack = !isPullKey(key) && tries < CARRY_ON_AFTER.length;
     try {
       const work = isPullKey(key) ? this.opts.learn : this.opts.runTicket;
@@ -601,7 +655,7 @@ export class Daemon {
       const onUsage = (usage: AgentUsage): void => {
         this.opts.store.recordUsage(id, usage, this.now());
       };
-      const record = await work(ticket, repo, onUsage, { carryOn: tries > 0, comesBack });
+      const record = await work(ticket, repo, onUsage, { carryOn: all > 0, comesBack });
       this.opts.store.finish(id, this.now(), {
         phase: record.phase,
         outcome: record.outcome,
@@ -630,8 +684,8 @@ export class Daemon {
         return;
       }
       // Never leave ash:go on a ticket that just failed, or the next poll starts it again.
-      // An interrupted run also left its working label.
-      const remove = [LABELS.go, ...(tries ? [LABELS.running, LABELS.planning] : [])];
+      // A run that was cut short also left its working label.
+      const remove = [LABELS.go, ...(all ? [LABELS.running, LABELS.planning] : [])];
       await repo.tracker.setLabels(ticket.number, { remove }).catch(() => undefined);
     }
     if (isPullKey(key)) return;
@@ -652,7 +706,7 @@ export class Daemon {
     const runningHere = new Set(
       this.opts.store
         .active()
-        .filter((r) => r.state === "running" || this.opts.store.interruptions(r.ticket) > 0)
+        .filter((r) => r.state === "running" || this.opts.store.setbacks(r.ticket).all > 0)
         .concat(this.opts.store.interrupted())
         .map((r) => r.ticket),
     );
