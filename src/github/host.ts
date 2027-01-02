@@ -13,6 +13,7 @@ import type {
 } from "../hosts/types.js";
 import { LABELS } from "../hosts/labels.js";
 import type { TicketId } from "../hosts/links.js";
+import type { Status, TicketStatus } from "../hosts/status.js";
 import { onlyWriters, WriteAccess, type Act, type TicketHistory } from "../hosts/trust.js";
 import { createOnce } from "../util/retry.js";
 import { GitHubError, repoPath, type GitHub, type RepoRef } from "./client.js";
@@ -67,6 +68,23 @@ export const HISTORY_QUERY = `query($owner: String!, $name: String!, $number: In
     }
   }
 }`;
+
+/** One of GitHub's issue statuses, which are in public preview. */
+interface PlanningStatus {
+  id: number;
+  name: string;
+  category: string;
+}
+
+const toStatus = (s: PlanningStatus): Status => ({
+  id: String(s.id),
+  name: s.name,
+  stage: ["backlog", "planned"].includes(s.category)
+    ? "before"
+    : s.category === "started"
+      ? "started"
+      : "closed",
+});
 
 export const LINKS_NOTE = "GitHub's own blocked-by links and sub-issues, across repositories too";
 
@@ -183,6 +201,30 @@ export class GitHubHost implements Tracker, Forge {
 
   setLabels(n: number, change: LabelChange): Promise<void> {
     return setLabels(this.gh, this.repo, n, change);
+  }
+
+  async status(n: number): Promise<TicketStatus | undefined> {
+    let choices: PlanningStatus[];
+    try {
+      choices = await this.gh.get<PlanningStatus[]>(`${repoPath(this.repo)}/planning-statuses`);
+    } catch (err) {
+      // Issues have no statuses in this repository.
+      if (err instanceof GitHubError && err.status === 404) return undefined;
+      throw err;
+    }
+    type Read = { status?: PlanningStatus | null };
+    const path = `${repoPath(this.repo)}/issues/${String(n)}`;
+    const { status } = await this.gh.get<Read>(path);
+    return {
+      now: status ? toStatus(status) : undefined,
+      choices: choices.map(toStatus),
+      move: async (to) => {
+        const after = await this.gh.request<Read>("PATCH", path, { status: to.name });
+        // GitHub can leave a status out without an error.
+        if (after.status?.name !== to.name)
+          throw new Error("GitHub didn't change it. Ash's sign-in needs the triage role or above");
+      },
+    };
   }
 
   ensureLabels(): Promise<void> {

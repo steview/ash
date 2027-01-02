@@ -9,6 +9,7 @@
  */
 
 import type { Elsewhere, TicketId } from "./links.js";
+import type { TicketStatus } from "./status.js";
 import type { TicketHistory } from "./trust.js";
 
 export interface Label {
@@ -123,6 +124,8 @@ export interface Tracker {
   addComment(n: number, body: string): Promise<Comment>;
   /** Removing a label the ticket doesn't have is not an error. */
   setLabels(n: number, change: LabelChange): Promise<void>;
+  /** A ticket's own status and where it can go, or undefined where this tracker has none. */
+  status(n: number): Promise<TicketStatus | undefined>;
   /** Creates any of Ash's labels the tracker doesn't have yet. */
   ensureLabels(): Promise<void>;
   /** Tickets (never pull requests) carrying a label. */

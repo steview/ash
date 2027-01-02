@@ -1,6 +1,7 @@
 import { LABELS } from "../hosts/labels.js";
 import type { TicketId } from "../hosts/links.js";
 import { isOurs, whyNotOurs, type Sharing } from "../hosts/sharing.js";
+import type { Status, TicketStatus } from "../hosts/status.js";
 import { once, onlyWriters, WriteAccess, type Act, type TicketHistory } from "../hosts/trust.js";
 import type { Comment, Issue, LabelChange, NewIssue, Tracker } from "../hosts/types.js";
 import { createOnce, HostError } from "../util/retry.js";
@@ -147,6 +148,22 @@ interface JiraChange {
   author?: JiraUser | null;
   items: { field: string; fromString?: string | null; toString?: string | null }[];
 }
+
+interface JiraStatus {
+  name: string;
+  statusCategory: { key: string };
+}
+
+const toStatus = (id: string, s: JiraStatus): Status => ({
+  id,
+  name: s.name,
+  stage:
+    s.statusCategory.key === "done"
+      ? "closed"
+      : s.statusCategory.key === "indeterminate"
+        ? "started"
+        : "before",
+});
 
 interface IssueType {
   id: string;
@@ -442,6 +459,23 @@ export class JiraTracker implements Tracker {
       ...(change.add ?? []).map((l) => ({ add: labelName(l) })),
     ];
     if (labels.length) await this.edit(n, { update: { labels } });
+  }
+
+  /** The choices are the moves the project's workflow allows from where the ticket is. */
+  async status(n: number): Promise<TicketStatus> {
+    const { id, fields } = await this.raw(n, "status");
+    const path = `/issue/${this.ticketName(n)}/transitions`;
+    const { transitions } = await this.jira.get<{ transitions: { id: string; to: JiraStatus }[] }>(
+      path,
+    );
+    return {
+      now: fields.status ? toStatus("", fields.status) : undefined,
+      choices: transitions.map((t) => toStatus(t.id, t.to)),
+      move: async (to) => {
+        await this.jira.request("POST", path, { transition: { id: to.id } });
+        this.noteChange(id);
+      },
+    };
   }
 
   private async edit(n: number, change: object): Promise<void> {

@@ -1,5 +1,6 @@
 import { LABEL_DEFINITIONS, LABELS } from "../hosts/labels.js";
 import type { TicketId } from "../hosts/links.js";
+import type { Status, TicketStatus } from "../hosts/status.js";
 import { once, onlyWriters, WriteAccess, type Act, type TicketHistory } from "../hosts/trust.js";
 import type {
   Comment,
@@ -27,6 +28,11 @@ export class GitLabError extends HostError {
   }
 }
 
+/** GitLab answered a GraphQL query with an error. */
+class GitLabQueryError extends Error {
+  override name = "GitLabQueryError";
+}
+
 type Fetch = typeof fetch;
 
 /** A small GitLab REST client, signed in with a personal, project or group access token. */
@@ -43,8 +49,12 @@ export class GitLab {
     this.apiUrl = `${this.baseUrl}/api/v4`;
   }
 
-  async request<T>(method: string, path: string, body?: unknown): Promise<T> {
-    const res = await this.fetchFn(`${this.apiUrl}${path}`, {
+  request<T>(method: string, path: string, body?: unknown): Promise<T> {
+    return this.send(method, `${this.apiUrl}${path}`, path, body);
+  }
+
+  private async send<T>(method: string, url: string, path: string, body?: unknown): Promise<T> {
+    const res = await this.fetchFn(url, {
       method,
       headers: {
         "private-token": this.token,
@@ -56,6 +66,19 @@ export class GitLab {
     const text = await res.text();
     if (!res.ok) throw new GitLabError(res.status, method, path, text.slice(0, 500));
     return (text ? JSON.parse(text) : undefined) as T;
+  }
+
+  /** For what GitLab's REST API leaves out. */
+  async graphql<T>(query: string, variables: Record<string, unknown>): Promise<T> {
+    const reply = await this.send<{ data?: T | null; errors?: { message: string }[] }>(
+      "POST",
+      `${this.baseUrl}/api/graphql`,
+      "/graphql",
+      { query, variables },
+    );
+    if (reply.data && !reply.errors?.length) return reply.data;
+    const says = reply.errors?.map((e) => e.message).join("; ") ?? "no answer";
+    throw new GitLabQueryError(`GitLab couldn't do that: ${says.slice(0, 500)}`);
   }
 
   get<T>(path: string): Promise<T> {
@@ -137,6 +160,50 @@ interface GlMergeRequest {
   has_conflicts?: boolean;
   detailed_merge_status?: string;
 }
+
+interface GlStatus {
+  id: string;
+  name: string;
+  category: string;
+}
+
+interface GlWorkItem {
+  id: string;
+  /** Each widget of the other kinds is an empty object. */
+  widgets: { status?: GlStatus | null }[];
+  workItemType: { widgetDefinitions: { allowedStatuses?: GlStatus[] | null }[] | null };
+}
+
+const toStatus = (s: GlStatus): Status => ({
+  id: s.id,
+  name: s.name,
+  stage:
+    s.category === "in_progress"
+      ? "started"
+      : ["triage", "to_do"].includes(s.category)
+        ? "before"
+        : "closed",
+});
+
+export const STATUS_QUERY = `query($path: ID!, $iid: String!) {
+  project(fullPath: $path) {
+    workItems(iid: $iid) {
+      nodes {
+        id
+        widgets { ... on WorkItemWidgetStatus { status { id name category } } }
+        workItemType {
+          widgetDefinitions {
+            ... on WorkItemWidgetDefinitionStatus { allowedStatuses { id name category } }
+          }
+        }
+      }
+    }
+  }
+}`;
+
+export const STATUS_MUTATION = `mutation($id: WorkItemID!, $status: WorkItemsStatusesStatusID!) {
+  workItemUpdate(input: { id: $id, statusWidget: { status: $status } }) { errors }
+}`;
 
 const toIssue = (i: GlIssue): Issue => ({
   number: i.iid,
@@ -336,6 +403,38 @@ export class GitLabHost implements Tracker, Forge {
   async setLabels(n: number, change: LabelChange): Promise<void> {
     const edit = labelEdit(change);
     if (Object.keys(edit).length) await this.gl.request("PUT", this.issuePath(n), edit);
+  }
+
+  /** Statuses need GitLab Premium or above, and 18.2 or later. */
+  async status(n: number): Promise<TicketStatus | undefined> {
+    let item: GlWorkItem | undefined;
+    try {
+      const { project } = await this.gl.graphql<{
+        project: { workItems: { nodes: GlWorkItem[] } } | null;
+      }>(STATUS_QUERY, { path: this.path, iid: String(n) });
+      item = project?.workItems.nodes[0];
+    } catch (err) {
+      // An older GitLab, which doesn't know the words.
+      if (err instanceof GitLabQueryError && /doesn't exist|No such type/i.test(err.message))
+        return undefined;
+      throw err;
+    }
+    if (!item) throw new Error(`GitLab shows no work item for #${String(n)}`);
+    const { id, widgets, workItemType } = item;
+    const choices = (workItemType.widgetDefinitions ?? []).flatMap((w) => w.allowedStatuses ?? []);
+    if (!choices.length) return undefined;
+    const now = widgets.find((w) => w.status)?.status;
+    return {
+      now: now ? toStatus(now) : undefined,
+      choices: choices.map(toStatus),
+      move: async (to) => {
+        const { workItemUpdate } = await this.gl.graphql<{
+          workItemUpdate: { errors: string[] } | null;
+        }>(STATUS_MUTATION, { id, status: to.id });
+        const errors = workItemUpdate?.errors ?? ["no answer"];
+        if (errors.length) throw new Error(`GitLab said: ${errors.join("; ")}`);
+      },
+    };
   }
 
   async ensureLabels(): Promise<void> {

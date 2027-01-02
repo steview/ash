@@ -237,6 +237,22 @@ export const ConfigSchema = z
     /** Keep a project board up to date with the project's tickets. Unset means none. */
     board: BoardSchema.optional(),
     /**
+     * The tracker's own statuses that Ash moves a ticket to while it works on it, when the
+     * usual names don't fit. `false` leaves statuses alone.
+     */
+    statuses: z
+      .union([
+        z.literal(false),
+        z
+          .object({
+            in_progress: z.string().min(1).optional(),
+            /** Once the pull request is ready for review. */
+            review: z.string().min(1).optional(),
+          })
+          .strict(),
+      ])
+      .optional(),
+    /**
      * Who to assign a ticket to when Ash starts it, if it is nobody's yet: "me"
      * for whoever Ash signs in as, or a person's name in the tracker.
      */

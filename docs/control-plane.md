@@ -6,7 +6,7 @@
 - **Starts** claimed tickets oldest first, never more than `--max-runs` at once (default 2). Each run moves the ticket on by one phase, as `ash run` does.
 - **Learns** from each of Ash's pull requests once people merge or close it: see [Learning from reviews](learning-from-reviews.md). It takes one of the `--max-runs` places, and shows in the ledger as `owner/name!71`.
 - **Records** every run in a ledger from real clocks and outcomes. `ash ledger` prints it.
-- **Tidies** labels that no longer match what is happening: a "working" label with no run, "PR open" when the pull request was closed, and Ash's labels on closed tickets. A ticket whose run failed loses `ash:go`, so it isn't retried in a loop.
+- **Tidies** labels that no longer match what is happening: a "working" label with no run, "PR open" when the pull request was closed, and Ash's labels on closed tickets. A ticket whose pull request was closed without being merged goes [back to In progress](configuration.md#ticket-statuses). A ticket whose run failed loses `ash:go`, so it isn't retried in a loop.
 - **Redraws** an epic's dependency tree when one of its tickets finishes, and every few minutes. A ticket waiting on a blocker starts by itself once the blocker closes, if it has `ash:go`.
 - **Updates** the [project board](project-boards.md), if a project's config names one.
 

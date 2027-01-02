@@ -15,7 +15,7 @@ import {
   projectName,
   splitPath,
 } from "./hosts/resolve.js";
-import { parseConfig, resolveConfig, type BoardSettings } from "./project/config.js";
+import { parseConfig, resolveConfig, type BoardSettings, type Config } from "./project/config.js";
 import { diagnose } from "./project/diagnose.js";
 import { renderDoctor } from "./project/doctor.js";
 import { applyPlan } from "./planning/apply.js";
@@ -273,10 +273,14 @@ async function removeRunContainers(
   }
 }
 
-/** A project's board settings, from the config on its default branch. */
-async function boardSettings(project: Hosts): Promise<BoardSettings | undefined> {
+/** A project's config, from its default branch. */
+async function remoteConfig(project: Hosts): Promise<Config | undefined> {
   const text = await project.forge.readFile(".ash/config.yml");
-  return text === undefined ? undefined : (await resolveConfig(text)).config.board;
+  return text === undefined ? undefined : (await resolveConfig(text)).config;
+}
+
+async function boardSettings(project: Hosts): Promise<BoardSettings | undefined> {
+  return (await remoteConfig(project))?.board;
 }
 
 program
@@ -429,6 +433,7 @@ program
         projects: auth.projects,
         maxRuns,
         pauseAt,
+        statuses: async (project) => (await remoteConfig(project))?.statuses,
         log,
         runTicket: (ticket, hosts, onUsage, attempt) =>
           runTicket(hosts, detachedExec, ticket, {
