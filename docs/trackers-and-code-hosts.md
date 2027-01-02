@@ -86,8 +86,10 @@ Ash works with Azure DevOps Services, at dev.azure.com, not Azure DevOps Server.
 `AZURE_DEVOPS_TOKEN` is a [personal access token](https://learn.microsoft.com/azure/devops/organizations/accounts/use-personal-access-tokens-to-authenticate) of the account Ash uses. Make it in Azure DevOps under **User settings**, **Personal access tokens**, for your one organisation, with these scopes:
 
 - **Work Items**: Read & write
-- **Code**: Read & write, if the code is there. Read, write & manage only if [planning](repository-list.md#repositories-that-dont-exist-yet) should offer to create repositories
-- **Identity**: Read, and **Project and Team**: Read, which tell Ash [who can write](who-ash-listens-to.md)
+- **Code**: Read & write, if the code is there
+- **Identity**: Read, which Ash needs to tell [who can write](who-ash-listens-to.md)
+
+Only if [planning](repository-list.md#repositories-that-dont-exist-yet) should offer to create repositories, make that **Code**: Read, write & manage, and add **Project and Team**: Read.
 
 The account needs the **Contribute** and **Contribute to pull requests** permissions on the repository, and **Edit work items in this node** on the project's top area. The project's Contributors have them all. `ash doctor --repo azure:organisation/project/name` checks this.
 

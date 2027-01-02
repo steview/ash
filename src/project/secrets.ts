@@ -57,7 +57,7 @@ export function missingSecrets(
     const code = project.forge === "azure" ? "Code (Read & write), " : "";
     need(
       "AZURE_DEVOPS_TOKEN",
-      `create a personal access token for your organisation, in Azure DevOps' user settings, with the scopes ${code}Work Items (Read & write), Identity (Read) and Project and Team (Read)`,
+      `create a personal access token for your organisation, in Azure DevOps' user settings, with the scopes ${code}Work Items (Read & write) and Identity (Read)`,
     );
   }
   if (project?.tickets?.kind === "linear")
