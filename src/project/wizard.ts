@@ -324,15 +324,23 @@ export async function planSetup(
           ...(own ? [{ value: "own", label: `${own} issues` }] : []),
           { value: "linear", label: "Linear" },
           { value: "jira", label: "Jira" },
+          { value: "files", label: "Markdown files on this machine" },
         ],
         own ? "own" : "jira",
       );
       if (where !== "own") {
         const code = projectName(project);
         const team = await text(
-          where === "jira" ? "What is the Jira project's key?" : "What is the Linear team's key?",
           {
-            placeholder: "the letters before a ticket's number, such as ABC",
+            jira: "What is the Jira project's key?",
+            linear: "What is the Linear team's key?",
+            files: "Which folder is their backlog folder in?",
+          }[where] ?? "",
+          {
+            placeholder:
+              where === "files"
+                ? "such as . or plans/online-orders"
+                : "the letters before a ticket's number, such as ABC",
             validate: (v) => problemWith(() => parseProject(`${code}@${where}:${v}`)),
           },
         );
@@ -698,6 +706,8 @@ export async function planSetup(
   if (flags.labels && !project) throw new Error("--labels needs --repo, to know where to add them");
   const labels =
     project !== undefined &&
+    // In files, a label is only a word.
+    project.tickets?.kind !== "files" &&
     (flags.labels ??
       (ask
         ? await ask.confirm(

@@ -74,12 +74,13 @@ export function frontMatter(text: string): { fields: Record<string, unknown>; bo
 }
 
 /** The markers Backlog.md puts around the sections it manages. */
-const MARKER = /^[^\S\n]*<!-- (?:SECTION:[A-Z_]+|AC|DOD):(?:BEGIN|END) -->[^\S\n]*\n?/gm;
+export const BACKLOG_MARKER =
+  /^[^\S\n]*<!-- (?:SECTION:[A-Z_]+|AC|DOD):(?:BEGIN|END) -->[^\S\n]*\n?/gm;
 const CRITERIA_HEADING = /^##[^\S\n]+Acceptance Criteria[^\S\n]*$/im;
 
 /** Takes the acceptance criteria out of a ticket's text. A criterion's further lines join its first. */
 export function splitCriteria(body: string): { description: string; criteria: string[] } {
-  const text = body.replace(MARKER, "");
+  const text = body.replace(BACKLOG_MARKER, "");
   const at = CRITERIA_HEADING.exec(text);
   if (!at) return { description: withoutHeading(text), criteria: [] };
   const after = text.slice(at.index + at[0].length);
@@ -155,7 +156,10 @@ export function renderTicketFile(t: PlannedTicket, created: string): string {
     "",
     "## Description",
     "",
+    // Backlog.md shows no description without these.
+    "<!-- SECTION:DESCRIPTION:BEGIN -->",
     t.description,
+    "<!-- SECTION:DESCRIPTION:END -->",
     "",
     "## Acceptance Criteria",
     // Without its markers, Backlog.md shows each number twice.
@@ -266,6 +270,18 @@ export async function readPlan(dir: string): Promise<Plan> {
     tickets,
   };
 }
+
+/** The tickets that Ash, or someone else, has started on from their files. */
+export const begun = (plan: Pick<Plan, "tickets">): string[] =>
+  plan.tickets
+    .filter(({ fields = {} }) => {
+      const status = text(fields.status);
+      return (
+        (status !== "" && !/^(draft|to do)$/i.test(status)) ||
+        texts(fields.labels).some((l) => l.startsWith("ash:"))
+      );
+    })
+    .map((t) => t.id);
 
 /**
  * Notes the ticket made from a file in the file itself, and leaves the rest as

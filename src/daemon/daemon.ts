@@ -299,7 +299,7 @@ export class Daemon {
   private async claimReleased(repo: Hosts): Promise<void> {
     const released = await repo.tracker.issuesWithLabel(LABELS.go);
     const releasedKeys = new Set(released.map((i) => ticketKey(repo, i.number)));
-    const interrupted = await this.carryOn(repo);
+    const interrupted = await this.carryOn(repo, releasedKeys);
     for (const key of await this.claimPulls(repo)) releasedKeys.add(key);
     const active = new Set(this.opts.store.active().map((r) => r.ticket));
     for (const issue of released) {
@@ -344,12 +344,15 @@ export class Daemon {
   }
 
   /** Queues tickets that were cut short and whose wait is over, and returns the rest, by key. */
-  private async carryOn(repo: Hosts): Promise<Map<string, LedgerRow>> {
+  private async carryOn(
+    repo: Hosts,
+    released: ReadonlySet<string>,
+  ): Promise<Map<string, LedgerRow>> {
     const waiting = new Map<string, LedgerRow>();
     for (const run of this.interruptedIn(repo)) {
       const { cutOff } = this.opts.store.setbacks(run.ticket);
       if (run.outcome === "cut-off" && cutOff >= MAX_CUT_OFFS) {
-        await this.giveUp(repo, run, cutOff);
+        await this.giveUp(repo, run, cutOff, released.has(run.ticket));
         continue;
       }
       if (this.carriesOnAt(run) > this.now()) {
@@ -370,16 +373,23 @@ export class Daemon {
    * Hands a ticket to a person once Ash has been cut off in it too often: its own
    * run may be what stops Ash. Ash can be cut off in here as well.
    */
-  private async giveUp(repo: Hosts, run: LedgerRow, times: number): Promise<void> {
+  private async giveUp(
+    repo: Hosts,
+    run: LedgerRow,
+    times: number,
+    labelled: boolean,
+  ): Promise<void> {
     const { number } = parseTicketKey(run.ticket);
     const { tracker } = repo;
     const error = `Ash was cut off ${String(times)} times in a row while working on this`;
     let comment: Comment | undefined;
     try {
-      const { released } = await tracker.history(number);
       const started = Date.parse(run.startedAt ?? run.queuedAt);
-      // Someone has seen it already, and wants Ash to go on.
-      if (!released.some((a) => Date.parse(a.at) > started)) {
+      // Someone may have seen it already, and want Ash to go on. A run takes ash:go off as it starts.
+      const again =
+        labelled &&
+        (await tracker.history(number)).released.some((a) => Date.parse(a.at) > started);
+      if (!again) {
         const body = cutOffComment(times);
         comment =
           saidSince(await tracker.listComments(number), body, Date.parse(run.endedAt ?? "")) ??
@@ -723,6 +733,15 @@ export class Daemon {
     for (const issue of inReview) {
       const branchKey = repo.tracker.branchKey(issue.number);
       if (open.some((p) => isTicketPull(p, branchKey))) continue;
+      // Before the label goes, so that a failure here is put right by the next poll.
+      if (issue.state === "open" && repo.tracker.finish) {
+        const last = await this.lastPull(repo, issue.number);
+        if (last?.merged_at) {
+          await repo.tracker.finish(issue.number);
+          issue.state = "closed";
+          this.log(`${ticketKey(repo, issue.number)}: done: its pull request was merged`);
+        }
+      }
       await repo.tracker.setLabels(issue.number, {
         remove: [LABELS.review, LABELS.needsHuman],
       });
@@ -740,18 +759,22 @@ export class Daemon {
     }
   }
 
+  /** A ticket's pull request that was closed last, merged or not. */
+  private async lastPull(repo: Hosts, n: number): Promise<PullRequest | undefined> {
+    const branchKey = repo.tracker.branchKey(n);
+    return (await repo.forge.closedPulls())
+      .filter((p) => isTicketPull(p, branchKey))
+      .sort((a, b) => (a.closed_at ?? "").localeCompare(b.closed_at ?? ""))
+      .at(-1);
+  }
+
   /** A ticket isn't in review once its pull request is closed, unless that was merged. */
   private async leaveReview(repo: Hosts, n: number): Promise<void> {
     const log = (line: string): void => {
       this.log(`${repo.forge.path}: ${line}`);
     };
     try {
-      const branchKey = repo.tracker.branchKey(n);
-      const closed = await repo.forge.closedPulls();
-      const last = closed
-        .filter((p) => isTicketPull(p, branchKey))
-        .sort((a, b) => (a.closed_at ?? "").localeCompare(b.closed_at ?? ""))
-        .at(-1);
+      const last = await this.lastPull(repo, n);
       if (!last || last.merged_at) return;
       await showStep(repo.tracker, n, "reopened", await this.opts.statuses?.(repo), log);
     } catch (err) {

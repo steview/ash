@@ -1,6 +1,6 @@
 # Planning a feature
 
-`ash plan` turns a brief into small tickets, across as many repositories as the work needs. The result is a folder of files that you can read, edit and share. Nothing is created in a tracker until you run `ash plan apply`.
+`ash plan` turns a brief into small tickets, across as many repositories as the work needs. The result is a folder of files that you can read, edit and share. Nothing is created in a tracker until you run `ash plan apply`. Or leave the tracker out, and [build from the files](tickets-in-files.md).
 
 ```sh
 ash plan --repo acme/shop-web brief.md              # one repository
@@ -63,6 +63,10 @@ Customers find out that an item has run out only when their order fails.
 `doc-1` is the epic's text. It says what the work is for, records the shared design, such as an API that two repositories must agree on, and holds acceptance criteria that only show when several repositories work together. You check those yourself once the tickets are done, because Ash builds and tests one repository at a time.
 
 To review a plan as a team, commit the folder and discuss it in a pull request, or send it to someone.
+
+## Building from the files
+
+The tickets don't have to go in a tracker. `ash serve --repo acme/shop-web@files:plans/online-orders` works from the plan's own files: see [tickets in Markdown files](tickets-in-files.md). Once work has started that way, `ash plan change` and `ash plan apply` refuse the folder, so that nothing is lost or built twice.
 
 ## Creating the tickets
 

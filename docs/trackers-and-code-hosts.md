@@ -1,17 +1,18 @@
 # Trackers and code hosts
 
-Tickets live in a tracker and code in a forge. GitHub and GitLab are both. Linear and Jira are trackers, paired with a project on a code host. Bitbucket is a code host, paired with Linear or Jira for the tickets. Name a project on the command line as:
+Tickets live in a tracker and code in a forge. GitHub and GitLab are both. Linear and Jira are trackers, paired with a project on a code host. Bitbucket is a code host, paired with Linear or Jira for the tickets. Tickets can also be [Markdown files](tickets-in-files.md) on your machine, with the code on any of the code hosts. Name a project on the command line as:
 
-| Project                               | Code                       | Tickets                  | Sign-in                                                                                        |
-| ------------------------------------- | -------------------------- | ------------------------ | ---------------------------------------------------------------------------------------------- |
-| `owner/name`                          | GitHub                     | GitHub issues            | a GitHub token, found as below                                                                 |
-| `gitlab:group/name`                   | GitLab (subgroups allowed) | GitLab issues            | `GITLAB_TOKEN`, an access token with the `api` scope; `GITLAB_URL` for a self-managed instance |
-| `owner/name@linear:ASH`               | GitHub                     | Linear team `ASH`        | `LINEAR_API_KEY`, a personal API key, as well as the forge's                                   |
-| `gitlab:group/name@linear:ASH`        | GitLab                     | Linear team `ASH`        | both                                                                                           |
-| `owner/name@jira:ASH`                 | GitHub                     | Jira Cloud project `ASH` | `JIRA_URL`, `JIRA_EMAIL` and `JIRA_API_TOKEN`, [as below](#jira), as well as the forge's       |
-| `gitlab:group/name@jira:ASH`          | GitLab                     | Jira Cloud project `ASH` | both                                                                                           |
-| `bitbucket:workspace/name@jira:ASH`   | Bitbucket Cloud            | Jira Cloud project `ASH` | `BITBUCKET_TOKEN`, [as below](#bitbucket), as well as Jira's                                   |
-| `bitbucket:workspace/name@linear:ASH` | Bitbucket Cloud            | Linear team `ASH`        | `BITBUCKET_TOKEN` and `LINEAR_API_KEY`                                                         |
+| Project                               | Code                           | Tickets                    | Sign-in                                                                                        |
+| ------------------------------------- | ------------------------------ | -------------------------- | ---------------------------------------------------------------------------------------------- |
+| `owner/name`                          | GitHub                         | GitHub issues              | a GitHub token, found as below                                                                 |
+| `gitlab:group/name`                   | GitLab (subgroups allowed)     | GitLab issues              | `GITLAB_TOKEN`, an access token with the `api` scope; `GITLAB_URL` for a self-managed instance |
+| `owner/name@linear:ASH`               | GitHub                         | Linear team `ASH`          | `LINEAR_API_KEY`, a personal API key, as well as the forge's                                   |
+| `gitlab:group/name@linear:ASH`        | GitLab                         | Linear team `ASH`          | both                                                                                           |
+| `owner/name@jira:ASH`                 | GitHub                         | Jira Cloud project `ASH`   | `JIRA_URL`, `JIRA_EMAIL` and `JIRA_API_TOKEN`, [as below](#jira), as well as the forge's       |
+| `gitlab:group/name@jira:ASH`          | GitLab                         | Jira Cloud project `ASH`   | both                                                                                           |
+| `bitbucket:workspace/name@jira:ASH`   | Bitbucket Cloud                | Jira Cloud project `ASH`   | `BITBUCKET_TOKEN`, [as below](#bitbucket), as well as Jira's                                   |
+| `bitbucket:workspace/name@linear:ASH` | Bitbucket Cloud                | Linear team `ASH`          | `BITBUCKET_TOKEN` and `LINEAR_API_KEY`                                                         |
+| `owner/name@files:folder`             | GitHub, or any other code host | Markdown files in `folder` | only the code host's                                                                           |
 
 Ash finds a GitHub token in `GITHUB_TOKEN`, then `GH_TOKEN`, then `gh auth token`.
 
@@ -31,6 +32,7 @@ Ash shows where a ticket is with the tracker's [own statuses](configuration.md#t
 | GitLab  | The issue's status                                             | GitLab Premium or Ultimate, 18.2 or later. The free tier has no statuses, so tickets there have only the labels                                                    |
 | Linear  | The issue's status                                             | Nothing more                                                                                                                                                       |
 | Jira    | The issue's status, by the moves the project's workflow allows | The **Transition issues** permission. Ash makes one move at a time, so if your workflow has steps between To Do and work in progress, the ticket stays where it is |
+| Files   | `status` in the ticket's file                                  | Nothing more                                                                                                                                                       |
 
 ## Jira
 
@@ -55,7 +57,7 @@ Several repositories can share a project under one `ash serve`: label each ticke
 
 ## Bitbucket
 
-Ash works with Bitbucket Cloud, not Bitbucket Data Center. Bitbucket's own issues ended in August 2026, so its projects always name a tracker: `bitbucket:workspace/name@jira:ASH`, or `@linear:ASH`.
+Ash works with Bitbucket Cloud, not Bitbucket Data Center. Bitbucket's own issues ended in August 2026, so its projects always name a tracker: `bitbucket:workspace/name@jira:ASH`, `@linear:ASH` or `@files:folder`.
 
 `BITBUCKET_TOKEN` is an [API token](https://id.atlassian.com/manage-profile/security/api-tokens) of the account Ash uses. Make it with **Create API token with scopes**, choose Bitbucket, and give it:
 

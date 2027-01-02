@@ -119,11 +119,11 @@ program
   )
   .argument(
     "<ticket>",
-    "the ticket, as owner/name#number, gitlab:group/name#number, linear:TEAM-number or jira:PROJECT-number with --repo",
+    "the ticket, as owner/name#number, gitlab:group/name#number, or with --repo as linear:TEAM-number, jira:PROJECT-number or the path of its Markdown file",
   )
   .option(
     "--repo <project>",
-    "for a ticket in Linear or Jira: the project its code is in, such as owner/name, gitlab:group/name or bitbucket:workspace/name",
+    "for a ticket in Linear, Jira or a Markdown file: the project its code is in, such as owner/name, gitlab:group/name or bitbucket:workspace/name",
   )
   .option(
     "--no-pr",
@@ -147,6 +147,10 @@ program
       [
         "ash run linear:ASH-12 --repo gitlab:group/name",
         "Work on a Linear ticket whose code is on GitLab",
+      ],
+      [
+        'ash run "backlog/tasks/task-2 - Show stock.md" --repo owner/name',
+        "Work on a ticket in a Markdown file",
       ],
     ),
   )
@@ -200,7 +204,7 @@ program
   )
   .argument(
     "<project>",
-    "the project, such as owner/name, gitlab:group/name, bitbucket:workspace/name@jira:PROJECT, owner/name@linear:TEAM or owner/name@jira:PROJECT",
+    "the project, such as owner/name, gitlab:group/name, bitbucket:workspace/name@jira:PROJECT, owner/name@linear:TEAM, owner/name@jira:PROJECT or owner/name@files:folder",
   )
   .argument("<pull>", "the number of the merged or closed pull request")
   .option("--no-pr", "don't propose anything: leave the rules on this machine")
@@ -357,7 +361,7 @@ program
   )
   .requiredOption(
     "--repo <project...>",
-    "projects to watch, such as owner/name, gitlab:group/name, bitbucket:workspace/name@jira:PROJECT, owner/name@linear:TEAM or owner/name@jira:PROJECT (repeat or list several)",
+    "projects to watch, such as owner/name, gitlab:group/name, bitbucket:workspace/name@jira:PROJECT, owner/name@linear:TEAM, owner/name@jira:PROJECT or owner/name@files:folder (repeat or list several)",
   )
   .option("--max-runs <n>", "most runs at once, across all repositories", "2")
   .option(
@@ -388,6 +392,10 @@ program
         "ash serve --repo owner/name gitlab:group/name@linear:ASH --max-runs 4",
         "Watch two, one with its tickets in Linear, running up to four tickets at once",
       ],
+      [
+        "ash serve --repo owner/name@files:plans/online-orders",
+        "Build a plan straight from its files, with no tracker",
+      ],
     ),
   )
   .action(
@@ -402,6 +410,9 @@ program
       script?: string;
     }) => {
       const specs = opts.repo.map(parseProject);
+      const twice = specs.find((s, i) => specs.findIndex((o) => o.path === s.path) !== i);
+      // Runs are kept by project and ticket number, which two trackers can share.
+      if (twice) throw new Error(`--repo names ${twice.path} twice: Ash watches a project once`);
       const maxRuns = Number(opts.maxRuns);
       const pauseAt = parsePauseAt(opts.pauseAt);
       const statusPort = parseStatusPort(opts.statusPort);
@@ -648,7 +659,7 @@ planningOptions(
     .option("--from <document...>", "Markdown or plain text to work from")
     .option(
       "--repo <project...>",
-      "repositories you have, such as owner/name, gitlab:group/name, bitbucket:workspace/name@jira:PROJECT, owner/name@linear:TEAM or owner/name@jira:PROJECT",
+      "repositories you have, such as owner/name, gitlab:group/name, bitbucket:workspace/name@jira:PROJECT, owner/name@linear:TEAM, owner/name@jira:PROJECT or owner/name@files:folder",
     )
     .option(
       "--owner <account>",
@@ -833,7 +844,7 @@ program
   )
   .option(
     "--repo <project>",
-    "the project, such as owner/name, gitlab:group/name, bitbucket:workspace/name@jira:PROJECT, owner/name@linear:TEAM or owner/name@jira:PROJECT (default: from the origin remote)",
+    "the project, such as owner/name, gitlab:group/name, bitbucket:workspace/name@jira:PROJECT, owner/name@linear:TEAM, owner/name@jira:PROJECT or owner/name@files:folder (default: from the origin remote)",
   )
   .option(
     "--config <path>",
@@ -895,7 +906,7 @@ program
   .option("--dir <dir>", "the project's checkout", ".")
   .option(
     "--repo <project>",
-    "the project Ash will work on, such as owner/name, gitlab:group/name, bitbucket:workspace/name@jira:PROJECT, owner/name@linear:TEAM or owner/name@jira:PROJECT",
+    "the project Ash will work on, such as owner/name, gitlab:group/name, bitbucket:workspace/name@jira:PROJECT, owner/name@linear:TEAM, owner/name@jira:PROJECT or owner/name@files:folder",
   )
   .action(async (opts: { dir: string; repo?: string }) => {
     const project = opts.repo ? parseProject(opts.repo) : undefined;
